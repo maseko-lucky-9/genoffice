@@ -1,4 +1,5 @@
 import { Extension } from '@tiptap/core'
+import { PAGE_TURN_SEL } from './pagination-gaps'
 import { Plugin, PluginKey, Selection, TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 
@@ -82,6 +83,14 @@ const consumePress = (head: number): boolean => {
 function crossPageGap(view: EditorView, dir: -1 | 1, extend: boolean): boolean {
   const { selection, doc } = view.state
   if (!(selection instanceof TextSelection)) return false
+  // a paragraph turned from a page's last column to the next page's first:
+  // the line across its gap is a column away at the same x, and the column
+  // layout walks its lines in reading order instead (column-layout cutLineMove)
+  const $head = selection.$head
+  if ($head.depth >= 1) {
+    const para = view.nodeDOM($head.before(1))
+    if (para instanceof HTMLElement && para.classList.contains('doc-col-turn')) return false
+  }
   const caret = caretRect(view, selection.head, dir)
   const lineH = Math.max(caret.bottom - caret.top, 8)
   // Horizontal comes from the POSITION estimate, not the DOM rect: under key
@@ -96,7 +105,7 @@ function crossPageGap(view: EditorView, dir: -1 | 1, extend: boolean): boolean {
   // elementFromPoint: the gap may sit outside the viewport)
   let gap: HTMLElement | null = null
   let gapRect: DOMRect | null = null
-  for (const el of Array.from(view.dom.querySelectorAll<HTMLElement>('.page-gap'))) {
+  for (const el of Array.from(view.dom.querySelectorAll<HTMLElement>(PAGE_TURN_SEL))) {
     const r = el.getBoundingClientRect()
     if (r.height <= 0 || x < r.left - 2 || x > r.right + 2) continue
     if (dir === 1 ? r.top < caret.top : r.bottom > caret.bottom) continue
@@ -223,7 +232,7 @@ function recordNativeArrow(view: EditorView, dir: -1 | 1, extend: boolean): void
     return
   }
   const gapPositions: number[] = []
-  for (const el of Array.from(view.dom.querySelectorAll<HTMLElement>('.page-gap'))) {
+  for (const el of Array.from(view.dom.querySelectorAll<HTMLElement>(PAGE_TURN_SEL))) {
     try {
       gapPositions.push(view.posAtDOM(el, 0))
     } catch {

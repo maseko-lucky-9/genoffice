@@ -33,6 +33,7 @@ interface FakeWebContents {
   reload: ReturnType<typeof vi.fn>
   focus: ReturnType<typeof vi.fn>
   isDestroyed: ReturnType<typeof vi.fn>
+  isCrashed: ReturnType<typeof vi.fn>
   listeners: Map<string, () => void>
 }
 
@@ -58,6 +59,7 @@ function makeFakeView(): FakeView {
       reload: vi.fn(),
       focus: vi.fn(),
       isDestroyed: vi.fn(() => false),
+      isCrashed: vi.fn(() => false),
     },
     setVisible: vi.fn(),
     setBounds: vi.fn(),
@@ -82,6 +84,7 @@ vi.mock('electron', () => ({
       close: () => {},
       reload: () => {},
       isDestroyed: () => false,
+      isCrashed: () => false,
     }
     setBounds = () => {}
     setVisible = () => {}
@@ -168,6 +171,16 @@ vi.mock('../../html/src/main/html-main', () => ({
   requestHtmlClose: (...args: unknown[]) => requestHtmlClose(...(args as [])),
 }))
 
+const createWhiteboardView = vi.fn(() => makeFakeView())
+const whiteboardIsDirty = vi.fn(() => false)
+const requestWhiteboardClose = vi.fn(() => Promise.resolve(true))
+
+vi.mock('../../whiteboard/src/main/whiteboard-main', () => ({
+  createWhiteboardView: (...args: unknown[]) => createWhiteboardView(...(args as [])),
+  whiteboardIsDirty: (...args: unknown[]) => whiteboardIsDirty(...(args as [])),
+  requestWhiteboardClose: (...args: unknown[]) => requestWhiteboardClose(...(args as [])),
+}))
+
 import { TabManager } from '../src/main/tab-manager'
 import type { TabKind } from '../src/shared/tabs-api'
 
@@ -205,6 +218,12 @@ let manager: TabManager
 
 function lastCreatedView(factory: ReturnType<typeof vi.fn>): FakeView {
   return factory.mock.results.at(-1)!.value as FakeView
+}
+
+/** fire the view's once('did-finish-load') handlers, as its first page finishing would */
+function finishLoading(view: FakeView): void {
+  for (const [event, handler] of view.webContents.once.mock.calls)
+    if (event === 'did-finish-load') (handler as () => void)()
 }
 
 beforeEach(() => {
@@ -264,6 +283,16 @@ describe('opening tabs', () => {
     expect(manager.list().filter((t) => t.kind === 'help')).toHaveLength(1)
   })
 
+  it('drops a tab whose renderer died while its close prompt was still waiting', () => {
+    docsQueryDirty.mockImplementation(() => new Promise(() => {}))
+    const id = manager.openDocsTab()
+    void manager.closeTab(id)
+    expect(manager.closeTabWithoutPrompt(id)).toBe(false)
+    expect(manager.closeDeadTab(id)).toBe(true)
+    expect(manager.list().some((t) => t.id === id)).toBe(false)
+    expect(manager.closeDeadTab(id)).toBe(false)
+  })
+
   it('opens a docs tab, activates it, and attaches its view to the window', () => {
     const id = manager.openDocsTab()
     const tabs = manager.list()
@@ -293,6 +322,28 @@ describe('opening tabs', () => {
       'deck.pptx',
       'scan.pdf',
     ])
+  })
+
+  it('inserts a new Docs tab after the targeted Docs tab before publishing the order', () => {
+    const first = manager.openDocsTab('/tmp/a.docx')
+    const last = manager.openDocsTab('/tmp/b.docx')
+    const publishedOrders: string[][] = []
+    onChanged.mockImplementation(() => publishedOrders.push(manager.list().map((tab) => tab.id)))
+
+    const dropped = manager.openDocsTab('/tmp/résumé #1.docx', { afterTabId: first })
+
+    expect(publishedOrders).toEqual([['home', first, dropped, last]])
+    expect(manager.list().find((tab) => tab.active)?.id).toBe(dropped)
+  })
+
+  it('appends a dropped Docs tab when the targeted tab has closed', () => {
+    const closed = manager.openDocsTab('/tmp/closed.docx')
+    const remaining = manager.openDocsTab('/tmp/remaining.docx')
+    manager.closeTabWithoutPrompt(closed)
+
+    const dropped = manager.openDocsTab('/tmp/dropped.docx', { afterTabId: closed })
+
+    expect(manager.list().map((tab) => tab.id)).toEqual(['home', remaining, dropped])
   })
 
   it('uses module default titles for pathless tabs', () => {
@@ -342,6 +393,7 @@ describe('spare sheets view', () => {
       vi.advanceTimersByTime(3000)
       expect(createSheetsView).toHaveBeenCalledTimes(2)
       const spare = lastCreatedView(createSheetsView)
+      finishLoading(spare)
       expect(shellWindow.contentView.addChildView).toHaveBeenCalledWith(spare)
       expect(spare.setVisible).toHaveBeenLastCalledWith(false)
       expect(manager.list()).toHaveLength(2)
@@ -361,6 +413,42 @@ describe('spare sheets view', () => {
       expect(createSheetsView).toHaveBeenCalledTimes(3)
       expect(lastCreatedView(createSheetsView)).not.toBe(spare)
       expect(setActiveSheetsWebContents).toHaveBeenLastCalledWith(spare.webContents)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a loading spare off the window so it cannot take keyboard focus', () => {
+    vi.useFakeTimers()
+    try {
+      manager.openSheetsTab()
+      vi.advanceTimersByTime(3000)
+      const spare = lastCreatedView(createSheetsView)
+      const attached = () =>
+        shellWindow.contentView.addChildView.mock.calls.some(([view]) => view === spare)
+      expect(attached()).toBe(false)
+      finishLoading(spare)
+      expect(attached()).toBe(true)
+      expect(spare.setVisible).toHaveBeenLastCalledWith(false)
+      expect(spare.webContents.focus).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('attaches a spare handed out before its page loaded, once', () => {
+    vi.useFakeTimers()
+    try {
+      manager.openSheetsTab()
+      vi.advanceTimersByTime(3000)
+      const spare = lastCreatedView(createSheetsView)
+      manager.openSheetsTab()
+      expect(shellWindow.contentView.addChildView).toHaveBeenCalledWith(spare)
+      finishLoading(spare)
+      const attaches = shellWindow.contentView.addChildView.mock.calls.filter(
+        ([view]) => view === spare,
+      )
+      expect(attaches).toHaveLength(1)
     } finally {
       vi.useRealTimers()
     }
@@ -414,6 +502,7 @@ describe('spare sheets view', () => {
       vi.advanceTimersByTime(3000)
       expect(createSheetsView).toHaveBeenCalledTimes(2)
       const spare = lastCreatedView(createSheetsView)
+      finishLoading(spare)
       manager.activateTab('home')
       expect(shellWindow.contentView.removeChildView).toHaveBeenCalledWith(spare)
       expect(spare.webContents.close).toHaveBeenCalledTimes(1)
@@ -609,14 +698,65 @@ describe('closing tabs', () => {
     expect(view.webContents.close).toHaveBeenCalledTimes(1)
   })
 
-  it('detaches docs views without destroying the webContents (freeze workaround)', async () => {
+  it('closes its active, background and spare renderers when the window closes', () => {
+    vi.useFakeTimers()
+    try {
+      manager.openDocsTab('/tmp/report.docx')
+      const docsView = lastCreatedView(createDocsView)
+      manager.openSheetsTab('/tmp/budget.xlsx')
+      const sheetsView = lastCreatedView(createSheetsView)
+      vi.runOnlyPendingTimers()
+      const spare = lastCreatedView(createSheetsView)
+      expect(spare).not.toBe(sheetsView)
+      finishLoading(spare)
+
+      shellWindow.isDestroyed.mockReturnValue(true)
+      const closedListeners = shellWindow.on.mock.calls
+        .filter(([event]) => event === 'closed')
+        .map(([, handler]) => handler as () => void)
+      for (const handler of closedListeners) handler()
+
+      expect(teardownDocsRenderer).toHaveBeenCalledWith(docsView.webContents)
+      for (const view of [docsView, sheetsView, spare]) {
+        expect(view.webContents.close).toHaveBeenCalledTimes(1)
+      }
+      expect(shellWindow.contentView.removeChildView).not.toHaveBeenCalled()
+      expect(manager.openFilePaths()).toEqual(['/tmp/report.docx', '/tmp/budget.xlsx'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('resolves no active docs renderer once the window closed under an active docs tab', () => {
+    manager.openDocsTab('/tmp/report.docx')
+    const docsView = lastCreatedView(createDocsView)
+    const resolve = setActiveDocsResolver.mock.calls.at(-1)![0] as () => unknown
+    expect(resolve()).toBe(docsView.webContents)
+
+    shellWindow.isDestroyed.mockReturnValue(true)
+    for (const [event, handler] of shellWindow.on.mock.calls) {
+      if (event === 'closed') (handler as () => void)()
+    }
+
+    expect(() => resolve()).not.toThrow()
+    expect(resolve()).toBeNull()
+  })
+
+  it('resolves no active docs renderer once its webContents is destroyed', () => {
+    manager.openDocsTab('/tmp/report.docx')
+    const docsView = lastCreatedView(createDocsView)
+    const resolve = setActiveDocsResolver.mock.calls.at(-1)![0] as () => unknown
+    docsView.webContents.isDestroyed.mockReturnValue(true)
+    expect(resolve()).toBeNull()
+  })
+
+  it('tears down the docs bookkeeping, then destroys the docs renderer on close', async () => {
     const id = manager.openDocsTab()
     const view = lastCreatedView(createDocsView)
     await manager.closeTab(id)
     expect(shellWindow.contentView.removeChildView).toHaveBeenCalledWith(view)
-    expect(view.webContents.close).not.toHaveBeenCalled()
-    // the orphaned renderer must be told to go inert (recovery-copy resurrection guard)
     expect(teardownDocsRenderer).toHaveBeenCalledWith(view.webContents)
+    expect(view.webContents.close).toHaveBeenCalledTimes(1)
   })
 
   it('closes a clean docs tab after the async dirty query says clean', async () => {
@@ -773,6 +913,15 @@ describe('file path bookkeeping', () => {
         return lastCreatedView(createHtmlView)
       },
     },
+    {
+      kind: 'whiteboard',
+      file: '/tmp/one.whiteboard',
+      renamed: '/tmp/two.whiteboard',
+      open: () => {
+        manager.openWhiteboardTab('/tmp/one.whiteboard')
+        return lastCreatedView(createWhiteboardView)
+      },
+    },
   ]
 
   it.each(RENAMABLE)('a rename reports the $kind view', (c) => {
@@ -788,6 +937,15 @@ describe('file path bookkeeping', () => {
     const tab = manager.list().find((t) => t.id === 't1')
     expect(tab?.filePath).toBe(c.renamed)
     expect(tab?.title).toBe('two' + c.file.slice(c.file.lastIndexOf('.')))
+  })
+
+  it('titles an imported Visio drawing without its extension, through a rename too', () => {
+    manager.openWhiteboardTab('/tmp/flow.vsdx')
+    const tab = () => manager.list().find((t) => t.id === 't1')
+    expect(tab()).toMatchObject({ title: 'flow', filePath: '/tmp/flow.vsdx' })
+    expect(manager.findWhiteboardTabByPath('/tmp/flow.vsdx')).toBe('t1')
+    manager.renameTabFile('/tmp/flow.vsdx', '/tmp/process.vsdx')
+    expect(tab()).toMatchObject({ title: 'process', filePath: '/tmp/process.vsdx' })
   })
 
   it('never claims the home tab, which has no file on disk', () => {
@@ -1039,7 +1197,200 @@ describe('detach / attach (Open in New Window, tear-off, dock)', () => {
     const newId = manager.attachTab(record)
     await manager.closeTab(newId)
     expect(teardownDocsRenderer).toHaveBeenCalledWith(record.view.webContents)
-    expect(record.view.webContents.close).not.toHaveBeenCalled()
+    expect(record.view.webContents.close).toHaveBeenCalledTimes(1)
     expect(manager.list()).toHaveLength(1)
+  })
+})
+
+describe('tab sleep (background renderers released to free memory)', () => {
+  const policy = { maxLiveTabs: 2, idleMs: 1000 }
+  const IDLE = 5000
+
+  function openDocs(path: string): string {
+    return manager.openDocsTab(path)
+  }
+
+  it('sleeps the oldest idle background tab once more than maxLiveTabs are live', async () => {
+    const a = openDocs('/a.docx')
+    const b = openDocs('/b.docx')
+    const c = openDocs('/c.docx')
+    const viewA = createDocsView.mock.results[0]!.value as FakeView
+    const slept = await manager.sleepIdleTabs(policy, Date.now() + IDLE)
+    expect(slept).toEqual([a])
+    expect(shellWindow.contentView.removeChildView).toHaveBeenCalledWith(viewA)
+    expect(teardownDocsRenderer).toHaveBeenCalledWith(viewA.webContents)
+    expect(viewA.webContents.close).toHaveBeenCalledTimes(1)
+    const list = manager.list()
+    expect(list.find((t) => t.id === a)?.dormant).toBe(true)
+    expect(list.find((t) => t.id === b)?.dormant).toBeUndefined()
+    expect(list.find((t) => t.id === c)?.active).toBe(true)
+  })
+
+  it('leaves a crashed background tab for recovery without querying its renderer', async () => {
+    const crashed = openDocs('/crashed.docx')
+    const background = openDocs('/background.docx')
+    openDocs('/active.docx')
+    const view = createDocsView.mock.results[0]!.value as FakeView
+    view.webContents.isCrashed.mockReturnValue(true)
+
+    const slept = await manager.sleepIdleTabs({ maxLiveTabs: 1, idleMs: 0 })
+    expect(docsQueryDirty).not.toHaveBeenCalledWith(view.webContents)
+    expect(slept).toEqual([background])
+    expect(view.webContents.close).not.toHaveBeenCalled()
+    expect(manager.list().find((tab) => tab.id === crashed)?.dormant).toBeUndefined()
+  })
+
+  it('leaves a tab for recovery if its renderer crashes during the dirty query', async () => {
+    const background = openDocs('/background.docx')
+    openDocs('/active.docx')
+    const view = createDocsView.mock.results[0]!.value as FakeView
+    docsQueryDirty.mockImplementationOnce(async () => {
+      view.webContents.isCrashed.mockReturnValue(true)
+      return false
+    })
+
+    expect(await manager.sleepTab(background)).toBe(false)
+    expect(view.webContents.close).not.toHaveBeenCalled()
+    expect(manager.list().find((tab) => tab.id === background)?.dormant).toBeUndefined()
+  })
+
+  it('leaves everything alone while the live count is within the cap', async () => {
+    openDocs('/a.docx')
+    openDocs('/b.docx')
+    expect(await manager.sleepIdleTabs(policy, Date.now() + IDLE)).toEqual([])
+  })
+
+  it('does not sleep a tab that has not been idle long enough', async () => {
+    openDocs('/a.docx')
+    openDocs('/b.docx')
+    openDocs('/c.docx')
+    expect(await manager.sleepIdleTabs(policy, Date.now())).toEqual([])
+  })
+
+  it('never sleeps the active, pinned, dirty or untitled tab', async () => {
+    const a = openDocs('/a.docx')
+    const b = openDocs('/b.docx')
+    const untitled = manager.openDocsTab()
+    openDocs('/d.docx')
+    manager.setPinned(a, true)
+    docsQueryDirty.mockImplementation((wc: { id: number }) =>
+      Promise.resolve(wc.id === (createDocsView.mock.results[1]!.value as FakeView).webContents.id),
+    )
+    const slept = await manager.sleepIdleTabs({ maxLiveTabs: 1, idleMs: 0 }, Date.now() + IDLE)
+    expect(slept).toEqual([])
+    expect(manager.list().filter((t) => t.dormant)).toHaveLength(0)
+    expect([a, b, untitled].every((id) => manager.list().some((t) => t.id === id))).toBe(true)
+  })
+
+  it('over the memory budget the oldest candidate sleeps even inside the cap', async () => {
+    const a = openDocs('/a.docx')
+    openDocs('/b.docs')
+    const slept = await manager.sleepIdleTabs({ maxLiveTabs: 10, idleMs: 60_000 }, Date.now(), true)
+    expect(slept).toEqual([a])
+  })
+
+  it('activating a sleeping tab rebuilds its view from the file, in place', async () => {
+    const a = openDocs('/a.docx')
+    openDocs('/b.docx')
+    openDocs('/c.docx')
+    await manager.sleepIdleTabs(policy, Date.now() + IDLE)
+    createDocsView.mockClear()
+    shellWindow.contentView.addChildView.mockClear()
+    manager.activateTab(a)
+    expect(createDocsView).toHaveBeenCalledWith('/a.docx')
+    const revived = lastCreatedView(createDocsView)
+    expect(shellWindow.contentView.addChildView).toHaveBeenCalledWith(revived)
+    expect(revived.setVisible).toHaveBeenLastCalledWith(true)
+    const tab = manager.list().find((t) => t.id === a)
+    expect(tab).toMatchObject({ active: true, filePath: '/a.docx' })
+    expect(tab?.dormant).toBeUndefined()
+    expect(manager.list().map((t) => t.id)).toEqual([
+      'home',
+      a,
+      expect.any(String),
+      expect.any(String),
+    ])
+  })
+
+  it('a sleeping sheets tab wakes with its workbook queued for the new view', async () => {
+    const a = manager.openSheetsTab('/a.xlsx')
+    manager.openSheetsTab('/b.xlsx')
+    manager.openSheetsTab('/c.xlsx')
+    await manager.sleepIdleTabs(policy, Date.now() + IDLE)
+    queueWorkbookForView.mockClear()
+    manager.activateTab(a)
+    const revived = lastCreatedView(createSheetsView)
+    expect(queueWorkbookForView).toHaveBeenCalledWith(revived.webContents, '/a.xlsx')
+  })
+
+  it('a dirty tab is skipped by the sweep so the clean tabs behind it still sleep', async () => {
+    const a = openDocs('/a.docx')
+    const b = openDocs('/b.docx')
+    openDocs('/c.docx')
+    const viewA = createDocsView.mock.results[0]!.value as FakeView
+    docsQueryDirty.mockImplementation((wc: { id: number }) =>
+      Promise.resolve(wc.id === viewA.webContents.id),
+    )
+    expect(await manager.sleepIdleTabs({ maxLiveTabs: 10, idleMs: 0 }, Date.now(), true)).toEqual([
+      b,
+    ])
+    expect(manager.list().find((t) => t.id === a)?.dormant).toBeUndefined()
+  })
+
+  it('asking a sleeping tab for its webContents (agents, CLI) wakes it in the background', async () => {
+    const a = openDocs('/a.docx')
+    openDocs('/b.docx')
+    const c = openDocs('/c.docx')
+    await manager.sleepIdleTabs(policy, Date.now() + IDLE)
+    createDocsView.mockClear()
+    const wc = manager.webContentsForTab(a)
+    expect(createDocsView).toHaveBeenCalledWith('/a.docx')
+    expect(wc).toBe(lastCreatedView(createDocsView).webContents)
+    expect(manager.list().find((t) => t.id === a)).toMatchObject({ active: false })
+    expect(manager.list().find((t) => t.id === a)?.dormant).toBeUndefined()
+    expect(manager.list().find((t) => t.id === c)?.active).toBe(true)
+    expect(lastCreatedView(createDocsView).setVisible).toHaveBeenLastCalledWith(false)
+    // a freshly woken tab is not put straight back to sleep by the next sweep
+    expect(await manager.sleepIdleTabs(policy, Date.now())).toEqual([])
+  })
+
+  it('findTabByPath wakes a sleeping tab and returns its new webContents', async () => {
+    const a = openDocs('/a.docx')
+    openDocs('/b.docx')
+    openDocs('/c.docx')
+    await manager.sleepIdleTabs(policy, Date.now() + IDLE)
+    const found = manager.findTabByPath('/a.docx')
+    expect(found?.id).toBe(a)
+    expect(found?.webContents).toBe(lastCreatedView(createDocsView).webContents)
+  })
+
+  it('renaming the file behind a sleeping tab updates the strip', async () => {
+    const a = openDocs('/a.docx')
+    openDocs('/b.docx')
+    openDocs('/c.docx')
+    await manager.sleepIdleTabs(policy, Date.now() + IDLE)
+    onChanged.mockClear()
+    expect(manager.renameTabFile('/a.docx', '/renamed.docx')).toEqual([])
+    expect(onChanged).toHaveBeenCalledTimes(1)
+    expect(manager.list().find((t) => t.id === a)).toMatchObject({
+      title: 'renamed.docx',
+      filePath: '/renamed.docx',
+    })
+  })
+
+  it('a sleeping tab still counts as the open tab for its path, closes without a prompt and is listed for agents', async () => {
+    const a = openDocs('/a.docx')
+    openDocs('/b.docx')
+    openDocs('/c.docx')
+    await manager.sleepIdleTabs(policy, Date.now() + IDLE)
+    expect(manager.findDocsTabByPath('/a.docx')).toBe(a)
+    expect(manager.openFilePaths()).toContain('/a.docx')
+    expect(manager.canDetachTab(a)).toBe(false)
+    const docs = await manager.openDocuments()
+    expect(docs.find((d) => d.id === a)).toMatchObject({ filePath: '/a.docx', dirty: false })
+    docsQueryDirty.mockClear()
+    await manager.closeTab(a)
+    expect(docsQueryDirty).not.toHaveBeenCalled()
+    expect(manager.list().some((t) => t.id === a)).toBe(false)
   })
 })

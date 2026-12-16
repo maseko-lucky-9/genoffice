@@ -47,7 +47,7 @@ describe('complex-script paragraph strut', () => {
     const p = para(editor)
     expect(p.style.fontFamily).toMatch(/^"?Arial/)
     expect(p.style.getPropertyValue('--doc-font-box')).toBe('1.1172')
-    expect(p.style.getPropertyValue('--doc-line-factor')).toBe('1.15')
+    expect(p.style.getPropertyValue('--doc-line-factor')).toBe('1.1499')
     expect(p.classList.contains('doc-cs-mixed')).toBe(false)
     editor.destroy()
   })
@@ -78,7 +78,7 @@ describe('mixed Latin + complex-script paragraphs', () => {
     const p = para(editor)
     expect(p.classList.contains('doc-cs-mixed')).toBe(true)
     expect(p.style.fontFamily).toMatch(/^"?Calibri/)
-    expect(p.style.getPropertyValue('--doc-line-factor')).toBe('1.22')
+    expect(p.style.getPropertyValue('--doc-line-factor')).toBe('1.2207')
     const spans = [...p.querySelectorAll('span[data-doc-style]')] as HTMLElement[]
     expect(spans.map((s) => s.hasAttribute('data-cs'))).toEqual([true, false])
     editor.destroy()
@@ -127,5 +127,29 @@ describe('textbox paragraphs', () => {
     const p = editor.view.dom.querySelector('.doc-textbox-para') as HTMLElement | null
     expect(p?.classList.contains('doc-cs-mixed')).toBe(true)
     editor.destroy()
+  })
+
+  const paraStyle = (attrs: Record<string, unknown>, text: string) => {
+    const editor = new Editor({
+      element: document.createElement('div'),
+      extensions: [DocDocument, DocText, TextboxParagraph, TextStyleMark],
+      content: {
+        type: 'doc',
+        content: [{ type: 'docParagraph', attrs, content: [{ type: 'text', text }] }],
+      } as never,
+    })
+    const style = editor.view.dom.querySelector('.doc-textbox-para')?.getAttribute('style') ?? ''
+    editor.destroy()
+    return style
+  }
+
+  it('lays a bidi textbox paragraph out right to left', () => {
+    expect(paraStyle({ bidiInherited: true }, '1')).toContain('direction: rtl')
+    expect(paraStyle({ bidi: true }, 'Latin')).toContain('direction: rtl')
+    expect(paraStyle({}, AR)).toContain('direction: rtl')
+  })
+
+  it('leaves a left-to-right textbox paragraph without a direction', () => {
+    expect(paraStyle({}, 'Latin')).not.toContain('direction')
   })
 })

@@ -1,5 +1,7 @@
-import type { Editor } from '@tiptap/core'
+import type { ChainedCommands, Editor } from '@tiptap/core'
+import { NodeSelection, type Transaction } from '@tiptap/pm/state'
 import type { ImageWrap, TextboxDisplay } from '@genoffice/docx-engine'
+import { selectedBoxIndex } from './selected-box'
 
 const EMU_PER_PX = 9525
 
@@ -16,7 +18,7 @@ export function shapeWrapOf(box: TextboxDisplay): ImageWrap | null {
   if (box.behind) return 'behind'
   if (box.wrapSide === 'left') return 'square-left'
   if (box.wrapSide === 'right') return 'square-right'
-  if (box.bandBottomPx != null) return 'topBottom'
+  if (box.bandBottomPx != null || box.pageBand) return 'topBottom'
   if (box.floating) return 'front'
   return null
 }
@@ -36,6 +38,7 @@ function withWrapFields(box: TextboxDisplay, wrap: ImageWrap | null): TextboxDis
   delete next.bandBottomPx
   delete next.bandOverflow
   delete next.bandBeside
+  delete next.pageBand
   if (wrap === 'front') return { ...next, floating: true, noWrap: true }
   if (wrap === 'behind') return { ...next, floating: true, behind: true, noWrap: true }
   if (wrap === 'square-left' || wrap === 'square-right') {
@@ -47,6 +50,7 @@ function withWrapFields(box: TextboxDisplay, wrap: ImageWrap | null): TextboxDis
       wrapGapPx: box.wrapGapPx ?? 12,
     }
   }
+  if (wrap === 'topBottom' && box.pageBand) return { ...next, floating: true, pageBand: true }
   if (wrap === 'topBottom') {
     const top = box.bandTopPx ?? Math.round((box.offsetYEmu ?? 0) / EMU_PER_PX)
     const bottom = box.bandBottomPx ?? top + (box.heightPx ?? 0)
@@ -67,19 +71,34 @@ export function boxWithZ(box: TextboxDisplay, z: number): TextboxDisplay {
 
 // ---- commands ----
 
-function selectedShapeBoxes(editor: Editor): TextboxDisplay[] | null {
+/** The addressed box of the selected node (the pressed one in a multi-drawing paragraph). */
+function selectedShapeBox(editor: Editor): TextboxDisplay | null {
   const boxes = editor.getAttributes('docProtected').textboxes as TextboxDisplay[] | null
-  return Array.isArray(boxes) && boxes.length > 0 ? boxes : null
+  if (!Array.isArray(boxes) || boxes.length === 0) return null
+  return boxes[selectedBoxIndex(editor.state)] ?? null
 }
 
-/** Write the first box back, mirroring the mode on the node attrs (dropdown + save-path compatibility). */
-function writeFirstBox(editor: Editor, box: TextboxDisplay, mirror: Record<string, unknown>): void {
-  const boxes = selectedShapeBoxes(editor)!
-  editor
-    .chain()
-    .focus()
-    .updateAttributes('docProtected', { ...mirror, textboxes: [box, ...boxes.slice(1)] })
-    .run()
+/**
+ * Write the addressed box back. The node-attr mirror (dropdown + save-path
+ * compatibility) belongs to the first box only: the save path reads it for
+ * the paragraph anchor the first drawing owns.
+ */
+function writeSelectedBox(
+  editor: Editor,
+  box: TextboxDisplay,
+  mirror: Record<string, unknown>,
+  displaced: Displaced | null = null,
+): void {
+  const boxes = editor.getAttributes('docProtected').textboxes as TextboxDisplay[]
+  const index = selectedBoxIndex(editor.state)
+  const at = editor.state.selection.from
+  const moved = (i: number): boolean => !!displaced?.sites.some((s) => s.pos === at && s.box === i)
+  const textboxes = boxes.map((b, i) =>
+    i === index ? box : moved(i) ? { ...b, z: displaced!.z } : b,
+  )
+  const attrs: Record<string, unknown> = index === 0 ? { ...mirror, textboxes } : { textboxes }
+  if (index !== 0 && moved(0)) attrs.imageZOrder = displaced!.z
+  withDisplaced(editor, displaced).focus().updateAttributes('docProtected', attrs).run()
 }
 
 /** tight/through have no box representation: the nearest renderable mode keeps text beside the shape. */
@@ -100,11 +119,31 @@ function normalizedShapeWrap(wrap: string | null): ImageWrap | null | undefined 
 
 /** Wrap Text on the selection: the shape's box model for a shape, the anchor attrs for an image. */
 export function setFloatingWrap(editor: Editor, wrap: string | null): void {
-  const boxes = selectedShapeBoxes(editor)
-  if (boxes) {
+  const { state, view } = editor
+  const sel = state.selection
+  if (sel instanceof NodeSelection && sel.node.type.name === 'docInlineImage') {
+    // a run picture wraps through its own node; entering or leaving the flow
+    // drops the old placement, so it starts at its column edge
+    const attrs: Record<string, unknown> = { ...sel.node.attrs, wrap }
+    if (!wrap || !sel.node.attrs.wrap) {
+      Object.assign(attrs, {
+        offsetXEmu: null,
+        offsetYEmu: null,
+        relH: null,
+        relV: null,
+        lineCenterV: false,
+      })
+    }
+    const tr = state.tr.setNodeMarkup(sel.from, undefined, attrs)
+    view.dispatch(tr.setSelection(NodeSelection.create(tr.doc, sel.from)))
+    view.focus()
+    return
+  }
+  const box = selectedShapeBox(editor)
+  if (box) {
     const mode = normalizedShapeWrap(wrap)
     if (mode === undefined) return
-    writeFirstBox(editor, withWrapFields(boxes[0], mode), {
+    writeSelectedBox(editor, withWrapFields(box, mode), {
       imageWrap: mode ?? SHAPE_INLINE_WRAP,
     })
     return
@@ -121,53 +160,137 @@ export function setFloatingWrap(editor: Editor, wrap: string | null): void {
     .run()
 }
 
-/** Rank of the selection: the shape's box rank, or imageZOrder for an image anchor. */
+/** the selected floating picture among text, which keeps its rank on its own node */
+function selectedRunPicture(
+  editor: Editor,
+): { pos: number; attrs: Record<string, unknown> } | null {
+  const sel = editor.state.selection
+  if (!(sel instanceof NodeSelection) || sel.node.type.name !== 'docInlineImage') return null
+  return sel.node.attrs.wrap ? { pos: sel.from, attrs: sel.node.attrs } : null
+}
+
+/** Rank of the selection: the shape's box rank, a run picture's zOrder, or imageZOrder for an image anchor. */
 function currentZOrder(editor: Editor): number {
-  const boxes = selectedShapeBoxes(editor)
-  if (boxes) return Number(boxes[0].z ?? 0)
+  const run = selectedRunPicture(editor)
+  if (run) return Number(run.attrs.zOrder ?? 0)
+  const box = selectedShapeBox(editor)
+  if (box) return Number(box.z ?? 0)
   return Number(editor.getAttributes('docProtected').imageZOrder ?? 0)
+}
+
+interface RankSite {
+  pos: number
+  kind: 'run' | 'box' | 'block'
+  box: number
+  z: number
+}
+
+interface Displaced {
+  sites: RankSite[]
+  z: number
+}
+
+function rankSites(editor: Editor): RankSite[] {
+  const sites: RankSite[] = []
+  editor.state.doc.descendants((n, pos) => {
+    if (n.type.name === 'docInlineImage' && n.attrs.wrap)
+      sites.push({ pos, kind: 'run', box: 0, z: Number(n.attrs.zOrder ?? 0) })
+    if (n.type.name !== 'docProtected') return
+    const boxes = n.attrs.textboxes as TextboxDisplay[] | undefined
+    if (Array.isArray(boxes) && boxes.length > 0) {
+      boxes.forEach((box, i) => {
+        if (box.floating || box.wrapSides || box.bandBottomPx != null)
+          sites.push({ pos, kind: 'box', box: i, z: Number(box.z ?? 0) })
+      })
+      return
+    }
+    // a picture text wraps around has a rank in the file like one in front of the text
+    if (n.attrs.imageWrap && n.attrs.imageWrap !== SHAPE_INLINE_WRAP)
+      sites.push({ pos, kind: 'block', box: 0, z: Number(n.attrs.imageZOrder ?? 0) })
+  })
+  return sites
 }
 
 /** Ranks of every anchor in the document plus the selection's own; Word's to-front/to-back are document-global. */
 function documentZOrders(editor: Editor, rank: number): number[] {
-  const zs: number[] = [rank]
-  editor.state.doc.descendants((n) => {
-    if (n.type.name !== 'docProtected') return
-    const boxes = n.attrs.textboxes as TextboxDisplay[] | undefined
-    if (Array.isArray(boxes) && boxes.length > 0) {
-      const box = boxes[0]
-      if (box.floating || box.wrapSides || box.bandBottomPx != null) zs.push(Number(box.z ?? 0))
-      return
-    }
-    if (n.attrs.imageWrap === 'front' || n.attrs.imageWrap === 'behind')
-      zs.push(Number(n.attrs.imageZOrder ?? 0))
-  })
-  return zs
+  return [rank, ...rankSites(editor).map((s) => s.z)]
 }
 
-function setZOrder(editor: Editor, z: number): void {
-  const boxes = selectedShapeBoxes(editor)
-  if (boxes) {
-    const next = boxWithZ(boxes[0], z)
-    writeFirstBox(editor, next, { imageWrap: shapeWrapOf(next), imageZOrder: z })
+/** Give the displaced objects their rank; boxes of the selected node are left to writeSelectedBox. */
+function displaceOn(tr: Transaction, displaced: Displaced | null, selectedBoxesAt: number): void {
+  for (const site of displaced?.sites ?? []) {
+    if (site.kind === 'run') tr.setNodeAttribute(site.pos, 'zOrder', displaced!.z)
+    else if (site.kind === 'block') tr.setNodeAttribute(site.pos, 'imageZOrder', displaced!.z)
+    else if (site.pos !== selectedBoxesAt) {
+      const boxes = tr.doc.nodeAt(site.pos)!.attrs.textboxes as TextboxDisplay[]
+      tr.setNodeAttribute(
+        site.pos,
+        'textboxes',
+        boxes.map((b, i) => (i === site.box ? { ...b, z: displaced!.z } : b)),
+      )
+      if (site.box === 0) tr.setNodeAttribute(site.pos, 'imageZOrder', displaced!.z)
+    }
+  }
+}
+
+function withDisplaced(editor: Editor, displaced: Displaced | null): ChainedCommands {
+  const sel = editor.state.selection
+  const boxesAt = sel instanceof NodeSelection && sel.node.attrs.textboxes ? sel.from : -1
+  return editor.chain().command(({ tr }) => {
+    displaceOn(tr, displaced, boxesAt)
+    return true
+  })
+}
+
+function setZOrder(editor: Editor, z: number, displaced: Displaced | null = null): void {
+  const run = selectedRunPicture(editor)
+  if (run) {
+    // the wrap stays, as in Word: a rank paints once the picture is in front of or behind text
+    const { state, view } = editor
+    const tr = state.tr.setNodeMarkup(run.pos, undefined, { ...run.attrs, zOrder: z })
+    displaceOn(tr, displaced, -1)
+    view.dispatch(tr.setSelection(NodeSelection.create(tr.doc, run.pos)))
+    view.focus()
+    return
+  }
+  const box = selectedShapeBox(editor)
+  if (box) {
+    const next = boxWithZ(box, z)
+    writeSelectedBox(editor, next, { imageWrap: shapeWrapOf(next), imageZOrder: z }, displaced)
     return
   }
   const attrs: Record<string, unknown> = { imageZOrder: z }
   const wrap = editor.getAttributes('docProtected').imageWrap as string | null | undefined
   if (wrap !== 'front' && wrap !== 'behind') attrs.imageWrap = 'front'
-  editor.chain().focus().updateAttributes('docProtected', attrs).run()
+  withDisplaced(editor, displaced).focus().updateAttributes('docProtected', attrs).run()
 }
 
 export function bringToFront(editor: Editor): void {
   setZOrder(editor, Math.max(...documentZOrders(editor, currentZOrder(editor))) + 1)
 }
 
+/**
+ * One step: past the nearest rank on that side. Word spaces the ranks it
+ * writes far apart, so a step of one rank would cross nothing in a file Word
+ * wrote. With no free rank just past the neighbour the two exchange ranks, so
+ * the step never lands on a third object's rank.
+ */
+function step(editor: Editor, dir: 1 | -1): void {
+  const rank = currentZOrder(editor)
+  const sites = rankSites(editor)
+  const beyond = sites.map((s) => s.z).filter((z) => (z - rank) * dir > 0)
+  if (beyond.length === 0) return setZOrder(editor, rank + dir)
+  const nearest = dir > 0 ? Math.min(...beyond) : Math.max(...beyond)
+  if (!beyond.includes(nearest + dir)) return setZOrder(editor, nearest + dir)
+  setZOrder(editor, nearest, { sites: sites.filter((s) => s.z === nearest), z: rank })
+}
+
 export function bringForward(editor: Editor): void {
-  setZOrder(editor, currentZOrder(editor) + 1)
+  step(editor, 1)
 }
 
 export function sendBackward(editor: Editor): void {
-  setZOrder(editor, currentZOrder(editor) - 1)
+  step(editor, -1)
 }
 
 export function sendToBack(editor: Editor): void {

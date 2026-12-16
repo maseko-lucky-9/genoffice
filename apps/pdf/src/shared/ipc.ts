@@ -2,25 +2,47 @@ import type { AiPanelPrefs } from '@genoffice/ui'
 import type { Lang } from '@genoffice/i18n'
 import type { AiSettings, AiStreamChunk, AiStreamRequest } from '@genoffice/ai-provider'
 import type { PrintDuplex, PrintJobOptions, PrinterInfo } from '@genoffice/electron-utils/print-job'
+import type { PrinterOption } from '@genoffice/electron-utils/printer-options'
+import type { PrintLayout } from './print-layout'
 export type { PrintDuplex, PrintJobOptions, PrinterInfo }
+export type { PrinterOption }
+export type { PaperSize } from '@genoffice/electron-utils/paper-sizes'
+import type { PaperSize } from '@genoffice/electron-utils/paper-sizes'
+
+/** largest slice readFileChunk hands over IPC; the renderer loops over them */
+export const PDF_READ_CHUNK_BYTES = 8 * 1024 * 1024
+
+export type PdfDefaultZoom = 'width' | 'page' | 'last'
 
 export const PDF_CHANNELS = {
   consumePending: 'pdf:consume-pending',
   readFile: 'pdf:read-file',
+  readFileChunk: 'pdf:read-file-chunk',
+  decryptPdf: 'pdf:decrypt',
+  checkPdfPassword: 'pdf:check-password',
+  fileHasXfaMarker: 'pdf:file-has-xfa-marker',
   save: 'pdf:save',
+  pickAttachmentFile: 'pdf:pick-attachment-file',
+  exportAttachment: 'pdf:export-attachment',
   requestRedactionCopy: 'pdf:request-redaction-copy',
   autoRename: 'pdf:auto-rename',
   isUntitled: 'pdf:is-untitled',
   validateTextEdits: 'pdf:validate-text-edits',
   listEditFonts: 'pdf:list-edit-fonts',
+  listFontFamilies: 'pdf:list-font-families',
   canDrawText: 'pdf:can-draw-text',
   listPageImages: 'pdf:list-page-images',
   listStaticFormFills: 'pdf:list-static-form-fills',
+  surveyPages: 'pdf:survey-pages',
+  collectGarbage: 'pdf:collect-garbage',
   pageImagePng: 'pdf:page-image-png',
   ocrPage: 'pdf:ocr-page',
   pagePreviewPng: 'pdf:page-preview-png',
   extractPages: 'pdf:extract-pages',
   insertPdf: 'pdf:insert-pdf',
+  compareReadPdf: 'pdf:compare-read-pdf',
+  compareReadOpen: 'pdf:compare-read-open',
+  reduceFileSize: 'pdf:reduce-file-size',
   insertBlankPage: 'pdf:insert-blank-page',
   splitPdf: 'pdf:split-pdf',
   mergePdf: 'pdf:merge-pdf',
@@ -29,6 +51,9 @@ export const PDF_CHANNELS = {
   setPageSize: 'pdf:set-page-size',
   splitPages: 'pdf:split-pages',
   cropPages: 'pdf:crop-pages',
+  restoreFile: 'pdf:restore-file',
+  snapshotFile: 'pdf:snapshot-file',
+  dropSnapshots: 'pdf:drop-snapshots',
   exportImages: 'pdf:export-images',
   convertOffice: 'pdf:convert-office',
   createDocument: 'pdf:create-document',
@@ -43,6 +68,7 @@ export const PDF_CHANNELS = {
   addSignature: 'pdf:add-signature',
   removeSignature: 'pdf:remove-signature',
   getUsername: 'pdf:get-username',
+  getDefaultZoom: 'pdf:get-default-zoom',
   dirtyChanged: 'pdf:dirty-changed',
   closeSaveRequest: 'pdf:close-save-request',
   closeSaveResult: 'pdf:close-save-result',
@@ -51,6 +77,14 @@ export const PDF_CHANNELS = {
   saveAsFlow: 'pdf:save-as-flow',
   printRequest: 'pdf:print-request',
   print: 'pdf:print',
+  printFile: 'pdf:print-file',
+  printImposed: 'pdf:print-imposed',
+  imposePrint: 'pdf:impose-print',
+  releasePrintSheets: 'pdf:release-print-sheets',
+  saveImposedPdf: 'pdf:save-imposed-pdf',
+  paperSizes: 'pdf:paper-sizes',
+  printerDuplex: 'pdf:printer-duplex',
+  printerOptions: 'pdf:printer-options',
   printers: 'pdf:printers',
   fileRenamed: 'pdf:file-renamed',
   getLanguage: 'app:get-language',
@@ -59,6 +93,7 @@ export const PDF_CHANNELS = {
   themeChanged: 'app:theme-changed',
   getAiPanelPrefs: 'app:get-ai-panel-prefs',
   aiPanelPrefsChanged: 'app:ai-panel-prefs-changed',
+  authorNameChanged: 'app:author-name-changed',
 } as const
 
 export const VISUAL_SIGNATURE_CONTENT_PREFIX = 'GenOffice visual signature field: '
@@ -245,7 +280,7 @@ export interface CreateDocumentResult {
 
 export type UiTheme = 'light' | 'dark' | 'system'
 
-export type MarkupType = 'highlight' | 'underline' | 'strikeout'
+export type MarkupType = 'highlight' | 'underline' | 'strikeout' | 'squiggly'
 
 /** A text markup to write; quads are 4-point groups in PDF coords (y up) [x1,yTop,x2,yTop,x1,yBottom,x2,yBottom] */
 export interface MarkupInput {
@@ -258,12 +293,14 @@ export interface MarkupInput {
 
 /** Delete an annotation already saved in the file. Object number is only a lookup
     hint; subtype + rect guard against (and recover from) object renumbering by a rewrite.
-    'note' targets Text (comment) annotations. */
+    'note' targets Text (comment) annotations, the rest the drawn shape annotations. */
 export interface AnnotDeleteInput {
   pageIndex: number
   /** PDF object number (pdf.js annotation id "123R" → 123) */
   objNum: number
-  subtype: MarkupType | 'note'
+  subtype: MarkupType | 'note' | 'ink' | 'square' | 'circle' | 'line' | 'polygon' | 'caret'
+  /** Text-markup geometry when rect reflects a synthesized viewer appearance. */
+  quadPoints?: number[]
   /** Annotation /Rect in PDF user space, for fallback matching */
   rect: [number, number, number, number]
   /** /Contents to match. Required identity for notes: every comment of a thread shares
@@ -271,20 +308,26 @@ export interface AnnotDeleteInput {
   contents?: string
 }
 
-/** Reply target: a note (Text) annotation saved in the file. The object number is only a
+/** Reply target: a Text or supported text-markup comment saved in the file. The object number is only a
     lookup hint — pdfium stages that run before pdf-lib may renumber objects — so the
     parent is confirmed by rect + contents at write time. */
 export interface NoteReplyTarget {
+  /** Absent for legacy Text comments. */
+  subtype?: MarkupType | 'note'
+  quadPoints?: number[]
   objNum: number
   rect: [number, number, number, number]
   contents: string
 }
 
-/** Rewrite the /Contents of a note (Text) annotation saved in the file, in place —
+/** Rewrite the /Contents of a Text or supported text-markup comment saved in the file, in place —
     the object keeps its number so saved replies' /IRT chains stay intact (unlike
     delete + re-add). Identity matches like NoteReplyTarget: rect + current contents,
     with the object number as a tie-break hint. */
 export interface NoteEditInput {
+  /** Absent for legacy Text comments. */
+  subtype?: MarkupType | 'note'
+  quadPoints?: number[]
   pageIndex: number
   objNum: number
   rect: [number, number, number, number]
@@ -311,8 +354,46 @@ export type DrawingInput =
     })
   | (DrawBase & { kind: 'rect'; rect: [number, number, number, number] })
   | (DrawBase & { kind: 'ellipse'; rect: [number, number, number, number] })
+  | {
+      /** Hyperlink placed by the user; written as a Link annotation */
+      kind: 'link'
+      pageIndex: number
+      /** PDF user space [x1,y1,x2,y2] */
+      rect: [number, number, number, number]
+      /** External target (http/https/mailto/…); exactly one of url / destPage is set */
+      url?: string
+      /** In-document jump: 1-based page number */
+      destPage?: number
+    }
   | (DrawBase & { kind: 'line'; from: [number, number]; to: [number, number] })
+  | {
+      /** Calibrated measurement: a Line annotation whose label shows the real-world
+          length the session computed (the file stays geometry-only). */
+      kind: 'measure'
+      pageIndex: number
+      color: [number, number, number]
+      width: number
+      from: [number, number]
+      to: [number, number]
+      /** Displayed text, e.g. "2.35 m" — non-empty, ≤ 64 chars */
+      label: string
+    }
   | (DrawBase & { kind: 'arrow'; from: [number, number]; to: [number, number] })
+  | {
+      /** Text insertion mark placed by a click; written as a Caret annotation with
+          its own appearance stream (no viewer synthesises one) */
+      kind: 'caret'
+      pageIndex: number
+      color: [number, number, number]
+      /** PDF user space insertion point */
+      point: [number, number]
+    }
+  | (DrawBase & {
+      /** Closed polygon placed vertex by vertex; stroke-only (no /IC fill) */
+      kind: 'polygon'
+      /** Each corner in PDF user space; at least 3 */
+      vertices: [number, number][]
+    })
   | {
       /** Image signature/stamp placed by the user; written as a Stamp annotation */
       kind: 'image'
@@ -330,7 +411,7 @@ export type DrawingInput =
       color: [number, number, number]
       at: [number, number]
       contents: string
-      /** Annotation author (/T); omitted → 'GenOffice' */
+      /** Annotation author (/T); omitted → the request's annotationAuthor */
       author?: string
       /** Creation time (ms since epoch) → /CreationDate and /M; omitted → save time */
       createdMs?: number
@@ -377,6 +458,11 @@ export interface TextEditInput {
   oldText: string
   /** Replacement; '\n' splits it into stacked lines (one text object per line) */
   newText: string
+  /** Rebuild the replaced run as visible text (the OCR bake layer's objects are
+      render mode 3 with a white fill, so an edit that keeps them can never be
+      seen). Forces the full-redraw path and defaults the fill to black when the
+      caller sends no color; absent = keep the run's own visibility. */
+  reveal?: boolean
   /** Original run's font size in PDF pt (fallback sizing for the rebuilt object) */
   fontSize: number
   /** User-chosen size in PDF pt; absent = keep the original run's size */
@@ -403,7 +489,8 @@ export interface TextEditInput {
     bold?: boolean
     italic?: boolean
   }[]
-  /** User-chosen rebuild font (EDIT_FONTS id); absent = keep the original font (embedded
+  /** User-chosen rebuild font (EDIT_FONTS id, or an installed family as systemFontId
+      gives it); absent = keep the original font (embedded
       subset when it covers the replacement, else the same-named installed font, else
       fallback). An explicit id is honored only when the face's cmap covers the whole
       replacement (else fallback) */
@@ -420,6 +507,12 @@ export interface TextEditInput {
       paragraph reflow places each line at its own x. Missing entries mean 0; ignored
       for fragment matches. */
   lineXOffsets?: number[]
+  /** Per-'\n'-line baseline y in PDF user space (y-up). When present the engine puts
+      line i on that baseline (x still origin.x + lineXOffsets[i]) instead of stepping
+      lineLeading down from origin.y, so a box whose paragraphs sit at different
+      spacings keeps each where the reflow placed it. A missing entry steps one
+      lineLeading below the previous line. Ignored for fragment matches. */
+  lineBaselines?: number[]
   /** Paragraph alignment, renderer-side metadata (preview rendering and draft reopen);
       the engine positions lines purely from origin + lineXOffsets */
   align?: 'left' | 'center' | 'right'
@@ -457,12 +550,20 @@ export interface TextInsertInput {
   align?: 'left' | 'center' | 'right'
   /** Final displayed page rotation; insertion matrix counter-rotates text into screen space. */
   rotate?: number
+  /** PDF text render mode 3 — present, selectable and searchable, never painted.
+      The OCR bake layer's inserts: white glyphs would still show on grey paper,
+      photos and dark headers, and light up under selection. */
+  invisible?: boolean
 }
 
 /** Dry-run match result for one pending text edit */
 export interface TextEditValidation {
   /** null = the edit would apply; string = reason it would be skipped */
   reason: string | null
+  /** The engine's own reading of the matched run, when the edit's text could not
+      read some of its glyphs (U+0000 or dropped); the editor repairs its draft from
+      it (repairUnread) before anything is typed, so the edit then matches as is */
+  engineText?: string
   /** Ink bounds [x1,y1,x2,y2] of the matched text objects (PDF user space). The renderer's
       edit rect is a pdf.js layout box (font metrics); glyph ink can poke out of it, so the
       preview cover must use the engine's real bounds or remnants of the old run show through */
@@ -475,6 +576,10 @@ export interface TextEditValidation {
   /** Base fill color of the matched run (its first object in reading order), for
       display while editing — a uniformly colored run has no colorRuns to seed from */
   baseColor?: [number, number, number]
+  /** The matched run draws nothing (render mode 3): the OCR bake layer's
+      invisible form. The reveal toggle follows the data, so a scan that was
+      recognized, saved and reopened still offers it. */
+  invisible?: boolean
 }
 
 /** Curated fonts selectable for rebuilt text runs. Single-face .ttf on every platform we
@@ -484,6 +589,16 @@ export interface TextEditValidation {
     own face is a same-color fill+stroke (advances unchanged, layout survives); only an
     explicit edit font loads a real bold face. Shared by the engine and the preview. */
 export const SYNTHETIC_BOLD_STROKE_EM = 0.035
+
+/** Font id of an installed family ('sys:Inter'): the edit draws it through the
+    system font index, at the weight and slant the bold/italic toggles ask for */
+const SYSTEM_FONT_PREFIX = 'sys:'
+export const systemFontId = (family: string): string => `${SYSTEM_FONT_PREFIX}${family}`
+/** The family a system font id names; null for an EDIT_FONTS id */
+export const systemFontFamily = (id: string): string | null =>
+  id.startsWith(SYSTEM_FONT_PREFIX) && id.length > SYSTEM_FONT_PREFIX.length
+    ? id.slice(SYSTEM_FONT_PREFIX.length)
+    : null
 
 export const EDIT_FONTS = [
   { id: 'arial', label: 'Arial', css: "Arial, 'Helvetica Neue', sans-serif" },
@@ -563,6 +678,9 @@ export interface StaticFormFillRecord {
 }
 
 /** A pending area selected for permanent native PDF redaction. PDF user space, y up. */
+/** Max redaction rects per request: prevents 100k-rect DoS on native redact. */
+export const MAX_REDACTION_REGIONS = 500
+
 export interface RedactionInput {
   pageIndex: number
   rect: [number, number, number, number]
@@ -666,6 +784,36 @@ export interface BlankPageInput {
   height: number
 }
 
+/** What a reader may do with a protected document (§7.6.3.2 Table 24, grouped) */
+export interface PdfPermissions {
+  printing: boolean
+  modifying: boolean
+  annotating: boolean
+  copying: boolean
+}
+
+/** Password protection carried on a save: the source is opened with the user
+    password and the output is written back under the same configuration. */
+export interface PdfEncryptionInput {
+  userPassword: string
+  /** who may lift the limits; defaults to the user password in the UI */
+  ownerPassword: string
+  permissions: PdfPermissions
+}
+
+/** An embedded file to add on the next save */
+export interface PdfAttachmentAdd {
+  name: string
+  bytesBase64: string
+  description?: string
+}
+
+/** Embedded-file edits for the next save: removals run first, then additions */
+export interface PdfAttachmentOps {
+  add?: PdfAttachmentAdd[]
+  remove?: string[]
+}
+
 export interface SavePdfRequest {
   path: string
   /**
@@ -674,7 +822,24 @@ export interface SavePdfRequest {
    * Must match the target granted to the view by the main process (save dialog pick).
    */
   targetPath?: string
+  /** Present while the session works on a password-protected document: the source
+      bytes are opened with the user password and the output is re-protected. */
+  encryption?: PdfEncryptionInput
+  /**
+   * true when this save writes the protection in `encryption` (a dialog change),
+   * false when the source file's own /Encrypt entries are kept: the session
+   * usually holds only one of the two passwords, and re-deriving the key would
+   * replace both. Omitted by callers that always write `encryption`.
+   */
+  protectionDirty?: boolean
+  /** Password of the file currently on disk, when it is protected — needed even when
+      this save writes plain (protection removed): a password change makes it differ
+      from `encryption.userPassword`. */
+  decryption?: { userPassword: string }
   markups: MarkupInput[]
+  /** Author (/T) of the markups and drawings this save adds; a note keeps its own
+      author when it has one. Omitted → 'GenOffice' */
+  annotationAuthor?: string
   /** Saved markup annotations to remove (applied before every other stage) */
   annotDeletes?: AnnotDeleteInput[]
   drawings: DrawingInput[]
@@ -706,6 +871,24 @@ export interface SavePdfRequest {
   /** New page order (array of original page indices, excluding deleted); omitted if unreordered */
   pageOrder?: number[]
   metadata?: MetadataInput
+  /** Full bookmark-tree replacement, written when the user edited the outline.
+   * Every entry must carry an explicit page target (0-based index); entries
+   * the writer cannot rebuild exactly make the save refuse the replacement
+   * (the file's own /Outlines stay untouched). */
+  outline?: OutlineEntryInput[]
+
+  /** Embedded-file edits, applied after every content stage */
+  attachments?: PdfAttachmentOps
+}
+
+/** One bookmark of a replacement outline; children nest one level deeper */
+export interface OutlineEntryInput {
+  title: string
+  /** 0-based page index the bookmark jumps to */
+  pageIndex: number
+  /** Vertical position on the page, PDF user space; null keeps the default */
+  top?: number | null
+  children?: OutlineEntryInput[]
 }
 
 /** A text edit that could not be matched to the document at save time and was skipped */
@@ -741,6 +924,8 @@ export type SavePdfResult =
 export interface ValidateTextEditsRequest {
   path: string
   edits: TextEditInput[]
+  /** The edits are an opening editor's untouched text, not edits to be saved */
+  probe?: boolean
 }
 
 /** Extract pages into a new PDF written to the GenOffice save dir and opened in a new tab */
@@ -796,6 +981,14 @@ export type MergePdfResult =
   | { ok: true; canceled: true }
   | { ok: false; error: string }
 
+/** A print-dialog page layout (Page Sizing & Handling) applied to the
+ *  flushed file: `pages` are 1-based file pages, undefined = the whole document */
+export interface ImposePrintRequest {
+  path: string
+  pages?: number[]
+  layout: PrintLayout
+}
+
 /** N-up imposition (WPS "merge pages"): every perSheet pages onto one sheet, saved as a new file */
 export interface MergePagesRequest {
   path: string
@@ -822,6 +1015,17 @@ export type ReplacePagesResult =
   | { ok: true; removed: number; inserted: number }
   | { ok: true; canceled: true }
   | { ok: false; error: string }
+
+/** The file put back as it was around a change written in place (Undo and Redo of that change) */
+export interface RestoreFileRequest {
+  path: string
+  /** from `snapshotFile` */
+  snapshot: string
+}
+
+export type SnapshotFileResult = { ok: true; snapshot: string } | { ok: false; error: string }
+
+export type RestoreFileResult = { ok: true } | { ok: false; error: string }
 
 /** Resize all pages to a target paper size (points), content scaled to fit; written back in place */
 export interface SetPageSizeRequest {
@@ -853,13 +1057,15 @@ export interface CropPagesRequest {
 
 export type CropPagesResult = { ok: true } | { ok: false; error: string }
 
-/** Export pages as PNG: renderer rasterizes the bitmaps, main process shows a dialog and writes to disk */
+/** Export pages as PNG or JPEG: renderer rasterizes the bitmaps, main process shows a dialog and writes to disk */
 export interface ExportImagesRequest {
-  /** base64 PNGs (without the data: prefix), in page order */
+  /** base64 PNGs or JPEGs (without the data: prefix), in page order, matching format */
   images: string[]
   /** 1-based page numbers, same length as images, used for file names */
   pageNumbers: number[]
   baseName: string
+  /** Image encoding; anything other than 'jpg' falls back to png */
+  format: 'png' | 'jpg'
 }
 
 export type ExportImagesResult =
@@ -868,11 +1074,20 @@ export type ExportImagesResult =
   | { ok: false; error: string }
 
 /** AI channels are app-wide shared ipcMain handlers (shell registers via docs-main registerAiIpc); pass-through only */
+export interface UserSkillEntry {
+  name: string
+  description: string
+  relevant: boolean
+}
+
 export const AI_CHANNELS = {
   getSettings: 'ai:get-settings',
   setSettings: 'ai:set-settings',
   settingsChanged: 'ai:settings-changed',
   openModelSettings: 'ai:open-model-settings',
+  openSkillsSettings: 'ai:open-skills-settings',
+  skillsList: 'ai:skills-list',
+  skillText: 'ai:skill-text',
   gskStatus: 'ai:gsk-status',
   stream: 'ai:stream',
   streamChunk: 'ai:stream-chunk',
@@ -900,9 +1115,95 @@ export interface PdfApi {
   /** Take the pdf path pending for this view (queued at tab creation); null if none */
   consumePending(): Promise<string | null>
   /** open any shell-routed document path (an AI answer's filenav citation) */
-  openSourcePath(path: string): Promise<void>
+  openSourcePath(path: string, opts?: { page?: number }): Promise<void>
   /** Read pdf bytes. Only paths granted to this view are allowed */
   readFile(path: string): Promise<ArrayBuffer>
+  /** one slice of a granted file, with the file's size so the reader loop
+   *  needs no separate stat: a 42 MB one-shot ArrayBuffer over IPC has
+   *  killed renderers before first paint on Windows (genoffice#2366) */
+  readFileChunk(
+    path: string,
+    start: number,
+    end: number,
+  ): Promise<{ data: Uint8Array; fileSize: number; mtimeMs: number }>
+  /** Whether a granted file carries an /XFA name anywhere in its bytes */
+  fileHasXfaMarker(path: string): Promise<boolean>
+  /** decryptPdf for a granted file on disk, without its bytes in either direction */
+  checkPdfPassword(
+    path: string,
+    password: string,
+  ): Promise<
+    | {
+        ok: true
+        permissions: PdfPermissions
+        neededPassword: boolean
+        unlockedAs: 'user' | 'owner'
+      }
+    | { ok: false; reason: 'wrong-password' | string }
+  >
+  /** Open a password-protected document for editing: plain bytes, the /P the file
+      carried, whether a password was needed at all (false: owner-only file) and
+      which password opened it (the owner's ignores the /P limits) */
+  decryptPdf(
+    bytes: Uint8Array,
+    password: string,
+  ): Promise<
+    | {
+        ok: true
+        bytes: Uint8Array
+        permissions: PdfPermissions
+        neededPassword: boolean
+        unlockedAs: 'user' | 'owner'
+      }
+    | { ok: false; reason: 'wrong-password' | string }
+  >
+  /** Pick a second document for Compare and read its per-page text (the pick is
+      main-side; no grant and no bytes travel to the render side) */
+  compareReadPdf(): Promise<
+    | { ok: true; name: string; pageCount: number; pages: string[] }
+    | { ok: false; canceled: true }
+    | { ok: false; reason: string }
+  >
+  /** The open document's own per-page text, extracted main-side by the same
+      pdfium engine as the picked side — two engines break lines differently,
+      and the diff would report phantom changes on identical files */
+  compareReadOpen(
+    path: string,
+    password?: string,
+  ): Promise<
+    { ok: true; name: string; pageCount: number; pages: string[] } | { ok: false; reason: string }
+  >
+  /** Ask for a file to embed (open dialog); the bytes come back base64-encoded */
+  pickAttachmentFile(): Promise<
+    | { ok: true; name: string; bytesBase64: string }
+    | { ok: false; cancelled: true }
+    | { ok: false; reason: string }
+  >
+  /** Save an embedded file's bytes to a user-chosen path (save dialog defaults to its name) */
+  exportAttachment(
+    path: string,
+    name: string,
+    bytesBase64: string,
+  ): Promise<
+    | { ok: true; targetPath: string }
+    | { ok: false; cancelled: true }
+    | { ok: false; reason: string }
+  >
+  /** Reduce file size: re-compress streams and downsample oversized Flate images.
+      The picked save target (main-side dialog) receives the shrunk copy; the open
+      document is untouched and reloads from the target when the caller asks. */
+  reduceFileSize(path: string): Promise<
+    | {
+        ok: true
+        targetPath: string
+        bytesBefore: number
+        bytesAfter: number
+        streamsRecompressed: number
+        imagesDownsampled: number
+      }
+    | { ok: false; canceled: true }
+    | { ok: false; reason: string }
+  >
   /** Write markups/form values/page ops back to the original file (pdf-lib, content streams untouched); path grants same as readFile. With targetPath set (Save As), the original is only read and the result goes to targetPath */
   save(request: SavePdfRequest): Promise<SavePdfResult>
   /** Creates a redacted working copy on first apply; subsequent applies save that copy in place. */
@@ -918,6 +1219,8 @@ export interface PdfApi {
   validateTextEdits(request: ValidateTextEditsRequest): Promise<TextEditValidation[]>
   /** EDIT_FONTS ids whose font file exists on this machine */
   listEditFonts(): Promise<string[]>
+  /** Every installed font family, for the text-edit font menu */
+  listFontFamilies(): Promise<string[]>
   /** Whether any embeddable font on this machine can draw `text` (insert-time gate:
       the preview renders with browser fallback, which proves nothing about save) */
   canDrawText(text: string, font?: string, bold?: boolean, italic?: boolean): Promise<boolean>
@@ -925,6 +1228,12 @@ export interface PdfApi {
   listPageImages(path: string): Promise<PageImageRef[]>
   /** Read GenOffice static-fill metadata stored inside the PDF. */
   listStaticFormFills(path: string): Promise<StaticFormFillRecord[]>
+  /** What the file's structure says about its pages (0-based): the ones that can
+      hold next to no text and the ones with a form widget; null when the
+      structure cannot be read that way */
+  surveyPages(path: string): Promise<{ sparse: number[]; widgets: number[] } | null>
+  /** Has this view's memory collected now; resolves when it is done (or could not be asked for) */
+  collectGarbage(): Promise<void>
   /** System-OCR one rendered page image (PNG, base64); null when no engine is
       available on this platform, [] when recognition failed for this image */
   ocrPage(png: string): Promise<PdfOcrLine[] | null>
@@ -950,6 +1259,11 @@ export interface PdfApi {
   setPageSize(request: SetPageSizeRequest): Promise<SetPageSizeResult>
   splitPages(request: SplitPagesRequest): Promise<SplitPagesResult>
   cropPages(request: CropPagesRequest): Promise<CropPagesResult>
+  /** Keeps the file as it is now, on disk, to be put back by `restoreFile` */
+  snapshotFile(path: string): Promise<SnapshotFileResult>
+  restoreFile(request: RestoreFileRequest): Promise<RestoreFileResult>
+  /** Snapshots no Undo or Redo step can reach any more */
+  dropSnapshots(snapshots: string[]): Promise<void>
   exportImages(request: ExportImagesRequest): Promise<ExportImagesResult>
   /** Convert the current PDF to Word / Excel / PowerPoint via the shell's local conversion flows */
   convertOffice(format: PdfConvertFormat): Promise<void>
@@ -986,8 +1300,11 @@ export interface PdfApi {
   addSavedSignature(data: SignatureData): Promise<SavedSignature[]>
   /** Delete one saved signature by id; returns the updated list */
   removeSavedSignature(id: string): Promise<SavedSignature[]>
-  /** OS account name, used as the default author of new note comments; '' when unavailable */
+  /** Settings → General user name (the OS account name when unset), used as the default author of new note comments */
   getUsername(): Promise<string>
+  onUsernameChanged(handler: (name: string) => void): () => void
+  /** Settings → General default zoom, applied to files without a remembered reading position */
+  getDefaultZoom(): Promise<PdfDefaultZoom>
   /** Mirror unsaved-changes state to the main process; drives the save prompt before closing a tab/window */
   setDirty(dirty: boolean): void
   /** Main process asks for a save (close prompt, menu Save, export flows) and waits for sendCloseSaveResult.
@@ -1004,8 +1321,38 @@ export interface PdfApi {
   /** print this window's print stylesheet output on a named printer ('' = OS default)
    *  without the system dialog; ok=false without error = canceled */
   print(job: PrintJobOptions): Promise<{ ok: boolean; error?: string }>
+  /** macOS CUPS route: spool the flushed file itself through lp — the vector
+   *  original reaches the driver untouched (no rasterization pass). pages are
+   *  1-based file pages; undefined = the whole document. ok=false without
+   *  error = canceled (never happens on this route; both sides report). */
+  printFile(
+    job: PrintJobOptions & { path: string; pages?: number[] },
+  ): Promise<{ ok: boolean; error?: string }>
+  /** macOS CUPS route for a page layout: main lays the sheets out (vector) and
+   *  spools them through lp */
+  printImposed(job: PrintJobOptions & ImposePrintRequest): Promise<{ ok: boolean; error?: string }>
+  /** The laid-out sheets as a PDF the view may read (a per-view temp file), for the
+   *  raster print route */
+  imposePrint(
+    request: ImposePrintRequest,
+  ): Promise<{ ok: true; path: string } | { ok: false; error: string }>
+  /** The view is done with a file `imposePrint` wrote for it: it is removed */
+  releasePrintSheets(path: string): Promise<void>
+  /** The laid-out sheets saved as a new PDF in the default save folder, then opened */
+  saveImposedPdf(
+    request: ImposePrintRequest & { suggestedName: string },
+  ): Promise<{ ok: true; savedPath: string } | { ok: false; error: string }>
+  /** the papers a queue offers and its default paper, for Page Setup ('' = the system's
+   *  default printer, '*' = any printer: the standard papers) */
+  paperSizes(queue: string): Promise<{ sizes: PaperSize[]; defaultName?: string }>
+  /** whether a queue prints two-sided by itself ('' = the system's default printer);
+   *  null where it cannot be told (other platforms, no driver data) */
+  printerDuplex(queue: string): Promise<boolean | null>
   /** installed printers for the in-app print dialog */
   listPrinters(): Promise<PrinterInfo[]>
+  /** the driver option groups a queue advertises (quality, color, media type),
+   *  for the print dialog's driver-options dropdowns; empty when none */
+  printerOptions(queue: string): Promise<PrinterOption[]>
   /** The file was renamed or moved from the shell (home Folders / Files pane); the viewer follows the new path */
   onFileRenamed(handler: (newPath: string) => void): () => void
   getLanguage(): Promise<Lang>
@@ -1025,6 +1372,12 @@ export interface PdfApi {
   onAiSettingsChanged(handler: () => void): () => void
   /** shell only: switch to Home and open Settings › AI Model (rejects in standalone) */
   openAiModelSettings(): Promise<void>
+  /** shell only: switch to Home and open Settings › Integrations (the skills list) */
+  openSkillsSettings(): Promise<void>
+  /** the skills the user installed into GenOffice */
+  skillsList(): Promise<UserSkillEntry[]>
+  /** one installed skill's body, by name */
+  skillText(name: string): Promise<string>
   /** Genspark login state (gsk); gates the cloud-only generate_image tool */
   gskStatus(): Promise<{ loggedIn: boolean }>
   aiStream(request: AiStreamRequest): Promise<void>

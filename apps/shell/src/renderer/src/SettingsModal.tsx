@@ -9,8 +9,19 @@ import {
   clampAiCustomFontSize,
 } from '@genoffice/ui'
 import type { AiFontSize, AiPanelPrefs, AiPanelSide } from '@genoffice/ui'
-import type { DecisionEndpoint, DefaultAppStatus, FileSearchSettings } from '../../shared/home-api'
-import { AUTHOR_NAME_MAX } from '../../shared/home-api'
+import { getProviderAdapter, liveModelList, thinkingShapeFor } from '@genoffice/ai-provider/browser'
+import type {
+  DecisionEndpoint,
+  DefaultAppStatus,
+  FileSearchSettings,
+  PdfDefaultZoom,
+} from '../../shared/home-api'
+import {
+  AUTHOR_NAME_MAX,
+  CSV_IMPORT_DEFAULT_LIMIT_MB,
+  CSV_IMPORT_LIMIT_CHOICES_MB,
+  isCloudflareEndpoint,
+} from '../../shared/home-api'
 import type { UpdateUiState } from '../../shared/update-api'
 import {
   DEFAULT_MAX_OUTPUT_TOKENS,
@@ -33,6 +44,7 @@ import type {
   AiMediaProviderId,
   AiMediaProviderMeta,
   AiMediaSettings,
+  AiProtocol,
   AiSearchProviderMeta,
   AiSearchSettings,
   AiSettings,
@@ -48,7 +60,26 @@ import type {
 } from '../../shared/home-api'
 import { ProviderLogo } from './provider-logos'
 import { IntegrationsPane, skillUpdateDue } from './IntegrationsPane'
+import { FoundSkills } from './FoundSkills'
+import { CountUp, useSlidingIndicator } from './settings-fx'
+import {
+  MEASUREMENT_UNITS,
+  isMeasurementUnit,
+  type MeasurementUnit,
+  type MeasurementUnitState,
+} from '@genoffice/ui/measurement'
+
+const UNIT_LABEL_KEYS = {
+  in: 'setUnitIn',
+  cm: 'setUnitCm',
+  mm: 'setUnitMm',
+  pt: 'setUnitPt',
+  pi: 'setUnitPi',
+} as const satisfies Record<MeasurementUnit, string>
+import { PersonIcon } from './PersonIcon'
 import './settings.css'
+import './settings-skin.css'
+import './settings-fx.css'
 
 // ── Settings modal (opened from the account menu) ─────────
 // Genspark-style two-pane dialog: section nav on the left, fields on the right.
@@ -64,6 +95,7 @@ const LANG_OPTIONS = [
   { value: 'es', label: 'Español' },
   { value: 'fr', label: 'Français' },
   { value: 'he', label: 'עברית' },
+  { value: 'hu', label: 'Magyar' },
   { value: 'hi', label: 'हिन्दी' },
   { value: 'id', label: 'Bahasa Indonesia' },
   { value: 'it', label: 'Italiano' },
@@ -75,6 +107,7 @@ const LANG_OPTIONS = [
   { value: 'pt', label: 'Português' },
   { value: 'ru', label: 'Русский' },
   { value: 'th', label: 'ไทย' },
+  { value: 'tr', label: 'Türkçe' },
   { value: 'vi', label: 'Tiếng Việt' },
   { value: 'zh', label: '简体中文' },
   { value: 'zh-TW', label: '繁體中文' },
@@ -167,7 +200,8 @@ function CustomFontSizeInput({
   )
 }
 
-export type SectionId = 'account' | 'aiModel' | 'aiMedia' | 'general' | 'integrations' | 'about'
+export type SectionId =
+  'account' | 'aiModel' | 'aiMedia' | 'general' | 'integrations' | 'skills' | 'about'
 
 const SECTIONS: readonly { id: SectionId; labelKey: StringKey }[] = [
   { id: 'account', labelKey: 'setSecAccount' },
@@ -175,6 +209,7 @@ const SECTIONS: readonly { id: SectionId; labelKey: StringKey }[] = [
   { id: 'aiMedia', labelKey: 'setSecAiMedia' },
   { id: 'general', labelKey: 'setSecGeneral' },
   { id: 'integrations', labelKey: 'setSecIntegrations' },
+  { id: 'skills', labelKey: 'setSecSkills' },
   { id: 'about', labelKey: 'setSecAbout' },
 ]
 
@@ -225,6 +260,20 @@ function SectionIcon({ id }: { id: SectionId }) {
       </svg>
     )
   }
+  if (id === 'skills') {
+    return (
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path
+          d="M3 3.5h6.5l3.5 3.5v5.5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1Z"
+          stroke="currentColor"
+          strokeWidth="1.3"
+          strokeLinejoin="round"
+        />
+        <path d="M9.5 3.5V7H13" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+        <path d="M5 10.5h6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+      </svg>
+    )
+  }
   if (id === 'integrations') {
     return (
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -269,7 +318,7 @@ function Field({
   action,
 }: {
   label: string
-  value: string
+  value: ReactNode
   valueTitle?: string
   action?: ReactNode
 }) {
@@ -292,12 +341,13 @@ function Field({
  */
 const CUSTOM_MODELS_DEBOUNCE_MS = 400
 
-/** replace one catalog entry's model list, leaving every other entry untouched */
-function foldModels(providerId: string, models: string[]) {
+/**
+ * Replace one catalog entry's model list, leaving every other entry untouched.
+ * `defaultModel` is cleared unless given: a live list carries no default to trust.
+ */
+function foldModels(providerId: string, models: string[], defaultModel = '') {
   return (current: AiCatalogEntry[]): AiCatalogEntry[] =>
-    current.map((entry) =>
-      entry.id === providerId ? { ...entry, models, defaultModel: '' } : entry,
-    )
+    current.map((entry) => (entry.id === providerId ? { ...entry, models, defaultModel } : entry))
 }
 
 /** AI model pane: provider / model / key / base URL, saved to userData/ai-settings.json */
@@ -372,12 +422,21 @@ function AiModelPane({ t }: { t: TFunc }) {
   // endpoint itself. Keyed on the catalog's `needsBaseUrl` flag rather than on
   // the literal 'custom' id, so it follows the slot rather than the name, and
   // stays a no-op while any other provider is selected — a local server saved
-  // months ago is never contacted while Genspark is in use.
-  const endpointProvider = catalog.find(
-    (entry) => entry.id === settings?.provider && entry.needsBaseUrl,
-  )?.id
+  // months ago is never contacted while Genspark is in use. Aggregators flagged
+  // `liveModels` (OpenRouter) join in at their default address, their shipped
+  // list standing in until the catalog answers.
+  const liveEntry = catalog.find(
+    (entry) => entry.id === settings?.provider && (entry.needsBaseUrl || entry.liveModels),
+  )
+  const endpointProvider = liveEntry?.id
   const endpointConfig = settings ? settings.providers[settings.provider] : undefined
-  const endpointBaseUrl = (endpointConfig?.baseUrl ?? '').trim()
+  const endpointBaseUrl =
+    (endpointConfig?.baseUrl ?? '').trim() ||
+    (liveEntry?.liveModels ? liveEntry.defaultBaseUrl : '')
+  /** the lists as shipped, restored when a live list is withdrawn */
+  const shippedModelsRef = useRef(new Map(catalog.map((entry) => [entry.id, entry.models])))
+  /** the shipped defaults, kept where the live list keeps the shipped models (OpenAI) */
+  const shippedDefaultRef = useRef(new Map(catalog.map((entry) => [entry.id, entry.defaultModel])))
   const endpointApiKey = endpointConfig?.apiKey ?? ''
   // The probe speaks the endpoint's declared protocol: an Anthropic- or
   // Gemini-shaped gateway answers a different route, and the list it returns
@@ -402,7 +461,15 @@ function AiModelPane({ t }: { t: TFunc }) {
     if (listedForRef.current && listedForRef.current !== endpointBaseUrl) {
       listedForRef.current = ''
       probedProfilesRef.current = undefined
-      setCatalog(foldModels(endpointProvider, []))
+      const shipped = shippedModelsRef.current.get(endpointProvider) ?? []
+      const { keepsShipped } = liveModelList(endpointProvider, shipped, [])
+      setCatalog(
+        foldModels(
+          endpointProvider,
+          shipped,
+          keepsShipped ? shippedDefaultRef.current.get(endpointProvider) : undefined,
+        ),
+      )
     }
     if (!endpointBaseUrl || !window.aiOffice.getCustomModels) return
     let cancelled = false
@@ -413,16 +480,26 @@ function AiModelPane({ t }: { t: TFunc }) {
           // A server that will not answer leaves the current list alone: a blip
           // must not wipe a picker mid-use.
           if (cancelled || !live || live.models.length === 0) return
+          const shipped = shippedModelsRef.current.get(endpointProvider) ?? []
+          const listed = liveModelList(endpointProvider, shipped, live.models)
           // A hand-typed id is pinned to the top so it never vanishes from the
           // picker. The catalog is the only thing written — writing settings
           // here would revert whatever the user typed while the probe was in
           // flight, since `updateConfig` rebuilds them from its own render.
           const selected = selectedModelRef.current.trim()
           const models =
-            selected && !live.models.includes(selected) ? [selected, ...live.models] : live.models
+            selected && !listed.models.includes(selected)
+              ? [selected, ...listed.models]
+              : listed.models
           listedForRef.current = endpointBaseUrl
           probedProfilesRef.current = live.profiles
-          setCatalog(foldModels(endpointProvider, models))
+          setCatalog(
+            foldModels(
+              endpointProvider,
+              models,
+              listed.keepsShipped ? shippedDefaultRef.current.get(endpointProvider) : undefined,
+            ),
+          )
         })
         .catch(() => undefined)
     }, CUSTOM_MODELS_DEBOUNCE_MS)
@@ -477,6 +554,22 @@ function AiModelPane({ t }: { t: TFunc }) {
     .map(([k, v]) => `${k}: ${v}`)
     .join('\n')
   const modelsText = JSON.stringify(endpoint?.modelProfiles ?? [], null, 2)
+  // The route the configured endpoint will actually take decides whether the
+  // two upper effort rungs are offerable: only the OpenAI Responses API takes
+  // `xhigh`/`max`, while chat-completions gateways 400 on them.
+  let thinkingProtocol: AiProtocol | undefined
+  try {
+    thinkingProtocol = getProviderAdapter(provider).resolveEndpoint(config).protocol
+  } catch {
+    thinkingProtocol = undefined
+  }
+  // the model's family effort surface: the field only renders for families
+  // with a knob (codex runs its own CLI, so its reasoning is not ours to set)
+  const thinkingLevels = isCodex ? [] : thinkingShapeFor(config.model, thinkingProtocol).levels
+  const storedThinking = config.thinking?.[config.model]
+  // a stored pick this family (or route) no longer offers reads as the model
+  // default instead of showing an unsendable level as selected
+  const thinkingValue = thinkingLevels.find((level) => level === storedThinking) ?? ''
   const updateConfig = (patch: Partial<typeof config>) => {
     if (meta?.needsBaseUrl) {
       // the slot mirrors the active endpoint, so the edit lands on the endpoint
@@ -700,8 +793,12 @@ function AiModelPane({ t }: { t: TFunc }) {
             className="set-dd"
             value={config.model || meta.defaultModel}
             ariaLabel={t('setAiModelId')}
-            options={meta.models.map((m) => ({ value: m, label: m }))}
+            options={meta.models.map((m) => ({
+              value: m,
+              label: m,
+            }))}
             onPick={(m) => updateConfig({ model: m })}
+            searchPlaceholder={meta.models.length > 12 ? t('setAiModelSearch') : undefined}
           />
         ) : (
           <input
@@ -715,6 +812,33 @@ function AiModelPane({ t }: { t: TFunc }) {
           />
         )}
       </div>
+      {thinkingLevels.length > 0 ? (
+        <div className="set-field">
+          <div className="set-field-text">
+            <label className="set-field-label" htmlFor="set-ai-thinking">
+              {t('setAiThinking')}
+            </label>
+          </div>
+          <select
+            id="set-ai-thinking"
+            className="set-input"
+            value={thinkingValue}
+            onChange={(e) => {
+              const thinking = { ...(config.thinking ?? {}) }
+              if (e.target.value === '') delete thinking[config.model]
+              else thinking[config.model] = e.target.value
+              updateConfig({ thinking: Object.keys(thinking).length > 0 ? thinking : undefined })
+            }}
+          >
+            <option value="">{t('setAiThinkingDefault')}</option>
+            {thinkingLevels.map((level) => (
+              <option key={level} value={level}>
+                {level === 'none' ? t('setAiSwitchOff') : level}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
       {isCodex ? (
         <div className="set-field">
           <div className="set-field-text">
@@ -1048,9 +1172,15 @@ type TestResult = { ok: boolean; error?: string }
 const DECISION_ENDPOINTS: { value: DecisionEndpoint; label: string }[] = [
   { value: 'openrouter', label: 'Jev (OpenRouter)' },
   { value: 'direct', label: 'Jev (TypeSafe API)' },
-  { value: 'perplexity', label: 'Perplexity' },
+  { value: 'perplexity', label: 'Perplexity (v1 27B)' },
+  { value: 'perplexity-v12', label: 'Perplexity (v1.2)' },
+  { value: 'perplexity-flash', label: 'Perplexity (Flash v1.2)' },
   { value: 'liquid', label: 'Liquid AI (d1)' },
-  { value: 'cloudflare', label: 'Cloudflare' },
+  { value: 'liquid-ultra', label: 'Liquid AI (d1-ultra)' },
+  { value: 'openai', label: 'OpenAI (gpt-6-luna)' },
+  { value: 'gemini', label: 'Google (gemini-decision-1)' },
+  { value: 'cloudflare', label: 'Cloudflare (Clef)' },
+  { value: 'cloudflare-flash', label: 'Cloudflare (Clef-flash)' },
   { value: 'kev', label: 'Kev (local)' },
   { value: 'rizzo', label: 'Rizzo Flow (local)' },
   { value: 'custom', label: 'Custom (/v1/systemone)' },
@@ -1526,11 +1656,15 @@ function AiMediaPane({
             ? t('setAiSearchGensparkHint')
             : search.provider === 'parallel'
               ? t('setAiSearchParallelHint')
-              : search.provider === 'serply'
-                ? t('setAiSearchSerplyHint')
-                : searchMeta?.imageSearch
-                  ? t('setAiSearchSerperHint')
-                  : t('setAiSearchTavilyHint')}
+              : search.provider === 'keenable'
+                ? t('setAiSearchKeenableHint')
+                : search.provider === 'serply'
+                  ? t('setAiSearchSerplyHint')
+                  : search.provider === 'searchapi'
+                    ? t('setAiSearchSearchApiHint')
+                    : searchMeta?.imageSearch
+                      ? t('setAiSearchSerperHint')
+                      : t('setAiSearchTavilyHint')}
         </div>
         {search.provider !== 'genspark' &&
           keyRow('set-ai-search-key', searchKey, searchMeta?.keyPlaceholder ?? 'API Key', (v) =>
@@ -1600,15 +1734,16 @@ function AiMediaPane({
                   )}
                 </>
               )}
+              {isCloudflareEndpoint(fileSearch.endpoint) &&
+                textRow(
+                  'set-search-jev-account',
+                  'setSearchRerankAccount',
+                  fileSearch.cloudflareAccountId,
+                  '',
+                  (v) => setFileSearch({ ...fileSearch, cloudflareAccountId: v }),
+                )}
               {fileSearch.endpoint === 'cloudflare' && (
                 <>
-                  {textRow(
-                    'set-search-jev-account',
-                    'setSearchRerankAccount',
-                    fileSearch.cloudflareAccountId,
-                    '',
-                    (v) => setFileSearch({ ...fileSearch, cloudflareAccountId: v }),
-                  )}
                   {textRow(
                     'set-search-jev-cf-model',
                     'setSearchRerankCustomModel',
@@ -1690,6 +1825,8 @@ export interface SettingsModalProps {
   /** device auth URL while waiting — rescue actions when the browser did not auto-open */
   loginUrl: string | null
   urlCopied: boolean
+  /** why the last sign-in did not finish (timeout, network…), shown on the account page */
+  loginErrorText?: string | null
   onOpenLoginUrl: () => void
   onCopyLoginUrl: () => void
   onClose: () => void
@@ -1711,6 +1848,7 @@ export function SettingsModal({
   loginWaiting,
   loginUrl,
   urlCopied,
+  loginErrorText = null,
   onOpenLoginUrl,
   onCopyLoginUrl,
   onClose,
@@ -1723,20 +1861,33 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const { lang, setLang, t } = useI18n()
   const [section, setSection] = useState<SectionId>(target?.section ?? 'account')
+  const navRef = useRef<HTMLElement | null>(null)
+  const navPill = useSlidingIndicator(navRef, '.set-nav-item.active', section)
   useEffect(() => {
     if (target) setSection(target.section)
   }, [target])
   const [theme, setTheme] = useState<UiTheme>('system')
   const [docTheme, setDocTheme] = useState<DocTheme>('follow')
+  /** app-wide measurement unit; null until the shell answers */
+  const [unitState, setUnitState] = useState<MeasurementUnitState | null>(null)
+  const [csvLimitMb, setCsvLimitMb] = useState(CSV_IMPORT_DEFAULT_LIMIT_MB)
   const [saveDir, setSaveDir] = useState('')
   const [analyticsOn, setAnalyticsOn] = useState(true)
   const [analyticsSaving, setAnalyticsSaving] = useState(false)
   const [autoSaveOn, setAutoSaveOn] = useState(false)
+  const [tabSleepOn, setTabSleepOn] = useState(true)
+  const [stayOnHomeOn, setStayOnHomeOn] = useState(false)
+  const [restoreSessionOn, setRestoreSessionOn] = useState(true)
+  const [excludedFolders, setExcludedFoldersList] = useState<string[]>([])
+  const [autoUpdateCheckOn, setAutoUpdateCheckOn] = useState(true)
+  const [silentInstallOn, setSilentInstallOn] = useState(false)
   const [defaultApp, setDefaultApp] = useState<DefaultAppStatus | null>(null)
   const [defaultAppBusy, setDefaultAppBusy] = useState(false)
   const [defaultAppFailed, setDefaultAppFailed] = useState(false)
   const [aiPrefs, setAiPrefs] = useState<AiPanelPrefs>(DEFAULT_AI_PANEL_PREFS)
   const [authorName, setAuthorName] = useState<AuthorNameSetting>({ value: '', fallback: '' })
+  const [legacyImportPrompt, setLegacyImportPrompt] = useState(true)
+  const [pdfDefaultZoom, setPdfDefaultZoom] = useState<PdfDefaultZoom>('width')
   const [channel, setChannel] = useState<'stable' | 'beta'>('stable')
   const [appVersion, setAppVersion] = useState('')
   const [githubStars, setGithubStars] = useState<number | null>(null)
@@ -1750,6 +1901,12 @@ export function SettingsModal({
     void window.aiOffice.getDocumentTheme?.().then((th) => {
       if (alive) setDocTheme(th)
     })
+    void window.aiOffice
+      .getMeasurementUnit?.()
+      .then((state) => {
+        if (alive) setUnitState(state)
+      })
+      .catch(() => undefined)
     void window.aiOffice.getDefaultSaveDir?.().then((dir) => {
       if (alive && dir) setSaveDir(dir)
     })
@@ -1759,17 +1916,44 @@ export function SettingsModal({
     void window.aiOffice.getAutoSaveDefault?.().then((v) => {
       if (alive) setAutoSaveOn(v.on)
     })
+    void window.aiOffice.getTabSleepEnabled?.().then((on) => {
+      if (alive) setTabSleepOn(on)
+    })
+    void window.aiOffice.getStayOnHome?.().then((on) => {
+      if (alive) setStayOnHomeOn(on)
+    })
+    void window.aiOffice.getCsvImportLimit?.().then((mb) => {
+      if (alive && mb > 0) setCsvLimitMb(mb)
+    })
+    void window.aiOffice.getRestoreLastSession?.().then((on) => {
+      if (alive) setRestoreSessionOn(on)
+    })
+    void window.aiOffice.getExcludedFolders?.().then((list) => {
+      if (alive) setExcludedFoldersList(list ?? [])
+    })
     void window.aiOffice.getDefaultAppStatus?.().then((st) => {
       if (alive) setDefaultApp(st)
     })
     void window.aiOffice.getAiPanelPrefs?.().then((prefs) => {
       if (alive) setAiPrefs(prefs)
     })
+    void window.aiOffice.getLegacyImportPrompt?.().then((v) => {
+      if (alive) setLegacyImportPrompt(v)
+    })
+    void window.aiOffice.getPdfDefaultZoom?.().then((v) => {
+      if (alive) setPdfDefaultZoom(v)
+    })
     void window.aiOffice.getAuthorName?.().then((v) => {
       if (alive) setAuthorName(v)
     })
     void window.aiOffice.getUpdateChannel?.().then((ch) => {
       if (alive) setChannel(ch)
+    })
+    void window.aiOffice.getAutoUpdateCheck?.().then((on) => {
+      if (alive) setAutoUpdateCheckOn(on)
+    })
+    void window.aiOffice.getSilentInstallUpdate?.().then((on) => {
+      if (alive) setSilentInstallOn(on)
     })
     void window.aiOffice.getAppVersion?.().then((v) => {
       if (alive && v) setAppVersion(v)
@@ -1812,11 +1996,30 @@ export function SettingsModal({
     else document.documentElement.setAttribute('data-theme', next)
   }
 
+  const applyMeasurementUnit = (next: MeasurementUnit | null) => {
+    void window.aiOffice
+      .setMeasurementUnit?.(next)
+      .then(setUnitState)
+      .catch(() => undefined)
+  }
+
   const applyDocumentTheme = (next: DocTheme) => {
     setDocTheme(next)
     void window.aiOffice.setDocumentTheme(next)
   }
 
+  const addExcludedFolder = async (): Promise<void> => {
+    const picked = await window.aiOffice.pickExcludedFolder?.()
+    if (!picked) return
+    const next = await window.aiOffice.setExcludedFolders?.([...excludedFolders, picked])
+    setExcludedFoldersList(next ?? [])
+  }
+  const removeExcludedFolder = async (folder: string): Promise<void> => {
+    const next = await window.aiOffice.setExcludedFolders?.(
+      excludedFolders.filter((p) => p !== folder),
+    )
+    setExcludedFoldersList(next ?? [])
+  }
   const commitAuthorName = () => {
     void window.aiOffice.setAuthorName?.(authorName.value).then(setAuthorName)
   }
@@ -1889,7 +2092,11 @@ export function SettingsModal({
           </button>
         </div>
         <div className="set-body">
-          <nav className="set-nav" aria-label={t('settings')}>
+          <nav ref={navRef} className="set-nav" aria-label={t('settings')}>
+            <span ref={navPill} className="fx-indicator" aria-hidden="true" />
+            <div className="set-nav-label" aria-hidden="true">
+              {t('settings')}
+            </div>
             {SECTIONS.map((s) => (
               <button
                 key={s.id}
@@ -1904,19 +2111,97 @@ export function SettingsModal({
                 )}
               </button>
             ))}
+            <button type="button" className="set-nav-account" onClick={() => setSection('account')}>
+              <span className="set-nav-avatar" aria-hidden="true">
+                {loggedIn ? (
+                  (authorName.value || authorName.fallback || email || '?')
+                    .slice(0, 1)
+                    .toUpperCase()
+                ) : (
+                  <PersonIcon className="set-nav-avatar-person" />
+                )}
+              </span>
+              <span className="set-nav-account-text">
+                <span className="set-nav-account-name">
+                  {loggedIn
+                    ? authorName.value || authorName.fallback || t('setSecAccount')
+                    : loginWaiting
+                      ? t('waitingShort')
+                      : t('login')}
+                </span>
+                {loggedIn && <span className="set-nav-account-email">{email}</span>}
+              </span>
+            </button>
           </nav>
-          <div className={'set-pane' + (section === 'aiModel' ? ' set-pane-ai-model' : '')}>
+          <div
+            className={'set-pane' + (section === 'aiModel' ? ' set-pane-ai-model' : '')}
+            data-section={section}
+            key={section}
+          >
             {section === 'account' && (
               <>
                 <h3 className="set-pane-title">{t('setSecAccount')}</h3>
-                <Field label={t('setEmail')} value={loggedIn ? email : t('setNotLoggedIn')} />
+                {/* one row per sign-in state: a status line left, its actions right.
+                    The email / credits fields only appear once there is an account. */}
+                {loggedIn ? (
+                  <Field
+                    label={t('setEmail')}
+                    value={email}
+                    action={
+                      <button className="set-btn danger" disabled={loggingOut} onClick={onLogout}>
+                        {loggingOut ? t('loggingOut') : t('logout')}
+                      </button>
+                    }
+                  />
+                ) : (
+                  <div className="set-field set-acct-state">
+                    <div
+                      className={`set-acct-lead${!loginWaiting && loginErrorText ? ' err' : ''}`}
+                      role="status"
+                    >
+                      {loginWaiting ? (
+                        <>
+                          <span className="set-ai-spin" aria-hidden="true" />
+                          {t('accountWaitingLead')}
+                        </>
+                      ) : (
+                        (loginErrorText ?? t('accountSignInLead'))
+                      )}
+                    </div>
+                    <div className="set-acct-actions">
+                      {loginWaiting ? (
+                        <>
+                          {loginUrl && (
+                            <button className="set-btn" onClick={onCopyLoginUrl}>
+                              {urlCopied ? t('loginCopied') : t('loginCopyUrl')}
+                            </button>
+                          )}
+                          {/* the page's URL is known: open it again; not yet: relaunch the
+                              sign-in — and say so, since that closes Settings and restarts it */}
+                          <button className="set-btn" onClick={loginUrl ? onOpenLoginUrl : onLogin}>
+                            {loginUrl ? t('loginReopenPage') : t('loginRetry')}
+                          </button>
+                        </>
+                      ) : (
+                        <button className="set-btn primary" onClick={onLogin}>
+                          {loginErrorText ? t('loginRetry') : t('login')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
                 {loggedIn && (
                   <Field
                     label={t('credits')}
                     value={
-                      status?.creditBalance === undefined
-                        ? '—'
-                        : Math.floor(status.creditBalance).toLocaleString('en-US')
+                      status?.creditBalance === undefined ? (
+                        '—'
+                      ) : (
+                        <CountUp
+                          value={status.creditBalance}
+                          format={(n) => Math.floor(n).toLocaleString('en-US')}
+                        />
+                      )
                     }
                     action={
                       <button
@@ -1929,29 +2214,6 @@ export function SettingsModal({
                     }
                   />
                 )}
-                <div className="set-pane-footer">
-                  {loggedIn ? (
-                    <button className="set-btn danger" disabled={loggingOut} onClick={onLogout}>
-                      {loggingOut ? t('loggingOut') : t('logout')}
-                    </button>
-                  ) : (
-                    <>
-                      {loginWaiting && loginUrl && (
-                        <>
-                          <button className="set-btn" onClick={onOpenLoginUrl}>
-                            {t('loginOpenManually')}
-                          </button>
-                          <button className="set-btn" onClick={onCopyLoginUrl}>
-                            {urlCopied ? t('loginCopied') : t('loginCopyUrl')}
-                          </button>
-                        </>
-                      )}
-                      <button className="set-btn primary" onClick={onLogin}>
-                        {loginWaiting ? t('waitingShort') : t('loginGenspark')}
-                      </button>
-                    </>
-                  )}
-                </div>
               </>
             )}
             {section === 'aiModel' && <AiModelPane t={t} />}
@@ -1965,6 +2227,7 @@ export function SettingsModal({
             {section === 'general' && (
               <>
                 <h3 className="set-pane-title">{t('setSecGeneral')}</h3>
+                <h4 className="set-pane-subtitle">{t('setGrpInterface')}</h4>
                 <div className="set-field">
                   <div className="set-field-text">
                     <label className="set-field-label">{t('language')}</label>
@@ -2007,6 +2270,25 @@ export function SettingsModal({
                     onPick={(v) => applyDocumentTheme(v as DocTheme)}
                   />
                 </div>
+                <div className="set-field">
+                  <div className="set-field-text">
+                    <label className="set-field-label">{t('setMeasureUnits')}</label>
+                  </div>
+                  <Dropdown
+                    className="set-dd"
+                    value={unitState?.explicit ? unitState.unit : 'auto'}
+                    ariaLabel={t('setMeasureUnits')}
+                    options={[
+                      { value: 'auto', label: t('setUnitAuto') },
+                      ...MEASUREMENT_UNITS.map((unit) => ({
+                        value: unit,
+                        label: t(UNIT_LABEL_KEYS[unit]),
+                      })),
+                    ]}
+                    onPick={(v) => applyMeasurementUnit(isMeasurementUnit(v) ? v : null)}
+                  />
+                </div>
+                <h4 className="set-pane-subtitle">{t('setGrpAi')}</h4>
                 <div className="set-field">
                   <div className="set-field-text">
                     <label className="set-field-label">{t('setAiPanelSide')}</label>
@@ -2055,31 +2337,6 @@ export function SettingsModal({
                 <div className="set-field">
                   <div className="set-field-text">
                     <div className="set-field-stack">
-                      <label className="set-field-label" htmlFor="set-author-name">
-                        {t('setAuthorName')}
-                      </label>
-                      <div className="set-field-desc">{t('setAuthorNameDesc')}</div>
-                    </div>
-                  </div>
-                  <input
-                    id="set-author-name"
-                    className="set-input"
-                    type="text"
-                    value={authorName.value}
-                    placeholder={authorName.fallback}
-                    maxLength={AUTHOR_NAME_MAX}
-                    spellCheck={false}
-                    autoComplete="off"
-                    onChange={(e) => setAuthorName((prev) => ({ ...prev, value: e.target.value }))}
-                    onBlur={commitAuthorName}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') e.currentTarget.blur()
-                    }}
-                  />
-                </div>
-                <div className="set-field">
-                  <div className="set-field-text">
-                    <div className="set-field-stack">
                       <div className="set-field-label">{t('setAiSpellcheck')}</div>
                       <div className="set-field-desc">{t('setAiSpellcheckDesc')}</div>
                     </div>
@@ -2110,6 +2367,21 @@ export function SettingsModal({
                 <div className="set-field">
                   <div className="set-field-text">
                     <div className="set-field-stack">
+                      <div className="set-field-label">{t('setAiShowAskTrigger')}</div>
+                      <div className="set-field-desc">{t('setAiShowAskTriggerDesc')}</div>
+                    </div>
+                  </div>
+                  <button
+                    className="set-switch"
+                    role="switch"
+                    aria-checked={aiPrefs.showAiAskTrigger}
+                    aria-label={t('setAiShowAskTrigger')}
+                    onClick={() => updateAiPrefs({ showAiAskTrigger: !aiPrefs.showAiAskTrigger })}
+                  />
+                </div>
+                <div className="set-field">
+                  <div className="set-field-text">
+                    <div className="set-field-stack">
                       <div className="set-field-label">{t('setAiOpenInNewDocs')}</div>
                       <div className="set-field-desc">{t('setAiOpenInNewDocsDesc')}</div>
                     </div>
@@ -2120,6 +2392,157 @@ export function SettingsModal({
                     aria-checked={aiPrefs.openInNewDocs}
                     aria-label={t('setAiOpenInNewDocs')}
                     onClick={() => updateAiPrefs({ openInNewDocs: !aiPrefs.openInNewDocs })}
+                  />
+                </div>
+                <h4 className="set-pane-subtitle">{t('setGrpFiles')}</h4>
+                <div className="set-field">
+                  <div className="set-field-text">
+                    <div className="set-field-stack">
+                      <label className="set-field-label" htmlFor="set-author-name">
+                        {t('setAuthorName')}
+                      </label>
+                      <div className="set-field-desc">{t('setAuthorNameDesc')}</div>
+                    </div>
+                  </div>
+                  <input
+                    id="set-author-name"
+                    className="set-input"
+                    type="text"
+                    value={authorName.value}
+                    placeholder={authorName.fallback}
+                    maxLength={AUTHOR_NAME_MAX}
+                    spellCheck={false}
+                    autoComplete="off"
+                    onChange={(e) => setAuthorName((prev) => ({ ...prev, value: e.target.value }))}
+                    onBlur={commitAuthorName}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') e.currentTarget.blur()
+                    }}
+                  />
+                </div>
+                <Field
+                  label={t('saveLocation')}
+                  value={saveDir || '—'}
+                  valueTitle={saveDir}
+                  action={
+                    <button className="set-btn" onClick={changeSaveDir}>
+                      {t('setChange')}
+                    </button>
+                  }
+                />
+                <div className="set-field">
+                  <div className="set-field-text">
+                    <div className="set-field-stack">
+                      <div className="set-field-label">{t('setExcludedFolders')}</div>
+                      <div className="set-field-desc">{t('setExcludedFoldersDesc')}</div>
+                    </div>
+                  </div>
+                  <button className="set-btn" onClick={() => void addExcludedFolder()}>
+                    {t('setExcludedFoldersAdd')}
+                  </button>
+                </div>
+                {excludedFolders.length === 0 ? (
+                  <div className="set-field-desc">{t('setExcludedFoldersEmpty')}</div>
+                ) : (
+                  excludedFolders.map((folder) => (
+                    <div key={folder} className="set-field">
+                      <div className="set-field-text">
+                        <div className="set-field-stack">
+                          <div className="set-field-label" title={folder}>
+                            {folder}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        className="set-btn"
+                        aria-label={t('setAiEndpointRemove')}
+                        onClick={() => void removeExcludedFolder(folder)}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ))
+                )}
+                <div className="set-field">
+                  <div className="set-field-text">
+                    <div className="set-field-stack">
+                      <div className="set-field-label">{t('setAutoSave')}</div>
+                      <div className="set-field-desc">{t('setAutoSaveDesc')}</div>
+                    </div>
+                  </div>
+                  <button
+                    className="set-switch"
+                    role="switch"
+                    aria-checked={autoSaveOn}
+                    aria-label={t('setAutoSave')}
+                    onClick={() => {
+                      const next = !autoSaveOn
+                      setAutoSaveOn(next)
+                      void window.aiOffice.setAutoSaveDefault?.(next).catch(() => {})
+                    }}
+                  />
+                </div>
+                <div className="set-field">
+                  <div className="set-field-text">
+                    <div className="set-field-stack">
+                      <label className="set-field-label" htmlFor="set-pdf-default-zoom">
+                        {t('setPdfDefaultZoom')}
+                      </label>
+                      <div className="set-field-desc">{t('setPdfDefaultZoomDesc')}</div>
+                    </div>
+                  </div>
+                  <select
+                    id="set-pdf-default-zoom"
+                    className="set-input"
+                    value={pdfDefaultZoom}
+                    onChange={(e) => {
+                      const next = e.target.value as PdfDefaultZoom
+                      setPdfDefaultZoom(next)
+                      void window.aiOffice.setPdfDefaultZoom?.(next).then(setPdfDefaultZoom)
+                    }}
+                  >
+                    <option value="width">{t('setPdfDefaultZoomWidth')}</option>
+                    <option value="page">{t('setPdfDefaultZoomPage')}</option>
+                    <option value="last">{t('setPdfDefaultZoomLast')}</option>
+                  </select>
+                </div>
+                <div className="set-field">
+                  <div className="set-field-text">
+                    <div className="set-field-stack">
+                      <div className="set-field-label">{t('setLegacyImportPrompt')}</div>
+                      <div className="set-field-desc">{t('setLegacyImportPromptDesc')}</div>
+                    </div>
+                  </div>
+                  <button
+                    className="set-switch"
+                    role="switch"
+                    aria-checked={legacyImportPrompt}
+                    aria-label={t('setLegacyImportPrompt')}
+                    onClick={() => {
+                      const next = !legacyImportPrompt
+                      setLegacyImportPrompt(next)
+                      void window.aiOffice.setLegacyImportPrompt?.(next).then(setLegacyImportPrompt)
+                    }}
+                  />
+                </div>
+                <div className="set-field">
+                  <div className="set-field-text">
+                    <label className="set-field-label">{t('csvImportLimit')}</label>
+                  </div>
+                  <Dropdown
+                    className="set-dd"
+                    value={String(csvLimitMb)}
+                    ariaLabel={t('csvImportLimit')}
+                    options={CSV_IMPORT_LIMIT_CHOICES_MB.map((mb) => ({
+                      value: String(mb),
+                      label: `${mb} MB`,
+                    }))}
+                    onPick={(v) => {
+                      const mb = Number(v)
+                      if (!Number.isInteger(mb)) return
+                      setCsvLimitMb(mb)
+                      void window.aiOffice.setCsvImportLimit?.(mb)
+                    }}
                   />
                 </div>
                 {defaultApp && defaultApp.state !== 'unsupported' && (
@@ -2141,32 +2564,61 @@ export function SettingsModal({
                     </button>
                   </div>
                 )}
-                <Field
-                  label={t('saveLocation')}
-                  value={saveDir || '—'}
-                  valueTitle={saveDir}
-                  action={
-                    <button className="set-btn" onClick={changeSaveDir}>
-                      {t('setChange')}
-                    </button>
-                  }
-                />
+                <h4 className="set-pane-subtitle">{t('setGrpStartup')}</h4>
                 <div className="set-field">
                   <div className="set-field-text">
                     <div className="set-field-stack">
-                      <div className="set-field-label">{t('setAutoSave')}</div>
-                      <div className="set-field-desc">{t('setAutoSaveDesc')}</div>
+                      <div className="set-field-label">{t('setRestoreSession')}</div>
+                      <div className="set-field-desc">{t('setRestoreSessionDesc')}</div>
                     </div>
                   </div>
                   <button
                     className="set-switch"
                     role="switch"
-                    aria-checked={autoSaveOn}
-                    aria-label={t('setAutoSave')}
+                    aria-checked={restoreSessionOn}
+                    aria-label={t('setRestoreSession')}
                     onClick={() => {
-                      const next = !autoSaveOn
-                      setAutoSaveOn(next)
-                      void window.aiOffice.setAutoSaveDefault?.(next).catch(() => {})
+                      const next = !restoreSessionOn
+                      setRestoreSessionOn(next)
+                      void window.aiOffice.setRestoreLastSession?.(next).catch(() => {})
+                    }}
+                  />
+                </div>
+                <div className="set-field">
+                  <div className="set-field-text">
+                    <div className="set-field-stack">
+                      <div className="set-field-label">{t('setTabSleep')}</div>
+                      <div className="set-field-desc">{t('setTabSleepDesc')}</div>
+                    </div>
+                  </div>
+                  <button
+                    className="set-switch"
+                    role="switch"
+                    aria-checked={tabSleepOn}
+                    aria-label={t('setTabSleep')}
+                    onClick={() => {
+                      const next = !tabSleepOn
+                      setTabSleepOn(next)
+                      void window.aiOffice.setTabSleepEnabled?.(next).catch(() => {})
+                    }}
+                  />
+                </div>
+                <div className="set-field">
+                  <div className="set-field-text">
+                    <div className="set-field-stack">
+                      <div className="set-field-label">{t('setStayOnHome')}</div>
+                      <div className="set-field-desc">{t('setStayOnHomeDesc')}</div>
+                    </div>
+                  </div>
+                  <button
+                    className="set-switch"
+                    role="switch"
+                    aria-checked={stayOnHomeOn}
+                    aria-label={t('setStayOnHome')}
+                    onClick={() => {
+                      const next = !stayOnHomeOn
+                      setStayOnHomeOn(next)
+                      void window.aiOffice.setStayOnHome?.(next).catch(() => {})
                     }}
                   />
                 </div>
@@ -2201,6 +2653,7 @@ export function SettingsModal({
             {section === 'integrations' && (
               <IntegrationsPane t={t} onStatus={(st) => onSkillUpdateDue?.(skillUpdateDue(st))} />
             )}
+            {section === 'skills' && <FoundSkills t={t} />}
             {section === 'about' && (
               <>
                 <h3 className="set-pane-title">{t('setSecAbout')}</h3>
@@ -2210,19 +2663,21 @@ export function SettingsModal({
                     <div className="set-field-text">
                       <label className="set-field-label">{t('setUpdateAvailableLabel')}</label>
                     </div>
-                    <button
-                      type="button"
-                      className="set-update-btn"
-                      onClick={() => void window.aiOffice.openUpdateDialog?.()}
-                    >
-                      {updateState.phase === 'downloading'
-                        ? t('setUpdateDownloading', {
-                            percent: Math.round(updateState.percent),
-                          })
-                        : updateState.phase === 'downloaded'
+                    {updateState.phase === 'downloading' ? (
+                      <span className="set-field-value">
+                        {t('setUpdateDownloading', { percent: Math.round(updateState.percent) })}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="set-update-btn"
+                        onClick={() => void window.aiOffice.openUpdateDialog?.()}
+                      >
+                        {updateState.phase === 'downloaded'
                           ? t('setUpdateRestart')
                           : t('setUpdateTo', { version: updateState.version })}
-                    </button>
+                      </button>
+                    )}
                   </div>
                 )}
                 <div className="set-field">
@@ -2241,6 +2696,44 @@ export function SettingsModal({
                       const next = v === 'beta' ? 'beta' : 'stable'
                       setChannel(next)
                       void window.aiOffice.setUpdateChannel(next)
+                    }}
+                  />
+                </div>
+                <div className="set-field">
+                  <div className="set-field-text">
+                    <div className="set-field-stack">
+                      <div className="set-field-label">{t('setAutoUpdateCheck')}</div>
+                      <div className="set-field-desc">{t('setAutoUpdateCheckDesc')}</div>
+                    </div>
+                  </div>
+                  <button
+                    className="set-switch"
+                    role="switch"
+                    aria-checked={autoUpdateCheckOn}
+                    aria-label={t('setAutoUpdateCheck')}
+                    onClick={() => {
+                      const next = !autoUpdateCheckOn
+                      setAutoUpdateCheckOn(next)
+                      void window.aiOffice.setAutoUpdateCheck?.(next).catch(() => {})
+                    }}
+                  />
+                </div>
+                <div className="set-field">
+                  <div className="set-field-text">
+                    <div className="set-field-stack">
+                      <div className="set-field-label">{t('setSilentInstall')}</div>
+                      <div className="set-field-desc">{t('setSilentInstallDesc')}</div>
+                    </div>
+                  </div>
+                  <button
+                    className="set-switch"
+                    role="switch"
+                    aria-checked={silentInstallOn}
+                    aria-label={t('setSilentInstall')}
+                    onClick={() => {
+                      const next = !silentInstallOn
+                      setSilentInstallOn(next)
+                      void window.aiOffice.setSilentInstallUpdate?.(next).catch(() => {})
                     }}
                   />
                 </div>

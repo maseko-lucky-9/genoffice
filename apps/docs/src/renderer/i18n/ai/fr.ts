@@ -9,6 +9,7 @@ export const fr = {
   aiStarterContinue: 'Continuer la rédaction là où le document s’arrête',
   aiStarterFillTemplate: 'Trouver et remplir les espaces réservés du document',
   aiGskLoginBtn: 'Se connecter à Genspark',
+  aiGskLoginOk: 'Connecté à Genspark',
   aiPanelTitle: 'Genspark',
   aiOpenAssistant: "Ouvrir l'assistant IA",
   aiSummarizeBtn: 'Résumé IA',
@@ -21,6 +22,12 @@ export const fr = {
   aiScopeSelectionTip:
     "Les instructions de réécriture s'appliquent par défaut à la sélection ; cliquez pour prévisualiser",
   aiScopeClearTitle: 'Effacer la portée de la sélection',
+  aiScopeOnly: 'Sélection seule',
+  aiScopeOnlyOnTitle:
+    'Sélection seule activée : seule la sélection est envoyée, sans le reste du document ni les messages précédents, et elle seule peut être modifiée',
+  aiScopeOnlyOffTitle:
+    'Envoyer seulement la sélection : sans le reste du document ni les messages précédents ; les modifications restent dans la sélection',
+  aiScopeOnlyQuote: 'Sélection seule : {words} mots',
   aiAskBtn: "Demander à l'IA",
   aiAskTitle: 'Demander une modification de la sélection',
   aiAskEditTitle: 'Modifier cette instruction en attente',
@@ -102,6 +109,11 @@ export const fr = {
     "Suivi des modifications activé : les modifications de contenu de l'IA sont marquées comme révisions (insertions soulignées, suppressions barrées) ; acceptez ou refusez dans Révision",
   aiTrackOffTitle:
     "Suivi des modifications désactivé : les modifications de l'IA s'appliquent immédiatement (vous pouvez toujours restaurer via les instantanés de version)",
+  aiRevisionBarTitle: 'Révisions',
+  aiRevisionCount: '{count} modifications en attente',
+  aiRevisionRejectAll: 'Tout refuser',
+  aiRevisionAcceptAll: 'Tout accepter',
+  aiRevisionPara: 'Paragraphe {n}',
   aiTurnLimit:
     "(Limite de tours d'appels d'outils atteinte pour cette requête ; la réponse ci-dessus reflète les étapes déjà effectuées et peut être incomplète.)",
   aiStopped: '(Arrêté)',
@@ -113,6 +125,8 @@ export const fr = {
   aiUnknownError: 'Erreur inconnue',
   aiTimeoutError:
     "Délai de la requête IA dépassé : aucune réponse du réseau, l'exécution a été interrompue. Vérifiez votre connexion et réessayez",
+  aiRegionError:
+    'Le fournisseur de ce modèle ne dessert pas votre région actuelle — choisissez un autre modèle ou changez de réseau',
   aiOverloadedError: "Le service d'IA est actuellement surchargé — réessayez dans un instant",
   aiNetworkError:
     'Problème réseau : impossible de joindre le service IA. Vérifiez votre connexion et réessayez',
@@ -122,6 +136,9 @@ export const fr = {
   aiSumImageAttachment: 'Pièce jointe image {name}',
   aiSumRead: 'Lire {name}',
   aiSumReadAttachmentName: 'Lire la pièce jointe {name}',
+  aiSumSkillsList: 'Compétences installées listées',
+  aiSumSkillRead: 'Lecture de la compétence {name}',
+  aiSumRunCli: 'A exécuté {args}',
   aiSumWebSearch: 'Recherche web',
   aiSumWebSearchDone: 'Recherche « {query} » ({count} résultats)',
   aiSumImageSearch: "Recherche d'images",
@@ -146,6 +163,9 @@ export const fr = {
     "{blocks} blocs sont arrivés avant l'arrêt de la rédaction. Conserver cette partie ou l'abandonner ?",
   aiPartialAdopt: 'Conserver',
   aiPartialDiscard: 'Abandonner',
+  aiSumProtectedBlocked:
+    'Non appliqué : le document est protégé en dehors de ses zones modifiables',
+  aiSumScopeBlocked: 'Non appliqué : hors de la sélection',
   aiSumInsertedBlocks: '{count} bloc(s) inséré(s)',
   aiSumCreateDocument: 'Créer un nouveau document',
   aiSumCreatedDocument: '{name} créé',
@@ -195,7 +215,12 @@ export const fr = {
   aiMindMapAskPrompt: 'Parle-moi de « {label} » dans ce document',
   aiMindMapJump: 'Aller au passage cité',
   aiMindMapExport: 'Exporter en PNG',
+  aiMindMapExportSvg: 'Exporter en SVG',
+  aiMindMapInsert: 'Insérer dans le document',
   aiMindMapReset: 'Réinitialiser la vue',
   aiMindMapExpand: 'Déplier la branche',
   aiMindMapCollapse: 'Replier la branche',
+  aiMindMapToggleLayout: 'Changer la disposition',
+  aiMindMapLayoutTopDown: 'Passer à la disposition de haut en bas',
+  aiMindMapLayoutLeftRight: 'Passer à la disposition de gauche à droite',
 } satisfies Record<keyof typeof zh, string>

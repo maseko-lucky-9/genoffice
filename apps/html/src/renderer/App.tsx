@@ -10,6 +10,8 @@ import {
   aiPanelInitiallyOpen,
   rememberAiPanelOpen,
   useAiSidebarEnabled,
+  IS_MAC_PLATFORM,
+  isCommandKey,
 } from '@genoffice/ui'
 import {
   pollUntilReady,
@@ -71,7 +73,8 @@ import { compileOps, type HtmlOp, type OpError } from './document/ops'
 import { injectBrief, parseBrief, type Brief } from './document/brief'
 import { applyPatches } from './document/patch'
 import { adoptImageRewrites } from './document/image-rewrites'
-import { deriveAutoFileName, deriveNameFromPrompt, derivePageTitleName } from './document/auto-name'
+import { deriveAutoFileName, deriveNameFromPrompt } from './document/auto-name'
+import { localFileName, modelSaveAsName } from './file-naming'
 import { runGuardedPrint } from './print-guard'
 import type { ExportFormat, SaveMode } from '../shared/ipc'
 
@@ -93,6 +96,8 @@ const inTextField = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
   !!target.closest('.cm-editor, input, textarea, [contenteditable=""], [contenteditable="true"]')
 const PREVIEW_DEBOUNCE_MS = 150
+const LARGE_HTML_CHARS = 300_000
+const PREVIEW_DEBOUNCE_LARGE_MS = 450
 const DEFAULT_ENVELOPE: Envelope = { bom: false, eol: '\n', trailingNewline: true }
 /** live style pokes are written to the source as one set_style op this long after the last change */
 const STYLE_COMMIT_MS = 600
@@ -214,6 +219,15 @@ export default function App() {
   const envelopeRef = useRef<Envelope>(DEFAULT_ENVELOPE)
   const textRef = useRef('')
   const savedTextRef = useRef('')
+  /** text last read from or written to disk; a watcher tick that reads the same text is a touch, not an edit */
+  const diskTextRef = useRef<string | null>(null)
+  const overwriteRef = useRef(false)
+  const [diskNotice, setDiskNoticeState] = useState<'changed' | 'conflict' | null>(null)
+  const diskNoticeRef = useRef<'changed' | 'conflict' | null>(null)
+  const setDiskNotice = (next: 'changed' | 'conflict' | null) => {
+    diskNoticeRef.current = next
+    setDiskNoticeState(next)
+  }
   const savingRef = useRef(false)
   const statusRef = useRef<LoadStatus>('loading')
   const pushedTextRef = useRef<string | null>(null)
@@ -244,8 +258,12 @@ export default function App() {
   const flushingStylesRef = useRef(false)
   const stageRef = useRef<HTMLDivElement>(null)
   const barRef = useRef<HTMLDivElement>(null)
+  const viewRef = useRef<ViewMode>(view)
+  const aiMarksShownRef = useRef(false)
+  const stageBoxRef = useRef({ width: 0, offsetX: 0, offsetY: 0 })
   pathRef.current = path
   textRef.current = text
+  viewRef.current = view
   editQueueRef.current = editQueue
   canvasModeRef.current = canvasMode
   savedTextRef.current = savedText
@@ -274,6 +292,7 @@ export default function App() {
         ])
         const raw = pending ? await window.htmlApi.readFile(pending) : ''
         if (cancelled) return
+        diskTextRef.current = raw
         const doc = parseDocText(raw)
         envelopeRef.current = doc.envelope
         textRef.current = doc.text
@@ -331,19 +350,20 @@ export default function App() {
   )
   // push the instrumented buffer to html-preview:// and reload the frame, debounced per keystroke
   useEffect(() => {
-    if (status !== 'ready' || pushedTextRef.current === text) return
+    if (status !== 'ready' || view === 'source' || pushedTextRef.current === text) return
     if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current)
+    const delay = text.length >= LARGE_HTML_CHARS ? PREVIEW_DEBOUNCE_LARGE_MS : PREVIEW_DEBOUNCE_MS
     previewTimerRef.current = window.setTimeout(() => {
       previewTimerRef.current = null
       pushPreview(text)
-    }, PREVIEW_DEBOUNCE_MS)
+    }, delay)
     return () => {
       if (previewTimerRef.current !== null) {
         window.clearTimeout(previewTimerRef.current)
         previewTimerRef.current = null
       }
     }
-  }, [text, status, pushPreview])
+  }, [text, view, status, pushPreview])
 
   useEffect(() => {
     localStorage.setItem('htmlapp.viewMode', view)
@@ -370,14 +390,30 @@ export default function App() {
     localStorage.setItem('htmlapp.stylePanel', panelOpen ? '1' : '0')
   }, [panelOpen])
 
+  const measureStage = useCallback(() => {
+    const stage = stageRef.current?.getBoundingClientRect()
+    const host = stageRef.current?.querySelector('.preview-host')?.getBoundingClientRect()
+    const width = stage?.width ?? 0
+    const offsetX = stage && host ? host.left - stage.left : 0
+    const offsetY = stage && host ? host.top - stage.top : 0
+    const prev = stageBoxRef.current
+    if (prev.width === width && prev.offsetX === offsetX && prev.offsetY === offsetY) return
+    stageBoxRef.current = { width, offsetX, offsetY }
+    setStageTick((n) => n + 1)
+  }, [])
+
   // the device host is centred in the stage: any stage resize (split view, AI dock, device) moves it
   useEffect(() => {
     const stage = stageRef.current
     if (!stage || status !== 'ready') return
-    const ro = new ResizeObserver(() => setStageTick((n) => n + 1))
+    const ro = new ResizeObserver(measureStage)
     ro.observe(stage)
     return () => ro.disconnect()
-  }, [status])
+  }, [status, measureStage])
+
+  useLayoutEffect(() => {
+    measureStage()
+  }, [status, view, device, zoom, aiOpen, panelOpen, panelDismissedSid, selectedSid, measureStage])
 
   useLayoutEffect(() => {
     const el = barRef.current
@@ -395,7 +431,10 @@ export default function App() {
 
   const refreshHistory = useCallback(() => {
     const editor = editorRef.current
-    if (editor) setHistoryState({ undo: editor.canUndo(), redo: editor.canRedo() })
+    if (!editor) return
+    const undo = editor.canUndo()
+    const redo = editor.canRedo()
+    setHistoryState((prev) => (prev.undo === undo && prev.redo === redo ? prev : { undo, redo }))
   }, [])
 
   /** every text change goes through here so the version counter and the map cache stay coherent */
@@ -420,12 +459,18 @@ export default function App() {
     [refreshHistory],
   )
 
+  const clearAiMarks = useCallback(() => {
+    if (!aiMarksShownRef.current) return
+    aiMarksShownRef.current = false
+    editorRef.current?.clearHighlights()
+  }, [])
+
   const onEditorChange = useCallback(
     (next: string) => {
-      editorRef.current?.clearHighlights()
+      clearAiMarks()
       commitText(next, true)
     },
-    [commitText],
+    [clearAiMarks, commitText],
   )
 
   /** compile + apply one batch; manual batches are not highlighted and count as user edits for AI staleness */
@@ -441,6 +486,7 @@ export default function App() {
       const ranges = editor
         ? editor.applyPatches(compiled.patches, !manual)
         : compiled.patches.map((p) => [p.from, p.from + p.text.length] as [number, number])
+      if (!manual && compiled.patches.length > 0) aiMarksShownRef.current = true
       commitText(applyPatches(base, compiled.patches), manual)
       return { ok: true, ranges }
     },
@@ -464,6 +510,7 @@ export default function App() {
           ? injectBrief(html, briefRef.current)
           : html
       editorRef.current?.replaceDoc(pinned, highlight)
+      aiMarksShownRef.current = highlight
       // a new page, not an edit of the one on screen: it opens at the top
       frameScrollRef.current = null
       commitText(pinned, false)
@@ -732,9 +779,26 @@ export default function App() {
           return
         case 'gx:rect':
           if (msg.sid !== selectedSidRef.current) return
-          setSelRect(msg.rect)
-          setSelComputed(msg.computed)
-          setSelText({ run: msg.textRun, index: msg.textRunIndex, editable: msg.inlineEditable })
+          setSelRect((prev) =>
+            prev &&
+            prev.x === msg.rect.x &&
+            prev.y === msg.rect.y &&
+            prev.width === msg.rect.width &&
+            prev.height === msg.rect.height
+              ? prev
+              : msg.rect,
+          )
+          if (msg.computed !== undefined) setSelComputed(msg.computed)
+          if (msg.textRun !== undefined) {
+            const run = msg.textRun
+            const index = msg.textRunIndex ?? -1
+            const editable = !!msg.inlineEditable
+            setSelText((prev) =>
+              prev.run === run && prev.index === index && prev.editable === editable
+                ? prev
+                : { run, index, editable },
+            )
+          }
           return
         case 'gx:textSelect':
           setTextSel({
@@ -831,7 +895,18 @@ export default function App() {
   // the source cursor picks the covering element (no reveal: the user is already there)
   const onCursor = useCallback(
     (c: CursorInfo) => {
-      setCursor(c)
+      if (viewRef.current !== 'preview') {
+        setCursor((prev) =>
+          prev.line === c.line && prev.col === c.col && prev.pos === c.pos ? prev : c,
+        )
+      }
+      if (
+        viewRef.current === 'source' &&
+        (c.contentLength ?? textRef.current.length) >= LARGE_HTML_CHARS
+      ) {
+        if (selectedSidRef.current !== null) selectSid(null, { toPreview: false })
+        return
+      }
       // [pos, pos+1): a cursor sitting on a boundary belongs to the element that starts there
       const e = elementCovering(getMap(), c.pos, Math.min(c.pos + 1, textRef.current.length))
       const sid = e && !STRUCTURAL.has(e.tag) ? e.sid : null
@@ -973,19 +1048,22 @@ export default function App() {
     }
     runManual([{ op: 'set_attr', sid, name: 'src', value: rel }])
   }
-  const imageDialogLabels: ImageDialogLabels = {
-    cancel: t('cancel'),
-    apply: t('imageApply'),
-    applying: t('imageProcessing'),
-    loading: t('imageLoading'),
-    loadFailed: t('imageLoadFail'),
-    processFailed: t('imageProcessFail'),
-    cutoutTitle: t('imageRemoveBg'),
-    tolerance: t('imageCutoutTolerance'),
-    cutoutHint: (pct) => t('imageCutoutHint', { pct }),
-    cropTitle: t('imageCrop'),
-    cropHint: t('imageCropHint'),
-  }
+  const imageDialogLabels = useMemo<ImageDialogLabels>(
+    () => ({
+      cancel: t('cancel'),
+      apply: t('imageApply'),
+      applying: t('imageProcessing'),
+      loading: t('imageLoading'),
+      loadFailed: t('imageLoadFail'),
+      processFailed: t('imageProcessFail'),
+      cutoutTitle: t('imageRemoveBg'),
+      tolerance: t('imageCutoutTolerance'),
+      cutoutHint: (pct) => t('imageCutoutHint', { pct }),
+      cropTitle: t('imageCrop'),
+      cropHint: t('imageCropHint'),
+    }),
+    [t],
+  )
 
   // ── element-scoped AI edits: queue them on the selected element or run one right away ──
   const askTarget = useMemo(() => {
@@ -1118,10 +1196,10 @@ export default function App() {
 
   const startPresent = useCallback(
     (kind: PresentKind) => {
+      // html-preview:// is presented as it stands, and Source view skips the debounced push
+      flushPending()
+      pushPreview(textRef.current)
       if (kind === 'newTab') {
-        // the new tab reads html-preview:// as it stands: land pending pokes and the debounced push first
-        flushPending()
-        pushPreview(textRef.current)
         void window.htmlApi.presentInNewTab(path?.split(/[\\/]/).pop() ?? '')
         return
       }
@@ -1178,8 +1256,13 @@ export default function App() {
   }
 
   const doSave = useCallback(
-    async (mode: SaveMode, suggestedName?: string): Promise<boolean> => {
+    async (mode: SaveMode, suggestedName?: string, proposedName?: string): Promise<boolean> => {
       if (statusRef.current !== 'ready') return false
+      if (diskNoticeRef.current && !overwriteRef.current) {
+        // the user has not chosen between the two versions yet; autosave must not pick for them
+        setDiskNotice('conflict')
+        return false
+      }
       // uncommitted live style pokes belong to the document being saved
       flushPending()
       // a menu save or ⌘S during an autosave queues behind it instead of being dropped;
@@ -1190,14 +1273,32 @@ export default function App() {
       try {
         const textAtSave = textRef.current
         const serialized = serializeDocText({ text: textAtSave, envelope: envelopeRef.current })
+        // A page that has never been saved is offered a name derived from its
+        // own content: the model's, when the reader asked for one, and the
+        // page's own title otherwise. It prefills the save dialog rather than
+        // replacing it — the reader still chooses where the file goes. A plain
+        // Save of a page that already has a path needs no name at all, and a
+        // Save As of one opens on the file's own name: a name the reader asked
+        // for arrives as `proposedName`, before the save begins, and a prompt
+        // left over from an earlier request is nobody's default.
+        const untitled = !pathRef.current
+        const defaultName = proposedName
+          ? proposedName
+          : untitled
+            ? localFileName(textAtSave, provisionalNameRef.current)
+            : undefined
         const result = await window.htmlApi.save({
           text: serialized,
           imageSources: [],
           mode,
           suggestedName,
-          defaultName: provisionalNameRef.current ?? undefined,
+          defaultName,
+          overwrite: overwriteRef.current,
         })
         if (result.ok && 'path' in result) {
+          diskTextRef.current = serialized
+          overwriteRef.current = false
+          setDiskNotice(null)
           const adopted = adoptImageRewrites(textAtSave, textRef.current, result.imageRewrites)
           if (adopted.liveText !== textRef.current) {
             editorRef.current?.setDoc(adopted.liveText)
@@ -1215,6 +1316,7 @@ export default function App() {
           pushPreview(adopted.liveText)
           return true
         }
+        if (!result.ok && result.conflict) setDiskNotice('conflict')
         setSaveState(result.ok ? 'idle' : 'failed')
         return false
       } catch (err) {
@@ -1227,6 +1329,64 @@ export default function App() {
     },
     [commitText, flushPending, pushPreview],
   )
+
+  /** another program wrote the file: swap the text in and show it as the saved state */
+  const reloadFromDisk = useCallback(
+    (raw: string) => {
+      diskTextRef.current = raw
+      overwriteRef.current = false
+      setDiskNotice(null)
+      const doc = parseDocText(raw)
+      envelopeRef.current = doc.envelope
+      editorRef.current?.setDoc(doc.text)
+      commitText(doc.text, false)
+      savedTextRef.current = doc.text
+      setSavedText(doc.text)
+      setSaveState('idle')
+      pushPreview(doc.text)
+    },
+    [commitText, pushPreview],
+  )
+
+  const reloadNow = useCallback(async () => {
+    const current = pathRef.current
+    if (!current) return
+    try {
+      window.htmlApi.ackFileChangedOnDisk()
+      reloadFromDisk(await window.htmlApi.readFile(current))
+    } catch (err) {
+      console.error('[html] reload from disk failed:', err)
+    }
+  }, [reloadFromDisk])
+
+  const keepMine = useCallback(() => {
+    overwriteRef.current = true
+    setDiskNotice(null)
+    window.htmlApi.ackFileChangedOnDisk()
+  }, [])
+
+  const overwriteNow = useCallback(() => {
+    overwriteRef.current = true
+    setDiskNotice(null)
+    void doSave('save')
+  }, [doSave])
+
+  /**
+   * Ask the model to name this page, on request, then open Save As with its
+   * answer prefilled.
+   *
+   * The stem goes into the dialog rather than renaming the file on disk: a file
+   * that may be open elsewhere, referenced from a note, or synced is not
+   * something to move behind the reader's back. A declined or empty answer
+   * leaves the dialog on the page's current name, so this is a no-op rather
+   * than a failure.
+   */
+  const nameWithAi = useCallback(async () => {
+    if (statusRef.current !== 'ready') return
+    const stem = await modelSaveAsName(textRef.current, getMap())
+    if (!stem) return
+    await doSave('saveAs', undefined, stem)
+  }, [doSave, getMap])
 
   const zoomIn = useCallback(() => setZoom((z) => clampZoom(Math.round(z) + ZOOM_STEP)), [])
   const zoomOut = useCallback(() => setZoom((z) => clampZoom(Math.round(z) - ZOOM_STEP)), [])
@@ -1367,6 +1527,34 @@ export default function App() {
       })()
     })
     const offRenamed = window.htmlApi.onFileRenamed((next) => setPath(next))
+    const offDisk = window.htmlApi.onFileChangedOnDisk((changedPath) => {
+      // the watcher keeps refusing saves until the change is acknowledged; a
+      // change parked behind the bar stays unacknowledged until the user decides
+      let awaitingUser = false
+      void (async () => {
+        try {
+          if (changedPath !== pathRef.current || statusRef.current !== 'ready') return
+          const raw = await window.htmlApi.readFile(changedPath)
+          if (changedPath !== pathRef.current || raw === diskTextRef.current) return
+          // uncommitted style pokes are edits too, even though the text still equals the saved text
+          const dirtyNow =
+            textRef.current !== savedTextRef.current ||
+            Object.keys(pendingStylesRef.current).length > 0 ||
+            savingRef.current
+          if (dirtyNow) {
+            diskTextRef.current = raw
+            setDiskNotice('changed')
+            awaitingUser = true
+            return
+          }
+          reloadFromDisk(raw)
+        } catch (err) {
+          console.error('[html] reload after external change failed:', err)
+        } finally {
+          if (!awaitingUser) window.htmlApi.ackFileChangedOnDisk()
+        }
+      })()
+    })
     const offExport = window.htmlApi.onExportRequest((format) => void runExport(format))
     // Shell menu Print / ⌘P. The menu owns the accelerator, so this subscription
     // is the only route the keystroke takes; without it ⌘P did nothing at all.
@@ -1379,8 +1567,11 @@ export default function App() {
       )
     })
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey) return
       const key = event.key.toLowerCase()
+      // ⌘ on the Mac, Ctrl elsewhere; on the Mac, Word's ⌃H Replace is the one
+      // Control chord (⌘H is the system Hide role)
+      const macReplace = IS_MAC_PLATFORM && event.ctrlKey && !event.metaKey && key === 'h'
+      if (event.altKey || !(isCommandKey(event) || macReplace)) return
       if (key === 's') {
         event.preventDefault()
         void doSave(event.shiftKey ? 'saveAs' : 'save')
@@ -1422,12 +1613,23 @@ export default function App() {
       offReadText()
       offClose()
       offRenamed()
+      offDisk()
       offExport()
       offPrint()
       offTheme()
       window.removeEventListener('keydown', onKeyDown, true)
     }
-  }, [doSave, runExport, runPrint, cycleView, zoomIn, zoomOut, flushPending, openFind])
+  }, [
+    doSave,
+    runExport,
+    runPrint,
+    cycleView,
+    zoomIn,
+    zoomOut,
+    flushPending,
+    openFind,
+    reloadFromDisk,
+  ])
 
   // pinch / ctrl+wheel over the stage chrome around the frame; wheel inside the frame arrives as gx:zoom
   useEffect(() => {
@@ -1461,49 +1663,53 @@ export default function App() {
     }
   }, [autoSave, path, doSave, flushPending])
 
-  const aiDeps: HtmlAiDeps = {
-    access: {
-      getText: () => textRef.current,
-      getVersion: () => versionRef.current,
-      getMap,
-      getLastManualVersion: () => lastManualVersionRef.current,
-      getFilePath: () => pathRef.current,
-      getSelectedSid: () => selectedSidRef.current,
-      applyOps: (ops) => {
-        flushPending()
-        return applyOps(ops, false)
+  const docEmpty = useMemo(() => isDocEmpty(text), [text])
+
+  const aiDeps = useMemo<HtmlAiDeps>(
+    () => ({
+      access: {
+        getText: () => textRef.current,
+        getVersion: () => versionRef.current,
+        getMap,
+        getLastManualVersion: () => lastManualVersionRef.current,
+        getFilePath: () => pathRef.current,
+        getSelectedSid: () => selectedSidRef.current,
+        applyOps: (ops) => {
+          flushPending()
+          return applyOps(ops, false)
+        },
+        replaceAll: (html) => replaceAll(html, true),
       },
-      replaceAll: (html) => replaceAll(html, true),
-    },
-    getSnapshot: () => ({ text: textRef.current }),
-    restoreSnapshot: (snapshot) => replaceAll(snapshot.text, false),
-    onPrompt: (text) => {
-      if (pathRef.current || provisionalNameRef.current) return
-      const name = deriveNameFromPrompt(text)
-      if (!name) return
-      provisionalNameRef.current = name
-      window.htmlApi.setProvisionalTitle(name)
-    },
-    onRunDone: (mutated) => {
-      // AI wrote into a never-saved document: save it silently under the page's own title,
-      // falling back to the name of the request that started it
-      if (!mutated || pathRef.current) return
-      const text = textRef.current
-      const name =
-        derivePageTitleName(text) || provisionalNameRef.current || deriveAutoFileName(text)
-      if (name) void doSave('save', name)
-    },
-    clearHighlights: () => editorRef.current?.clearHighlights(),
-    onBriefConfirmed: (brief) => {
-      briefRef.current = brief
-    },
-    previewDraft: setDraftHtml,
-    navigateTo: (sid) => {
-      const e = getMap().bySid.get(sid)
-      if (!e) return
-      selectSid(sid, { reveal: true })
-    },
-  }
+      getSnapshot: () => ({ text: textRef.current }),
+      restoreSnapshot: (snapshot) => replaceAll(snapshot.text, false),
+      onPrompt: (text) => {
+        if (pathRef.current || provisionalNameRef.current) return
+        const name = deriveNameFromPrompt(text)
+        if (!name) return
+        provisionalNameRef.current = name
+        window.htmlApi.setProvisionalTitle(name)
+      },
+      onRunDone: (mutated) => {
+        // AI wrote into a never-saved document: save it silently under the page's own title,
+        // falling back to the name of the request that started it
+        if (!mutated || pathRef.current) return
+        const text = textRef.current
+        const name = localFileName(text, provisionalNameRef.current)
+        if (name) void doSave('save', name)
+      },
+      clearHighlights: clearAiMarks,
+      onBriefConfirmed: (brief) => {
+        briefRef.current = brief
+      },
+      previewDraft: setDraftHtml,
+      navigateTo: (sid) => {
+        const e = getMap().bySid.get(sid)
+        if (!e) return
+        selectSid(sid, { reveal: true })
+      },
+    }),
+    [getMap, flushPending, applyOps, replaceAll, doSave, selectSid, clearAiMarks],
+  )
 
   const statusText = useMemo(() => {
     if (saveState === 'saving') return t('saving')
@@ -1512,6 +1718,22 @@ export default function App() {
     if (saveState === 'saved') return t('savedOk')
     return ''
   }, [saveState, dirty, t])
+
+  const findStrings = useMemo<FindPanelStrings>(
+    () => ({
+      findPlaceholder: t('findPlaceholder'),
+      replacePlaceholder: t('replacePlaceholder'),
+      matchCase: t('matchCase'),
+      wholeWord: t('wholeWord'),
+      noResults: t('noResults'),
+      prevMatch: t('prevMatch'),
+      nextMatch: t('nextMatch'),
+      closeEsc: t('closeEsc'),
+      replace: t('replace'),
+      replaceAll: t('replaceAll'),
+    }),
+    [t],
+  )
 
   if (status === 'error') return <div className="center-note">{t('loadFailed')}</div>
   if (status === 'loading') return <div className="center-note">{t('loading')}</div>
@@ -1522,30 +1744,16 @@ export default function App() {
   /** stage geometry for the floating toolbar: frame coordinates scale with the CSS zoom and shift by the centred device host */
   const floatLayout = () => {
     void stageTick
-    const stage = stageRef.current?.getBoundingClientRect()
-    const host = stageRef.current?.querySelector('.preview-host')?.getBoundingClientRect()
+    const { width, offsetX, offsetY } = stageBoxRef.current
     return {
       zoom,
-      offsetX: stage && host ? host.left - stage.left : 0,
-      offsetY: stage && host ? host.top - stage.top : 0,
+      offsetX,
+      offsetY,
       // the style panel floats over the right edge of the stage
-      stageWidth: Math.max(0, (stage?.width ?? 0) - (panelShown && hasElement ? 280 : 0)),
+      stageWidth: Math.max(0, width - (panelShown && hasElement ? 280 : 0)),
       barWidth: barSize.w,
       barHeight: barSize.h,
     }
-  }
-
-  const findStrings: FindPanelStrings = {
-    findPlaceholder: t('findPlaceholder'),
-    replacePlaceholder: t('replacePlaceholder'),
-    matchCase: t('matchCase'),
-    wholeWord: t('wholeWord'),
-    noResults: t('noResults'),
-    prevMatch: t('prevMatch'),
-    nextMatch: t('nextMatch'),
-    closeEsc: t('closeEsc'),
-    replace: t('replace'),
-    replaceAll: t('replaceAll'),
   }
 
   return (
@@ -1557,6 +1765,7 @@ export default function App() {
         dirty={dirty}
         onSave={() => void doSave('save')}
         onSaveAs={() => void doSave('saveAs')}
+        onNameWithAi={() => void nameWithAi()}
         onFind={() => openFind(false)}
         canUndo={historyState.undo}
         canRedo={historyState.redo}
@@ -1577,7 +1786,7 @@ export default function App() {
         canInsert={canvasMode === 'edit'}
         onInsert={(kind, opts) => void insertElement(kind, opts)}
         onInsertSkeleton={insertSkeleton}
-        canInsertSkeleton={canvasMode === 'edit' && isDocEmpty(textRef.current)}
+        canInsertSkeleton={canvasMode === 'edit' && docEmpty}
         onAiPreset={(text) => {
           flushPending()
           setAiOpen(true)
@@ -1618,6 +1827,17 @@ export default function App() {
           />
         </div>
         <div className="app-content">
+          {diskNotice && (
+            <div className="disk-notice" role="status">
+              <span>{t(diskNotice === 'changed' ? 'diskChangedMsg' : 'diskConflictMsg')}</span>
+              <button type="button" onClick={() => void reloadNow()}>
+                {t('diskReload')}
+              </button>
+              <button type="button" onClick={diskNotice === 'changed' ? keepMine : overwriteNow}>
+                {t(diskNotice === 'changed' ? 'diskKeepMine' : 'diskOverwrite')}
+              </button>
+            </div>
+          )}
           {findTarget && (
             <FindPanel
               target={findTarget}
@@ -1629,7 +1849,7 @@ export default function App() {
           {view !== 'preview' && (
             <Breadcrumb
               text={text}
-              map={getMap()}
+              map={selectedSid !== null ? getMap() : null}
               sid={selectedSid}
               state={selectedState}
               onSelect={(sid) => selectSid(sid, { reveal: true })}
@@ -1736,6 +1956,7 @@ export default function App() {
                 onChange={onEditorChange}
                 onCursor={onCursor}
                 onBeforeReplace={flushPending}
+                visible={canvasMode !== 'present' && view !== 'preview'}
                 onRedact={onRedactSelection}
               />
             </div>

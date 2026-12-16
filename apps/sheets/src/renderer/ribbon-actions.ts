@@ -5,12 +5,36 @@
  * as callbacks.
  */
 import {
+  BaselineOffset,
   BooleanNumber,
   BorderStyleTypes,
+  EDITOR_ACTIVATED,
+  FOCUSING_EDITOR_INPUT_FORMULA,
+  FOCUSING_EDITOR_STANDALONE,
+  IConfirmService,
+  IContextService,
+  IUndoRedoService,
+  LocaleService,
   WrapStrategy,
   type ICellData,
   type IStyleData,
 } from '@univerjs/core'
+import {
+  mergeWouldDiscardValues,
+  planRibbonMergeAction,
+  selectionReachesUnloadedCells,
+} from './merge-helpers'
+import {
+  SetInlineFormatBoldCommand,
+  SetInlineFormatFontFamilyCommand,
+  SetInlineFormatFontSizeCommand,
+  SetInlineFormatItalicCommand,
+  SetInlineFormatStrikethroughCommand,
+  SetInlineFormatSubscriptCommand,
+  SetInlineFormatSuperscriptCommand,
+  SetInlineFormatTextColorCommand,
+  SetInlineFormatUnderlineCommand,
+} from '@univerjs/docs-ui'
 import { IRenderManagerService, SHEET_VIEWPORT_KEY } from '@univerjs/engine-render'
 import { SheetSkeletonManagerService } from '@univerjs/preset-sheets-core'
 import { columnLabel, formatAddress } from '@genoffice/xlsx-gateway/domain/cell-address'
@@ -21,12 +45,15 @@ import { CELL_HIDDEN_KEY, CELL_LOCKED_KEY, effectiveSheetProtection } from './sh
 import { fullColumnSpans, fullRowSpans } from './autofit-selection'
 import { applyFormatPainterClick } from './format-painter'
 import { nextSheetName } from './op-executor'
+import { handleInsertNotePicture } from './note-picture-actions'
 import {
+  comboSeriesSetDefaults,
   transposeChartSeries,
   type ChartSeriesVisualState,
 } from '@genoffice/xlsx-gateway/domain/chart-visual'
 import {
   applyFlashFillTemplate,
+  flashFillFirstSource,
   inferFlashFillTemplate,
 } from '@genoffice/xlsx-gateway/domain/flash-fill'
 import type {
@@ -50,7 +77,11 @@ import {
   openAdvancedFilterDialog,
   type DataToolsContext,
 } from './data-tools-actions'
-import { handleTableDesignCommand, type TableDesignContext } from './table-design-actions'
+import {
+  handleTableDesignCommand,
+  selectedTableEcho,
+  type TableDesignContext,
+} from './table-design-actions'
 import { outlineSummarySettings, setOutlineSummary } from './outline-actions'
 import { handleVisualCommand, type VisualArrangeContext } from './visual-arrange-actions'
 import { dedupeRows } from './dedupe'
@@ -74,6 +105,7 @@ import { requestCellsAction } from './insert-delete-cells'
 import { applyRightToLeftView, sheetIsRightToLeft } from './sheet-rtl-view'
 import type { CellsMode } from './insert-delete-cells'
 import { mergeWorkbooksIntoCurrent } from './merge-workbooks'
+import { openActiveDataValidationDropdown } from './data-validation-dropdown'
 import {
   handleOpenSlicerPicker,
   handleOpenTimelinePicker,
@@ -101,9 +133,11 @@ import {
 import {
   BORDER_COMMAND_TYPES,
   type ActiveWorkbook,
+  lazySheetScreenExtent,
   type LazyWorkbookState,
   type UniverRuntime,
 } from './univer-state'
+import { stepSelectionDecimals } from './decimal-step'
 import {
   handleInsertChart,
   handleInsertPicture,
@@ -113,7 +147,7 @@ import {
   type VisualActionContext,
 } from './visual-actions'
 import type { ChartDialogKind, ChartEditData, ShapeEditChanges } from './WorkbookVisuals'
-import { clampZoomPercent, clampZoomRatio, stepZoomPercent } from './zoom-range'
+import { clampZoomPercent, percentFromRatio, ratioFromPercent, stepZoomPercent } from './zoom-range'
 
 /** The App refs/state the ribbon dispatcher needs; built fresh per call. */
 export interface RibbonCommandContext {
@@ -131,12 +165,20 @@ export interface RibbonCommandContext {
   chartEditRef: { readonly current: (chartPath: string, edit: ChartEditData) => void }
   shapeEditRef: { readonly current: (visualId: string, changes: ShapeEditChanges) => void }
   refreshSelectionFormatRef: { readonly current: () => void }
+  /// The grid's one zoom entry point: it applies the ratio and re-places the
+  /// open cell editor, so the slider and the +/- buttons keep zooming while a
+  /// cell is edited (worksheet.zoom() is refused there). It takes the percent
+  /// the user sees (zoom-range.ts).
+  applyZoom: (percent: number) => void
   selectedVisual: WorkbookVisualObject | null
   selectedChart: {
     readonly isPie: boolean
     readonly canLabel: boolean
     readonly seriesCount: number
     readonly categoryCount: number
+    /// Current chart type echo ('combo' for a bar+line combo) — drives the
+    /// combo tagging of Switch Row/Column.
+    readonly currentType: string | null
     /// Current series (pending edits applied) for Switch Row/Column.
     readonly series: readonly ChartSeriesVisualState[]
   } | null
@@ -164,6 +206,21 @@ function selectionStyle(
   range: NonNullable<ReturnType<ActiveWorkbook['getActiveRange']>>,
 ): IStyleData {
   return range.getCellStyleData() ?? {}
+}
+
+/// The in-cell editor holds a text edit (not a formula, and not the formula
+/// bar's standalone editor): a font button then formats the selected
+/// characters — or arms the typing style at a caret — as Excel does, instead
+/// of restyling the whole cell behind the editor. EDITOR_ACTIVATED tracks the
+/// edit session itself; the FOCUSING_* bits follow DOM focus, which the
+/// clicked ribbon button holds at this point.
+function cellEditorHoldsText(runtime: UniverRuntime): boolean {
+  const context = runtime.univer.__getInjector().get(IContextService)
+  return (
+    context.getContextValue(EDITOR_ACTIVATED) &&
+    !context.getContextValue(FOCUSING_EDITOR_INPUT_FORMULA) &&
+    !context.getContextValue(FOCUSING_EDITOR_STANDALONE)
+  )
 }
 
 /// Commands whose wire format is `name:argument:extra` (three segments).
@@ -220,6 +277,15 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
   if (!runtime) return
   if (command === 'undo' || command === 'redo') {
     void runtime.univerAPI[command]()
+    return
+  }
+  if (command === 'redo-or-repeat') {
+    // Excel's Ctrl+Y semantics: Redo when there is something to redo,
+    // otherwise repeat the last action on the current selection (F4's
+    // command). Keeps "Ctrl+Y after typing" doing what Excel users expect.
+    const undoRedo = runtime.univer.__getInjector().get(IUndoRedoService)
+    if (undoRedo.pitchTopRedoElement()) void runtime.univerAPI.redo()
+    else void runtime.univerAPI.executeCommand('sheet.command.repeat-last-action')
     return
   }
   if (command.startsWith('error:')) {
@@ -322,8 +388,18 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
       const seriesSet = transposeChartSeries(ctx.selectedChart?.series ?? [], (n) =>
         t('appSeriesN', { n }),
       )
-      if (seriesSet) ctx.chartEditRef.current(editKey, { seriesSet })
-      else ctx.setMessage(t('appNoCategoriesToSwitch'))
+      if (!seriesSet) {
+        ctx.setMessage(t('appNoCategoriesToSwitch'))
+      } else {
+        // A transposed combo keeps Insert Chart's shape; an untagged set
+        // would collapse it into plain bars.
+        ctx.chartEditRef.current(editKey, {
+          seriesSet:
+            ctx.selectedChart?.currentType === 'combo'
+              ? comboSeriesSetDefaults(seriesSet)
+              : seriesSet,
+        })
+      }
     }
     return
   }
@@ -349,6 +425,14 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
     case 'find':
       void runtime.univerAPI.executeCommand('ui.operation.open-find-dialog')
       return
+    case 'dv-dropdown-open':
+      openActiveDataValidationDropdown(runtime)
+      return
+    case 'scroll-to-active': {
+      const active = runtime.univerAPI.getActiveWorkbook()?.getActiveCell()
+      if (worksheet && active) worksheet.scrollToCell(active.getRow(), active.getColumn())
+      return
+    }
     case 'copy':
     case 'cut':
     case 'paste':
@@ -599,17 +683,29 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
       return
     case 'decimal-inc':
     case 'decimal-dec':
-      // Univer's decimal commands read the displayed value's decimals for
-      // General; SetNumfmt mutations journal like any format edit.
-      void runtime.univerAPI.executeCommand(
-        command === 'decimal-inc'
-          ? 'sheet.command.numfmt.add.decimal.command'
-          : 'sheet.command.numfmt.subtract.decimal.command',
-      )
+      // Not Univer's add/subtract-decimal commands: those read an explicit
+      // "General" record as 9 decimals, so one click exploded to 10 places.
+      // SetNumfmt mutations journal like any format edit either way.
+      stepSelectionDecimals(runtime, command === 'decimal-inc' ? 1 : -1)
       return
-    case 'filter-toggle':
-      void runtime.univerAPI.executeCommand('sheet.command.smart-toggle-filter')
+    case 'filter-toggle': {
+      // While the sheet is still loading the App.tsx gate already explains the
+      // decline, so stay quiet rather than talk over it.
+      const lazy = ctx.lazyWorkbookRef.current
+      const stillLoading = lazy !== null && !lazy.flags.preloadComplete
+      void runtime.univerAPI.executeCommand('sheet.command.smart-toggle-filter').then((ok) => {
+        if (ok !== false || stillLoading) return
+        // A canceling protection guard also answers false and has already spoken.
+        const state = ctx.lazyWorkbookRef.current
+        const sheetId = worksheet?.getSheetId()
+        if (state && sheetId) {
+          const protection = effectiveSheetProtection(state, sheetId)
+          if (!protection || (protection.protected && !protection.allow.autoFilter)) return
+        }
+        ctx.setMessage(t('appFilterToggleFailed'))
+      })
       return
+    }
     case 'autofit-row-height':
     case 'autofit-col-width': {
       if (!worksheet) return
@@ -746,10 +842,15 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
     case 'comment-prev':
     case 'comment-next':
     case 'comments-pane-toggle':
+    case 'note-pictures-pane-toggle':
     case 'note-show-all':
     case 'notes-convert':
       handleThreadedCommentCommand(ctx, command, (fallback) => handleRibbonCommand(ctx, fallback))
       return
+    case 'note-insert-picture': {
+      handleInsertNotePicture(ctx, runtime)
+      return
+    }
     case 'note-open': {
       // A cell holds either a thread or a note (Excel); the save keeps the thread.
       const active = runtime.univerAPI.getActiveWorkbook()?.getActiveRange()
@@ -824,8 +925,8 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
       const percent =
         command === 'zoom-reset'
           ? 100
-          : stepZoomPercent(Math.round(worksheet.getZoom() * 100), command === 'zoom-in' ? 1 : -1)
-      worksheet.zoom(percent / 100)
+          : stepZoomPercent(percentFromRatio(worksheet.getZoom()), command === 'zoom-in' ? 1 : -1)
+      ctx.applyZoom(percent)
       ctx.setMessage(t('appZoom', { percent }))
       return
     }
@@ -853,9 +954,11 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
       const viewWidth = render.engine.width - skeleton.rowHeaderWidthAndMarginLeft
       const viewHeight = render.engine.height - skeleton.columnHeaderHeightAndMarginTop
       if (right <= left || bottom <= top || viewWidth <= 0 || viewHeight <= 0) return
-      const ratio = clampZoomRatio(
+      // the fit, as the whole percent the user will see, and back to what Univer draws at
+      const percent = percentFromRatio(
         Math.min(viewWidth / (right - left), viewHeight / (bottom - top)),
       )
+      const ratio = ratioFromPercent(percent)
       // Scroll only after the zoom lands: the scroll target clamps against
       // the viewport extents, and at the old ratio a selection near the grid
       // edge clamps short and ends up off-screen.
@@ -863,7 +966,7 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
         .executeCommand('sheet.command.set-zoom-ratio', {
           unitId: workbook.getId(),
           subUnitId: worksheet.getSheetId(),
-          zoomRatio: Number(ratio.toFixed(2)),
+          zoomRatio: Number(ratio.toFixed(4)),
         })
         .then(() =>
           runtime.univerAPI.executeCommand('sheet.command.scroll-to-cell', {
@@ -872,7 +975,7 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
             forceLeft: true,
           }),
         )
-      ctx.setMessage(t('appZoom', { percent: Math.round(ratio * 100) }))
+      ctx.setMessage(t('appZoom', { percent }))
       return
     }
     case 'toggle-headings': {
@@ -1215,7 +1318,13 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
       break
   }
   if (command.startsWith('format-as-table:')) {
-    handleFormatAsTable(ctx.dataToolsContext(), command.slice('format-as-table:'.length))
+    const style = command.slice('format-as-table:'.length)
+    const tableContext = ctx.tableDesignContext()
+    if (selectedTableEcho(tableContext)) {
+      handleTableDesignCommand(tableContext, `table-style:${style}`)
+    } else {
+      handleFormatAsTable(ctx.dataToolsContext(), style)
+    }
     return
   }
   if (command.startsWith('use-in-formula:')) {
@@ -1291,7 +1400,9 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
     return
   }
   if (command === 'format-as-table') {
-    handleFormatAsTable(ctx.dataToolsContext(), 'TableStyleMedium2')
+    const existing = selectedTableEcho(ctx.tableDesignContext())
+    if (existing) ctx.setMessage(t('appTableAlreadyInTable', { name: existing.name }))
+    else handleFormatAsTable(ctx.dataToolsContext(), 'TableStyleMedium2')
     return
   }
   if (command.startsWith('page-layout:')) {
@@ -1332,7 +1443,7 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
     const raw = Number(command.slice('zoom:'.length))
     if (worksheet && Number.isFinite(raw)) {
       const percent = clampZoomPercent(raw)
-      worksheet.zoom(percent / 100)
+      ctx.applyZoom(percent)
       ctx.setMessage(t('appZoom', { percent }))
     }
     return
@@ -1445,7 +1556,14 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
     switch (name) {
       case 'bold':
         // An explicit :on/:off argument sets absolutely (Format Cells
-        // dialog); no argument keeps ribbon toggle behavior.
+        // dialog); no argument keeps ribbon toggle behavior. In the cell
+        // editor the toggle works on the selected characters only — the
+        // whole-cell write would overwrite that key on every rich-text run
+        // (the inline command derives the toggle from the selection itself).
+        if (!argument && cellEditorHoldsText(runtime)) {
+          void runtime.univerAPI.executeCommand(SetInlineFormatBoldCommand.id)
+          break
+        }
         range.setFontWeight(
           argument
             ? argument === 'on'
@@ -1457,6 +1575,10 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
         )
         break
       case 'italic':
+        if (!argument && cellEditorHoldsText(runtime)) {
+          void runtime.univerAPI.executeCommand(SetInlineFormatItalicCommand.id)
+          break
+        }
         range.setFontStyle(
           argument
             ? argument === 'on'
@@ -1468,6 +1590,10 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
         )
         break
       case 'underline': {
+        if (!argument && cellEditorHoldsText(runtime)) {
+          void runtime.univerAPI.executeCommand(SetInlineFormatUnderlineCommand.id)
+          break
+        }
         if (argument === 'double') {
           // Toggle: Excel's double-underline button removes an existing
           // double underline. setValue merges the style patch range-wide.
@@ -1491,15 +1617,31 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
       }
       case 'superscript':
       case 'subscript': {
+        // Inside the cell editor the buttons work on the selected characters
+        // ("1st" with a raised "st"); Univer's inline command toggles the run
+        // style and arms the typing style when the caret is collapsed.
+        if (cellEditorHoldsText(runtime)) {
+          void runtime.univerAPI.executeCommand(
+            name === 'superscript'
+              ? SetInlineFormatSuperscriptCommand.id
+              : SetInlineFormatSubscriptCommand.id,
+          )
+          break
+        }
         // Whole-cell font vertAlign; the two are mutually exclusive, and
         // pressing the active one returns the cell to the baseline.
-        const offset = name === 'superscript' ? 3 : 2
+        const offset =
+          name === 'superscript' ? BaselineOffset.SUPERSCRIPT : BaselineOffset.SUBSCRIPT
         range.setValue({
           s: { va: style.va === offset ? null : offset },
         } as unknown as ICellData)
         break
       }
       case 'strike':
+        if (!argument && cellEditorHoldsText(runtime)) {
+          void runtime.univerAPI.executeCommand(SetInlineFormatStrikethroughCommand.id)
+          break
+        }
         range.setFontLine(
           argument
             ? argument === 'on'
@@ -1623,49 +1765,121 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
       }
       case 'merge': {
         const sheet = runtime.univerAPI.getActiveWorkbook()?.getActiveSheet()
-        // Merge Across stays on Univer's command: there is no merge_across op
-        // yet, and one merge_cells per row would fan a whole-column selection
-        // out into a million ops.
-        if (ctx.lazyWorkbookRef.current && sheet && argument !== 'across') {
-          const sheetId = sheet.getSheetId()
-          const top = range.getRow()
-          const left = range.getColumn()
-          const bottom = top + range.getHeight() - 1
-          const right = left + range.getWidth() - 1
-          const a1 = `${columnLabel(left)}${top + 1}:${columnLabel(right)}${bottom + 1}`
-          const ops: WorkbookOperation[] =
-            argument === 'unmerge'
-              ? [{ op: 'unmerge_cells', sheetId, range: a1 }]
-              : [{ op: 'merge_cells', sheetId, range: a1 }]
-          if (argument === 'center') {
-            // The merged cell renders its anchor's format; formatting only the
-            // anchor also keeps whole-column merges under the range-op cap.
-            ops.push({
-              op: 'format_range',
-              sheetId,
-              range: `${columnLabel(left)}${top + 1}`,
-              format: { horizontalAlign: 'center' },
-            })
+        const top = range.getRow()
+        const left = range.getColumn()
+        const bottom = top + range.getHeight() - 1
+        const right = left + range.getWidth() - 1
+        const selection = {
+          startRow: top,
+          endRow: bottom,
+          startColumn: left,
+          endColumn: right,
+        }
+        const rawWorksheet = sheet?.getSheet()
+        const existingMerges = rawWorksheet?.getConfig().mergeData ?? []
+        const plan = planRibbonMergeAction({ argument, selection, existingMerges })
+        if (plan.kind === 'noop') return
+        void (async () => {
+          try {
+            if (plan.kind === 'merge' || plan.kind === 'merge-across') {
+              const cellMatrix = rawWorksheet?.getCellMatrix()
+              // a streamed sheet holds only its loaded window: cells of the sheet
+              // outside it may carry values, so the merge asks first. A sheet
+              // added this session has no file extent and is whole in the grid, as
+              // is a formula-mode workbook once its preload has finished
+              const lazy = ctx.lazyWorkbookRef.current
+              const extent =
+                lazy && sheet && !(lazy.formulaMode && lazy.flags.preloadComplete)
+                  ? lazySheetScreenExtent(lazy, sheet.getSheetId())
+                  : null
+              const unseenCells =
+                !!lazy &&
+                !!sheet &&
+                !!extent &&
+                selectionReachesUnloadedCells(
+                  selection,
+                  lazy.loadedRanges.get(sheet.getSheetId()),
+                  extent,
+                )
+              const wouldDiscard = unseenCells
+                ? true
+                : cellMatrix
+                  ? mergeWouldDiscardValues({
+                      mode: plan.kind === 'merge-across' ? 'merge-across' : 'merge',
+                      selection,
+                      forEachCell: (cb) => {
+                        cellMatrix.forValue(cb)
+                      },
+                    })
+                  : false
+              if (wouldDiscard) {
+                const injector = runtime.univer.__getInjector()
+                const confirmService = injector.get(IConfirmService)
+                const locale = injector.get(LocaleService)
+                const confirmed = await confirmService.confirm({
+                  id: 'sheet.merge.confirm',
+                  title: { title: locale.t('sheets.merge.confirm.warning') },
+                  children: { title: locale.t('sheets.merge.confirm.title') },
+                  cancelText: locale.t('sheets.merge.confirm.cancel'),
+                  confirmText: locale.t('sheets.merge.confirm.confirm'),
+                })
+                if (!confirmed) return
+              }
+            }
+            // Merge Across stays on Univer's command: there is no merge_across op
+            // yet, and one merge_cells per row would fan a whole-column selection
+            // out into a million ops.
+            if (ctx.lazyWorkbookRef.current && sheet && plan.kind !== 'merge-across') {
+              const sheetId = sheet.getSheetId()
+              const a1 = `${columnLabel(left)}${top + 1}:${columnLabel(right)}${bottom + 1}`
+              if (plan.kind === 'unmerge') {
+                await ctx.runOps(
+                  [{ op: 'unmerge_cells', sheetId, range: a1 }],
+                  t('appAppliedToSelection'),
+                )
+                return
+              }
+              const ops: WorkbookOperation[] = []
+              if (plan.needsUnmergeFirst) ops.push({ op: 'unmerge_cells', sheetId, range: a1 })
+              ops.push({ op: 'merge_cells', sheetId, range: a1 })
+              if (plan.center) {
+                // The merged cell renders its anchor's format; formatting only the
+                // anchor also keeps whole-column merges under the range-op cap.
+                ops.push({
+                  op: 'format_range',
+                  sheetId,
+                  range: `${columnLabel(left)}${top + 1}`,
+                  format: { horizontalAlign: 'center' },
+                })
+              }
+              await ctx.runOps(ops, t('appAppliedToSelection'))
+              return
+            }
+            if (plan.kind === 'unmerge') {
+              range.breakApart()
+            } else if (plan.kind === 'merge-across') {
+              range.mergeAcross({ isForceMerge: true })
+            } else {
+              range.merge({ isForceMerge: true })
+              if (plan.center) range.setHorizontalAlignment('center')
+            }
+            ctx.setMessage(t('appAppliedToSelection'))
+          } catch (error: unknown) {
+            ctx.setMessage(error instanceof Error ? error.message : t('appApplyTxFailed'))
           }
-          // return, not break: the post-switch notice must not land before
-          // the async apply (or over a gate refusal)
-          void ctx.runOps(ops, t('appAppliedToSelection'))
-          return
-        }
-        if (argument === 'unmerge') {
-          range.breakApart()
-        } else if (argument === 'across') {
-          range.mergeAcross()
-        } else {
-          range.merge()
-          if (argument === 'center') range.setHorizontalAlignment('center')
-        }
-        break
+        })()
+        return
       }
       case 'format':
         range.setNumberFormat(argument)
         break
       case 'font-family': {
+        if (cellEditorHoldsText(runtime)) {
+          void runtime.univerAPI.executeCommand(SetInlineFormatFontFamilyCommand.id, {
+            value: argument,
+          })
+          break
+        }
         const undoTopBefore = topUndoElement(runtime)
         range.setFontFamily(argument)
         if (argument.length > 0 && argument.length <= 128) {
@@ -1679,6 +1893,14 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
           name === 'font-size-step'
             ? stepFontSize(range.getFontSize() ?? 11, argument === '-1' ? -1 : 1)
             : Number(argument)
+        if (cellEditorHoldsText(runtime)) {
+          if (Number.isFinite(sizePt) && sizePt > 0 && sizePt <= 409) {
+            void runtime.univerAPI.executeCommand(SetInlineFormatFontSizeCommand.id, {
+              value: sizePt,
+            })
+          }
+          break
+        }
         const undoTopBefore = topUndoElement(runtime)
         range.setFontSize(sizePt)
         if (Number.isFinite(sizePt) && sizePt > 0 && sizePt <= 409) {
@@ -1712,6 +1934,16 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
         break
       }
       case 'font-color':
+        // In the cell editor the swatch colors the selected characters only
+        // (or arms the typing color at a collapsed caret), as Excel does —
+        // the whole-cell write below would force this color onto every run
+        // of a rich-text cell, erasing the other runs' own colors.
+        if (cellEditorHoldsText(runtime)) {
+          void runtime.univerAPI.executeCommand(SetInlineFormatTextColorCommand.id, {
+            value: argument === 'auto' ? null : argument,
+          })
+          break
+        }
         // 'auto' clears the explicit color back to the default (Excel's
         // Automatic); null is the documented reset, same as setBackground
         range.setFontColor((argument === 'auto' ? null : argument) as unknown as string)
@@ -1803,6 +2035,25 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
           const dayShift = ctx.lazyWorkbookRef.current?.file.date1904 === true ? 1462 : 0
           cell.setValue(Math.floor(serial) - dayShift)
           cell.setNumberFormat('yyyy/m/d')
+        }
+        return
+      }
+      case 'copy-above': {
+        // Excel's Ctrl+' / Ctrl+Shift+": the cell above's formula text verbatim
+        // (no reference shift) or its value only, into the ACTIVE cell.
+        if (!worksheet) return
+        const active = runtime.univerAPI.getActiveWorkbook()?.getActiveCell()
+        const row = active?.getRow() ?? range.getRow()
+        const column = active?.getColumn() ?? range.getColumn()
+        if (row <= 0) return
+        const above = worksheet.getRange(row - 1, column).getCellData()
+        const target = worksheet.getRange(row, column)
+        if (argument === 'formula') {
+          const formula = above?.f
+          if (typeof formula === 'string' && formula.length > 0) target.setValue({ f: formula })
+          else if (above?.v !== undefined && above.v !== null) target.setValue(above.v)
+        } else if (above?.v !== undefined && above.v !== null) {
+          target.setValue(above.v)
         }
         return
       }
@@ -1938,7 +2189,13 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
           ctx.setMessage(t('appFlashFillNeedsRows'))
           return
         }
-        const firstSource = Math.max(0, targetColumn - 6)
+        const firstSource = flashFillFirstSource(targetColumn, (column) =>
+          (
+            worksheet.getRange(startRow, column, rowCount, 1).getValues() as (
+              string | number | boolean | null | undefined
+            )[][]
+          ).some(([value]) => String(value ?? '').trim() !== ''),
+        )
         const grid = worksheet
           .getRange(startRow, firstSource, rowCount, targetColumn - firstSource + 1)
           .getValues() as (string | number | boolean | null | undefined)[][]

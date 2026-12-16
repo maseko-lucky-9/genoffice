@@ -1,9 +1,11 @@
 /* Shared chrome/AI-panel tokens come from @genoffice/ui/tokens.css (imported
  * before this file in main.tsx); only pdf-specific values live here. */
 :root {
-  --accent: #c43e1c;
-  --accent-dark: #a33517;
-  --accent-soft: #fbeae5;
+  /* the PDF app icon's red (shell tab / file-pdf badge), so the selected tab
+     and toggled controls wear the same red as the icon */
+  --accent: #ef4444;
+  --accent-dark: #cb3a3a;
+  --accent-soft: #fdecec;
 
   /* pdf-local chrome shades */
   --pdf-error: #c0392b;
@@ -25,6 +27,10 @@
   /* content-side constants: pages are paper, page overlays sit on paper —
    * these never follow the theme */
   --pdf-paper: #fff;
+  /* night mode is a screen-only inversion of the page, the same in both themes */
+  --pdf-night-paper: #000;
+  --pdf-night-workspace: #1e1e1e;
+  --pdf-night-shadow-page: 0 1px 4px rgb(0 0 0 / 55%);
   --pdf-on-accent: #fff;
   --pdf-select: #c43e1c;
   --pdf-select-glow: rgb(196 62 28 / 90%);
@@ -35,6 +41,9 @@
   --pdf-redaction-stripe-dark: rgba(0, 0, 0, 0.72);
   --pdf-redaction-stripe-light: rgba(58, 58, 58, 0.78);
   --pdf-redaction-border: #d93333;
+  /* "Select region for AI" (genoffice#3161): the dragged region on the page */
+  --pdf-ai-region-border: #2b66ff;
+  --pdf-ai-region-fill: rgb(43 102 255 / 8%);
   --pdf-form-border: rgb(60 120 216 / 55%);
   --pdf-form-bg: rgb(235 243 255 / 55%);
   --pdf-form-text: #222;
@@ -203,7 +212,8 @@ button {
 
 .ribbon {
   flex-shrink: 0;
-  background: var(--chrome-bg);
+  /* Office's grey chrome; the command band sits on it as a raised card */
+  background: var(--ribbon-frame-bg);
   border-bottom: 1px solid var(--border-strong);
   user-select: none;
 }
@@ -311,6 +321,10 @@ button {
      padding, keeping the 80px band and the content area unchanged; Chromium
      paints a thumb only while the row actually overflows. */
   padding-bottom: 1px;
+  margin: 2px 8px 6px;
+  border-radius: 8px;
+  background: var(--chrome-bg);
+  box-shadow: var(--ribbon-card-shadow);
 }
 
 .ribbon-body::-webkit-scrollbar {
@@ -1182,17 +1196,35 @@ button {
   margin-bottom: 16px;
 }
 
-/* Night reading: invert only the page bitmap; overlays (markup/form/drawing) are separate in the DOM */
-.pdf-night .pdf-page-content canvas {
+/* Night reading: invert the page bitmap while keeping embedded raster image overlays and DOM overlays in original colors */
+.pdf-night .pdf-page-content canvas:not(.pdf-night-images),
+.pdf-night .pdf-thumb-box > canvas:not(.pdf-night-images),
+.pdf-night .pdf-thumb-livepreview {
   filter: invert(1) hue-rotate(180deg);
 }
 
-.pdf-night {
-  background: #1e1e1e;
+.pdf-night-images {
+  pointer-events: none;
+}
+
+.pdf-thumb-box > canvas.pdf-night-images {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.pdf-scroll.pdf-night {
+  background: var(--pdf-night-workspace);
 }
 
 .pdf-night .pdf-page {
-  box-shadow: 0 1px 4px rgb(0 0 0 / 55%);
+  background: var(--pdf-night-paper);
+  box-shadow: var(--pdf-night-shadow-page);
+}
+
+.pdf-night .pdf-thumb-box {
+  background: var(--pdf-night-paper);
 }
 
 .pdf-sign-drop {
@@ -1265,6 +1297,62 @@ button {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+/* All-document comments panel (sidebar pane, same chrome as the outline pane) */
+.pdf-comments {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  overflow-y: auto;
+}
+.pdf-comments-filter {
+  margin-bottom: 4px;
+}
+.pdf-comment-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.pdf-comment-row:hover {
+  background: var(--hover);
+}
+.pdf-comment-page {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.pdf-comment-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.pdf-comment-author {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.pdf-comment-text {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pdf-comment-replies {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 
 .pdf-outline {
@@ -1571,6 +1659,323 @@ button {
   margin: 0;
 }
 
+/* Print dialog: a boxed top band, the options down the left and a preview of
+ * the printed sheets on the right */
+.pdf-print-modal {
+  width: min(880px, calc(100vw - 32px));
+  max-height: calc(100vh - 72px);
+  margin-top: 36px;
+  overflow-y: auto;
+}
+
+.pdf-print-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  min-width: 0;
+}
+
+.pdf-print-section-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.pdf-print-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(300px, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+@media (max-width: 760px) {
+  .pdf-print-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pdf-print-column,
+.pdf-print-fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.pdf-print-fieldset {
+  border: none;
+  margin: 0;
+  padding: 0;
+}
+
+.pdf-print-fieldset:disabled {
+  opacity: 0.55;
+}
+
+.pdf-print-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.pdf-print-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.pdf-print-grow {
+  flex: 1;
+  min-width: 0;
+}
+
+/* a label of fixed width, its control taking the rest of the row */
+:is(.pdf-print-modal, .pdf-page-setup) .pdf-print-field > span:first-child {
+  flex: none;
+  min-width: 92px;
+}
+
+:is(.pdf-print-modal, .pdf-page-setup) .pdf-print-field > .pdf-modal-input,
+:is(.pdf-print-modal, .pdf-page-setup) .pdf-print-field > select.pdf-modal-input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Two-sided by hand: the prompt to turn the stack over between the passes */
+.pdf-duplex-dialog {
+  width: min(460px, calc(100vw - 32px));
+  margin-top: 120px;
+}
+
+.pdf-duplex-picture {
+  align-self: center;
+  color: var(--text-secondary);
+}
+
+.pdf-duplex-steps {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+/* Page Setup, as macOS draws it: the sheet on the left, the fields on the right */
+.pdf-page-setup {
+  width: min(660px, calc(100vw - 32px));
+  margin-top: 120px;
+}
+
+.pdf-page-setup-title {
+  text-align: center;
+}
+
+.pdf-page-setup-body {
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr);
+  gap: 16px;
+  align-items: center;
+}
+
+@media (max-width: 640px) {
+  .pdf-page-setup-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pdf-page-setup-picture {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 230px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+
+.pdf-page-setup-sheet {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  transition:
+    width 0.15s ease,
+    height 0.15s ease;
+}
+
+.pdf-page-setup-margin {
+  position: absolute;
+  inset: 7px;
+  border: 1px dashed var(--text-secondary);
+}
+
+.pdf-page-setup-sheet-name {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.pdf-page-setup-fields .pdf-print-row {
+  gap: 4px 14px;
+}
+
+.pdf-page-setup-fields svg {
+  color: var(--text-secondary);
+}
+
+.pdf-print-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.pdf-print-inline .pdf-modal-input:not(.pdf-print-number) {
+  flex: 1;
+  min-width: 90px;
+}
+
+.pdf-print-push {
+  margin-left: auto;
+}
+
+.pdf-print-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pdf-print-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.pdf-print-number {
+  flex: none;
+  width: 64px;
+}
+
+.pdf-print-unit {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+/* Size / Poster / Multiple / Booklet: four equal buttons, the chosen one pressed */
+.pdf-print-modes {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.pdf-print-mode {
+  height: 32px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.pdf-print-mode:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.pdf-print-mode.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.pdf-print-disclosure {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.pdf-print-caret {
+  display: inline-block;
+  transition: transform 0.12s ease;
+}
+
+.pdf-print-caret.open {
+  transform: rotate(90deg);
+}
+
+.pdf-print-save {
+  margin-right: auto;
+}
+
+/* The preview: the sheet's paper, the sheet itself, and the way through the sheets */
+.pdf-print-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 430px;
+}
+
+.pdf-print-preview-size,
+.pdf-print-preview-count {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.pdf-print-preview-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 300px;
+  max-width: 100%;
+  height: 320px;
+}
+
+.pdf-print-preview-sheet {
+  max-width: 100%;
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+.pdf-print-preview-sheet.grayscale {
+  filter: grayscale(1);
+}
+
+.pdf-print-preview-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.pdf-print-preview-nav input[type='range'] {
+  flex: 1;
+  accent-color: var(--accent);
+}
+
+.pdf-print-preview-none {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
 /* N-up option buttons fill the row instead of hugging the right edge */
 .pdf-modal-actions.merge-pages-options {
   justify-content: stretch;
@@ -1603,6 +2008,113 @@ button {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* Attachments panel: rows with a pending tag while the edit has not been saved */
+.pdf-attachments {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  overflow-y: auto;
+}
+
+.pdf-attachments-add {
+  align-self: flex-start;
+}
+
+.pdf-attachments-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pdf-attachment {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+
+.pdf-attachment:hover {
+  background: var(--hover);
+}
+
+.pdf-attachment.removing {
+  opacity: 0.55;
+}
+
+.pdf-attachment-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.92em;
+}
+
+.pdf-attachment-tag {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: var(--pdf-prop-bg);
+  color: var(--text-secondary);
+  font-size: 0.78em;
+}
+
+.pdf-attachment-size {
+  color: var(--text-secondary);
+  font-size: 0.8em;
+}
+
+/* Label rows inside form dialogs: control left, label beside it, one per line */
+.pdf-perm-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+}
+
+.pdf-perm-row > span:first-child {
+  min-width: 150px;
+}
+
+.pdf-perm-row > input[type='text'],
+.pdf-perm-row > input[type='number'],
+.pdf-perm-row > input[type='password'] {
+  flex: 1;
+}
+
+/* Bates preview: a page outline with the number strips where the position puts them */
+.pdf-bates-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.pdf-bates-preview-page {
+  height: 64px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 4px;
+}
+
+.pdf-bates-preview-strip {
+  font-family: ui-monospace, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.pdf-bates-positions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 16px;
 }
 
 /* Genspark DS modal footer buttons: secondary = bg-subtle, primary = black (#232425) */
@@ -1695,6 +2207,16 @@ button {
   white-space: nowrap;
 }
 
+/* Option toggles (Aa / W): same word-style active plate as the selection markup bar */
+.pdf-search-bar .pdf-search-opt {
+  font-size: 12px;
+}
+
+.pdf-search-bar .pdf-search-opt.is-active {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
 .pdf-search-layer {
   position: absolute;
   inset: 0;
@@ -1731,6 +2253,26 @@ button {
   top: 0;
   z-index: 5;
   overflow: visible;
+}
+
+.pdf-ai-region-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 7;
+  overflow: visible;
+}
+
+.pdf-ai-region-layer.active {
+  cursor: crosshair;
+}
+
+.pdf-ai-region-mark {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1.5px dashed var(--pdf-ai-region-border);
+  background: var(--pdf-ai-region-fill);
+  pointer-events: none;
 }
 
 .pdf-formdesign-layer {
@@ -2016,6 +2558,27 @@ button {
 .pdf-scroll.pdf-drawing .textLayer {
   user-select: none;
   pointer-events: none;
+}
+
+/* Hand tool: a drag scrolls the view instead of selecting text */
+.pdf-scroll.pdf-hand {
+  cursor: grab;
+}
+
+.pdf-scroll.pdf-hand .textLayer,
+.pdf-scroll.pdf-hand .pdf-ocr-layer {
+  user-select: none;
+}
+
+.pdf-scroll.pdf-hand .textLayer span,
+.pdf-scroll.pdf-hand .pdf-ocr-layer span {
+  cursor: inherit;
+}
+
+.pdf-scroll.pdf-panning,
+.pdf-scroll.pdf-panning * {
+  cursor: grabbing !important;
+  user-select: none;
 }
 
 .pdf-draw-shape {
@@ -2379,13 +2942,22 @@ button {
   outline-color: var(--pdf-textblock-ring-hover);
   background: var(--pdf-textblock-hover-bg);
 }
+/* The box picked as an object (first click): a solid selection frame with width
+   handles — its border moves it, the handles resize it, the arrow keys nudge it,
+   Delete removes it, a click inside edits its text */
+.pdf-textblock-box.is-picked {
+  outline: 1px solid var(--object-select);
+  /* Clear of the text, so the handles on this line never cover a glyph */
+  outline-offset: 3px;
+}
 .pdf-textblock-box.is-faded {
   opacity: 0.2;
 }
 
 /* Border grips of the hovered block (WPS-style move): the frame itself is
    pointer-transparent so clicks inside still reach the text layer; only the
-   four edge strips take the pointer and start a drag-to-move */
+   four edge strips take the pointer and start a drag-to-move. The strips lie
+   wholly outside the box, so even a one-glyph table cell stays clickable. */
 .pdf-textblock-frame {
   position: absolute;
   z-index: 4;
@@ -2398,28 +2970,82 @@ button {
   touch-action: none;
 }
 .pdf-textblock-grip.grip-t {
-  top: -7px;
-  right: -5px;
-  left: -5px;
+  top: -10px;
+  right: -10px;
+  left: -10px;
   height: 9px;
 }
 .pdf-textblock-grip.grip-b {
-  right: -5px;
-  bottom: -7px;
-  left: -5px;
+  right: -10px;
+  bottom: -10px;
+  left: -10px;
   height: 9px;
 }
 .pdf-textblock-grip.grip-l {
-  top: -5px;
-  bottom: -5px;
-  left: -7px;
+  top: -10px;
+  bottom: -10px;
+  left: -10px;
   width: 9px;
 }
 .pdf-textblock-grip.grip-r {
-  top: -5px;
-  right: -7px;
-  bottom: -5px;
+  top: -10px;
+  right: -10px;
+  bottom: -10px;
   width: 9px;
+}
+
+/* Width handles of the picked box, centred on its frame line (outline offset 3px,
+   1px wide), wholly outside the text: px sizes, so they keep their on-screen size at every zoom. No top or
+   bottom middle handle: a box's height follows its text. */
+.pdf-textblock-handle {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  box-sizing: border-box;
+  border: 1px solid var(--object-select);
+  background: var(--object-handle-bg);
+  pointer-events: auto;
+  touch-action: none;
+}
+.pdf-textblock-handle.h-nw,
+.pdf-textblock-handle.h-w,
+.pdf-textblock-handle.h-sw {
+  left: -7px;
+}
+.pdf-textblock-handle.h-ne,
+.pdf-textblock-handle.h-e,
+.pdf-textblock-handle.h-se {
+  right: -7px;
+}
+.pdf-textblock-handle.h-nw,
+.pdf-textblock-handle.h-ne {
+  top: -7px;
+}
+.pdf-textblock-handle.h-sw,
+.pdf-textblock-handle.h-se {
+  bottom: -7px;
+}
+.pdf-textblock-handle.h-w,
+.pdf-textblock-handle.h-e {
+  top: calc(50% - 3.5px);
+  cursor: ew-resize;
+}
+.pdf-textblock-handle.h-nw,
+.pdf-textblock-handle.h-se {
+  cursor: nwse-resize;
+}
+.pdf-textblock-handle.h-ne,
+.pdf-textblock-handle.h-sw {
+  cursor: nesw-resize;
+}
+
+/* While a handle drags: the box's text re-wrapped at the new width, over paper that
+   hides the original lines; a drop the reflow would refuse reads dashed */
+.pdf-textblock-resize-preview {
+  pointer-events: none;
+}
+.pdf-textblock-resize-preview.is-overflow {
+  outline: 1px dashed var(--danger);
 }
 
 /* Live ghost while a block is border-dragged: its text lines ride along on a
@@ -2730,6 +3356,22 @@ button {
 }
 
 .pdf-night .pdf-page-livepreview {
+  filter: invert(1) hue-rotate(180deg);
+}
+
+/* The pictures of a patch, laid over it uninverted like the page's own pictures */
+.pdf-night .pdf-livepreview-pictures {
+  filter: none;
+}
+
+/* Pending text edits are page content drawn in DOM, so they invert with the page */
+.pdf-night .pdf-textedit-cover,
+.pdf-night .pdf-textedit-preview,
+.pdf-night .pdf-textedit-input,
+.pdf-night .pdf-textedit-ghost,
+.pdf-night .pdf-textinsert-preview,
+.pdf-night .pdf-textinsert-placement-preview,
+.pdf-night .pdf-textblock-ghost {
   filter: invert(1) hue-rotate(180deg);
 }
 
@@ -3243,6 +3885,34 @@ button {
   cursor: default;
 }
 
+.rb-menu .rb-width-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.rb-menu .rb-width-item.active {
+  background: var(--accent-soft);
+}
+
+.rb-width-line {
+  width: 64px;
+  border-radius: 4px;
+  background: currentcolor;
+}
+
+.pdf-page-menu-check {
+  width: 18px;
+  flex: none;
+  text-align: left;
+}
+
+.rb-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}
+
 /* Dialog color well (stamp dialog): swatch trigger + the shared picker popover.
    The popover is fixed + anchored so it escapes the modal's overflow-y clip. */
 .pdf-color-well-wrap {
@@ -3664,6 +4334,11 @@ button {
   .pdf-print-root img + img {
     break-before: page;
   }
+
+  /* Print in grayscale (the print dialog's checkbox) */
+  .pdf-print-root.grayscale img {
+    filter: grayscale(1);
+  }
 }
 
 /* ── AI sidebar (aligned with docs/sheets panel language) ── */
@@ -3906,7 +4581,7 @@ button {
 .ai-msg {
   position: relative;
   margin: 0;
-  font-size: 16px;
+  font-size: 14px;
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: break-word;
@@ -4152,7 +4827,53 @@ button {
 /* ---- selection scope chip in the AI composer header (same look as docs/markdown) ---- */
 
 .ai-scope-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
   margin-bottom: 7px;
+}
+
+.ai-scope-row .ai-scope-preview {
+  flex-basis: 100%;
+}
+
+/* "Selection only" pill beside the scope chip (genoffice#3161): quiet when off, accent-tinted when on */
+.ai-scope-only-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-30);
+  background: none;
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ai-scope-only-btn:hover {
+  background: var(--color-bg-subtle);
+  color: var(--color-text-primary);
+}
+
+.ai-scope-only-btn .ai-scope-only-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-border-strong);
+}
+
+.ai-scope-only-btn.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+}
+
+.ai-scope-only-btn.on .ai-scope-only-dot {
+  background: currentColor;
 }
 
 .ai-scope-hint {
@@ -4372,7 +5093,7 @@ button {
    * with the content, so clipped lines would sit flush against chips/footer */
   padding: 0 14px;
   margin: 12px 0 4px;
-  font-size: 16px;
+  font-size: 14px;
   font-family: inherit;
   line-height: 24px;
   outline: none;
@@ -4786,4 +5507,641 @@ button {
   background: var(--danger-bg);
   border: 1px solid var(--danger-border);
   border-radius: 6px;
+}
+
+/* Bookmark editing (pending outline tree) */
+.pdf-bookmark-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+}
+.pdf-bookmark-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: none;
+  background: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.pdf-bookmark-actions {
+  display: none;
+  flex-shrink: 0;
+}
+.pdf-bookmark-row:hover .pdf-bookmark-actions {
+  display: inline-flex;
+}
+.pdf-bookmark-add {
+  margin: 4px 8px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* Compare panel: summary, then one tappable row per differing page */
+.pdf-compare {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  overflow-y: auto;
+}
+
+.pdf-compare-pick {
+  align-self: flex-start;
+}
+
+.pdf-compare-swap {
+  align-self: flex-start;
+  border: none;
+  background: none;
+  color: var(--accent);
+  cursor: pointer;
+  padding: 0;
+  font-size: 0.85em;
+}
+
+.pdf-compare-other {
+  color: var(--text-muted);
+}
+
+.pdf-compare-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pdf-compare-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: none;
+  background: none;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 6px;
+  text-align: start;
+  color: inherit;
+  font: inherit;
+}
+
+.pdf-compare-row:hover {
+  background: var(--hover);
+}
+
+.pdf-compare-page {
+  min-width: 72px;
+  font-size: 0.88em;
+}
+
+.pdf-compare-added {
+  color: var(--pdf-ok);
+  font-size: 0.82em;
+}
+
+.pdf-compare-removed {
+  color: var(--pdf-error);
+  font-size: 0.82em;
+}
+
+.pdf-compare-truncated {
+  color: var(--pdf-sig-warn);
+  font-size: 0.82em;
+}
+
+/* a page whose probe failed: same frame as a rendered page, an error line instead of a canvas */
+.pdf-page-broken {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  background: var(--surface);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+/* ================= Pages-flavoured chrome =================
+ * The same pass the Docs and Sheets ribbons got: a flat band instead of the
+ * raised card, grey glyphs with small grey captions, one 1.15px line on every
+ * glyph, plates with 5px corners and quiet rules. Colours come from the shared
+ * --toolbar-* tokens. stroke-width is in viewBox units: 1.15px x 24 / size. */
+
+.ribbon {
+  border-bottom-color: var(--toolbar-hairline);
+  /* Toolbar text keeps macOS' native smoothing, like the Docs and Sheets
+     ribbons: the app-wide grayscale `antialiased` drew tab and button captions
+     visibly thinner at the same font, size and weight. */
+  -webkit-font-smoothing: auto;
+}
+
+.ribbon-body {
+  margin: 0 8px 2px;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* ---- tab row ---- */
+.ribbon-tab {
+  font-weight: 500;
+  color: var(--toolbar-label);
+  white-space: nowrap;
+}
+
+.ribbon-tab:hover {
+  color: var(--text-primary);
+}
+
+.ribbon-tab.active {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* The quick-access glyphs (save, undo, redo) drew a 1px line in full text ink
+   beside the band's 1.15px grey glyphs: 16px on a 24 grid, 1.15 x 24 / 16. */
+.ribbon-tabs .qa-btn {
+  border-radius: 5px;
+}
+
+.ribbon-tabs .qa-btn svg {
+  stroke-width: 1.725;
+}
+
+.ribbon-tabs .qa-btn:not(:disabled) {
+  color: var(--toolbar-ink);
+}
+
+/* ---- ink ---- */
+.ribbon-body .rb-big,
+.ribbon-body .tb-page-total,
+.ribbon-body .tb-zoom,
+.ribbon-body .form-ribbon-progress {
+  color: var(--toolbar-label);
+}
+
+.ribbon-body .rb-big-icon,
+.ribbon-body .rb-row > .rb-icon {
+  color: var(--toolbar-ink);
+}
+
+.ribbon-body .rb-big-icon .rb-caret,
+.ribbon-body .rb-highlight-caret {
+  color: var(--toolbar-label);
+}
+
+/* The Genspark mark is a solid brand badge, not a line glyph: in the grey
+   glyph ink it read as a disabled control. It keeps full-strength text ink. */
+.ribbon-body .rb-big-icon svg[viewBox='0 0 130 130.025'] {
+  color: var(--text);
+}
+
+/* ---- plates: 5px corners, the band's translucent tints ---- */
+.ribbon-body .rb-big,
+.ribbon-body .rb-big-icon,
+.ribbon-body .rb-row > .rb-icon {
+  border-radius: 5px;
+}
+
+.ribbon-body .rb-big:hover:not(:disabled) .rb-big-icon,
+.ribbon-body .rb-row > .rb-icon:hover:not(:disabled) {
+  background: var(--toolbar-hover);
+}
+
+/* a toggled-on button under the pointer takes the hover tint (the rule above
+   outranks this one), as on the Docs ribbon: it still answers the pointer */
+.ribbon-body .rb-big.active .rb-big-icon {
+  background: var(--toolbar-pressed);
+}
+
+/* An armed tool (one that stays on and decides what the next click or drag on
+   the page does: highlight, redact, edit text, hand…) wears the app accent on
+   its plate. The grey pressed plate is left to open menus and view toggles,
+   so a tool that is still on cannot be mistaken for either. The plate is the
+   whole signal: glyph and caption keep the toolbar ink, as on every other
+   button. */
+.ribbon-body .rb-big.armed .rb-big-icon {
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+}
+
+.ribbon-body .rb-big.armed:hover:not(:disabled) .rb-big-icon {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+/* The AI entries hover like every other big button: the plate sits on the
+   glyph row only, never on the whole button (glyph + caption). */
+.ribbon-body .rb-big.ai-entry:hover:not(:disabled),
+.ribbon-body .rb-big.ai-entry.active {
+  background: transparent;
+  color: var(--toolbar-label);
+}
+
+.ribbon-body .rb-big.ai-entry:hover:not(:disabled) .rb-big-icon {
+  background: var(--toolbar-hover);
+}
+
+.ribbon-body .rb-big.ai-entry.active:not(:hover) .rb-big-icon {
+  background: var(--toolbar-pressed);
+}
+
+/* A big button without a glyph row (Clear / Apply redactions) had no plate to
+   tint, so it gave no hover feedback at all: it is a one-line text button on
+   the band's middle row line, with the same plate as every other control. */
+.ribbon-body .rb-big:not(:has(> .rb-big-icon)) {
+  flex-direction: row;
+  align-items: center;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.ribbon-body .rb-big:not(:has(> .rb-big-icon)):hover:not(:disabled) {
+  background: var(--toolbar-hover);
+}
+
+/* ---- big buttons: the Docs two lines ----
+ * 3px pad + 28px glyph plate + 5px + a two-line 11px caption box: the glyph
+ * row centres on one line and the caption's first line on another, the same
+ * two lines on every tab (and the same ones as Docs and Sheets). The plate is
+ * a fixed 28px, so a smaller glyph never lifts its caption. Compact density
+ * keeps its own geometry. */
+.ribbon:not(.ribbon-compact) .ribbon-body .rb-big:has(> .rb-big-icon) {
+  gap: 5px;
+  padding: 3px 7px;
+}
+
+.ribbon:not(.ribbon-compact) .ribbon-body .rb-big > .rb-big-icon {
+  flex: none;
+  height: 28px;
+  min-height: 28px;
+}
+
+.ribbon:not(.ribbon-compact) .ribbon-body .rb-big > span:not(.rb-big-icon) {
+  min-height: 26px;
+  font-size: 11px;
+  line-height: 13px;
+  text-align: center;
+}
+
+/* ---- glyph sizes and the one 1.15px line ---- */
+
+/* big buttons: 22px, inside the old 28px-wide glyph row */
+.ribbon-body .rb-big-icon svg:not(.rb-caret) {
+  width: 22px;
+  height: 22px;
+  margin: 0 3px;
+  stroke-width: 1.255;
+}
+
+/* Glyphs drawn edge to edge on the 24 grid (comments, link, recognise text:
+   they are the 16px side-panel glyphs) read a size up at 22px; 18px sits level
+   with the padded glyphs beside them. 1.15 x 24 / 18. */
+.ribbon-body .rb-big-icon svg[width='16']:not(.rb-caret) {
+  width: 18px;
+  height: 18px;
+  margin: 0 5px;
+  stroke-width: 1.533;
+}
+
+/* the AI feature glyphs fill their grid too: 19px, 1.15 x 24 / 19; their
+   wrapper keeps its 28px width and lets the height follow the glyph */
+.ribbon-body .rb-big-icon > .ai-feature-icon {
+  height: auto;
+}
+
+.ribbon-body .rb-big-icon > .ai-feature-icon > svg {
+  width: 19px;
+  height: 19px;
+  margin: 0;
+  stroke-width: 1.45;
+}
+
+/* Genspark's mark is a solid square: at 22px it outweighs the line glyphs
+   around it. 18px reads at the same weight (row width unchanged). */
+.ribbon-body .rb-big-icon svg[viewBox='0 0 130 130.025'] {
+  width: 18px;
+  height: 18px;
+  margin: 0 5px;
+}
+
+/* a child that pins its own stroke (the underline / strike-through / highlight
+   bars were drawn a step heavier) escapes the size-based weight above. The
+   line-width glyph keeps its three graded strokes: they are what it shows. */
+.ribbon-body
+  .rb-big-icon
+  svg
+  :is([stroke-width='1.65'], [stroke-width='1.85'], [stroke-width='2.2']) {
+  stroke-width: inherit;
+}
+
+/* dropdown chevrons: 8px on a 1px line, 4px after the glyph */
+.ribbon-body .rb-caret {
+  width: 8px;
+  height: 8px;
+}
+
+.ribbon-body .rb-caret path {
+  stroke-width: 3;
+}
+
+.ribbon-body .rb-big-icon .rb-caret {
+  margin-right: 1px;
+  margin-left: 4px;
+}
+
+/* ---- colour bars: inside the plate ----
+ * The bar hung 3px under a 28px glyph, on the plate's bottom edge. It is the
+ * 16 x 4 bar of the Docs colour buttons, 2px clear of the plate's edge; under
+ * the highlighter it stands in for the glyph's own grey baseline. */
+.ribbon-body .rb-big-icon-colored .rb-color-bar {
+  right: 6px;
+  bottom: -1px;
+  left: 6px;
+}
+
+.ribbon-body .rb-big-icon-colored svg [stroke-width='2.2'] {
+  display: none;
+}
+
+/* ---- the highlight split: one pill, as on the Docs ribbon ----
+ * Glyph + caption run the command, the ⌄ is its own 14px target on its own
+ * plate, level with the glyph's plate and flush against it. Only the outer
+ * corners round; hovering either half washes both with the hover tint, and
+ * the half under the pointer (or whose palette is open) takes the pressed
+ * tint. The glyph plate overhangs the button's content box by 4px, so 18px of
+ * right padding ends it exactly where the ⌄ plate starts. */
+.ribbon:not(.ribbon-compact) .ribbon-body .rb-big.rb-highlight-main:has(> .rb-big-icon) {
+  padding-right: 18px;
+}
+
+.ribbon-body .rb-highlight-caret {
+  top: 3px;
+  right: 0;
+  width: 14px;
+  height: 28px;
+  border-radius: 0 5px 5px 0;
+}
+
+.ribbon-body .rb-highlight-split > .rb-highlight-main > .rb-big-icon {
+  border-radius: 5px 0 0 5px;
+}
+
+.ribbon-body
+  .rb-highlight-split:has(> button:hover)
+  > .rb-highlight-main:not(:disabled)
+  > .rb-big-icon,
+.ribbon-body .rb-highlight-split:has(> button:hover) > .rb-highlight-caret:not(:disabled) {
+  background: var(--toolbar-hover);
+}
+
+/* `button.` lifts these over the wash above, which a :has() argument outranks */
+.ribbon-body .rb-highlight-split > button.rb-highlight-main:hover:not(:disabled) > .rb-big-icon,
+.ribbon-body .rb-highlight-split > button.rb-highlight-caret:hover:not(:disabled),
+.ribbon-body .rb-highlight-split > button.rb-highlight-caret.active:not(:disabled) {
+  background: var(--toolbar-pressed);
+}
+
+/* compact density: every plate is 24px tall (the 22px glyph plus its 1px
+   padding), whatever the glyph inside, and overhangs 2px a side */
+.ribbon-compact .ribbon-body .rb-big-icon {
+  min-height: 24px;
+}
+
+.ribbon-compact .ribbon-body .rb-big-icon-colored .rb-color-bar {
+  bottom: 0;
+}
+
+.ribbon-compact .ribbon-body .rb-highlight-main {
+  padding-right: 16px;
+}
+
+.ribbon-compact .ribbon-body .rb-highlight-caret {
+  top: 2px;
+  height: 24px;
+}
+
+/* ---- the page / zoom block ----
+ * A page field followed by the page count, over a zoom stepper (minus, value,
+ * plus): the two pieces every PDF viewer's toolbar has, stacked beside the big
+ * buttons. These are the metrics of the one-line compact density, 26px
+ * controls on the band's middle line; the full band's two rows follow. */
+.ribbon-body .rb-col > .rb-row {
+  height: 26px;
+}
+
+.ribbon-body .rb-row > .rb-icon {
+  min-width: 28px;
+  height: 26px;
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.ribbon-body .rb-row > .tb-page-input {
+  flex: 1 1 40px;
+  height: 26px;
+  border-color: var(--toolbar-field-border);
+  border-radius: 5px;
+}
+
+.ribbon-body .rb-row > .tb-page-input:focus {
+  border-color: var(--accent);
+}
+
+.ribbon-body .rb-row > .tb-page-total {
+  margin-right: 0;
+}
+
+.ribbon-body .rb-row > .tb-zoom {
+  flex: 1 1 42px;
+}
+
+/* The full band: two 22px rows on the big buttons' glyph line and caption
+ * line, ending on the caption row's bottom like every neighbour (the 26px
+ * rows, 30px apart, are the pitch of a tab of icon rows: beside big buttons
+ * the second row hung 5px under the caption line). With the captions gone the
+ * big buttons are centred on the band, and so is the stack.
+ *
+ * Every width is fixed, so nothing moves as the numbers change: the stepper is
+ * two square plates around a value wide enough for four digits, and the page
+ * count is a caption. Only the page field gives: it takes what its row has
+ * left, so both rows end on one edge without a gap being stretched (a count of
+ * four digits makes its row the wider one, by a few px). */
+.ribbon:not(.ribbon-compact) .ribbon-body .rb-col {
+  gap: 3.5px;
+  /* 4px of air before the big buttons: the stepper's last glyph now shares a
+     line with their captions and must not read as part of one */
+  margin-right: 4px;
+  margin-bottom: 5.5px;
+}
+
+.ribbon:not(.ribbon-compact) .ribbon-body.ribbon-captionless .rb-col {
+  gap: 4px;
+  margin-bottom: 0;
+}
+
+.ribbon:not(.ribbon-compact) .ribbon-body .rb-col > .rb-row {
+  gap: 0;
+  height: 22px;
+}
+
+.ribbon:not(.ribbon-compact) .ribbon-body .rb-row > .rb-icon {
+  width: 22px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0;
+}
+
+.ribbon:not(.ribbon-compact) .ribbon-body .rb-row > .tb-zoom {
+  flex: none;
+  width: 40px;
+  min-width: 0;
+}
+
+.ribbon:not(.ribbon-compact) .ribbon-body .rb-row > .tb-page-input {
+  flex: 1 1 32px;
+  width: 32px;
+  min-width: 32px;
+  height: 22px;
+}
+
+.ribbon:not(.ribbon-compact) .ribbon-body .rb-row > .tb-page-total {
+  margin-left: 6px;
+  font-size: 11px;
+}
+
+/* the page field took the browser's Arial instead of the interface font
+   (only this field: a palette opened from the band keeps its own inputs) */
+.ribbon-body .tb-page-input {
+  font-family: inherit;
+}
+
+/* A group whose edge is a field (no 28px glyph button with its own air) sat
+   8px closer to the rule than its neighbour did, so it gets that 8px back. */
+.ribbon:not(.ribbon-compact) .ribbon-group:has(> .ribbon-group-items > .rb-col:first-child) {
+  padding-left: 12px;
+}
+
+/* status text on the band (form progress) is a caption */
+.ribbon-body .form-ribbon-progress {
+  font-size: 11px;
+}
+
+/* ---- groups stand apart by space ----
+ * A darker rule would add one more line to the band, so the cell around the
+ * rule grows instead: up to 16px where the band has room (24px ink to ink
+ * with the groups' 4px padding). It is the one thing on the row that may
+ * shrink, and it gives the room back (down to 8px, 16px ink to ink) before
+ * the band overflows. The rule stays in the middle of the cell and is as tall
+ * as the two icon rows. Compact density keeps its own height. */
+.ribbon-body > .ribbon-sep {
+  flex: 0 1 16px;
+  width: auto;
+  min-width: 8px;
+  margin-right: 0;
+  margin-left: 0;
+  background: linear-gradient(var(--toolbar-divider), var(--toolbar-divider)) center / 1px 100%
+    no-repeat;
+}
+
+.ribbon:not(.ribbon-compact) .ribbon-body > .ribbon-sep {
+  margin-top: 6px;
+  margin-bottom: 6px;
+}
+
+/* ---- no scrollbar under the band ----
+ * An overflowing band is reached through the edge arrows
+ * (@genoffice/ui ribbon-edge-scroll), the trackpad or the wheel. The 5px lane
+ * the scrollbar kept reserved goes back into the bottom padding, so the
+ * content box, and with it every row line, stays where it was. */
+.ribbon-body::-webkit-scrollbar {
+  display: none;
+}
+
+.ribbon-body,
+.ribbon-compact .ribbon-body {
+  padding-bottom: 6px;
+}
+
+/* ---- a band short of room (ribbon-fit.ts) ----
+ * The ladder of the Docs and Sheets ribbons, one class on the band per step,
+ * each set only while the band would otherwise scroll: spacing gives first,
+ * then the big captions, and only then the band scrolls under its edge
+ * arrows. Only horizontal values change, so the band keeps its height and
+ * every row line stays where it is. Compact density is its own captionless
+ * band on its own metrics: ribbon-fit takes no step there, and none of these
+ * rules reach it. */
+
+/* step 1, tight: the band's inset and the big buttons' side padding (the
+   glyph plate keeps its width; the highlight button keeps the room of its ⌄).
+   The page / zoom block is at its fixed widths already and has none to give. */
+.ribbon:not(.ribbon-compact) .ribbon-body.ribbon-tight {
+  padding-right: 6px;
+  padding-left: 6px;
+}
+
+.ribbon:not(.ribbon-compact) .ribbon-body.ribbon-tight .rb-big:has(> .rb-big-icon) {
+  padding-right: 5px;
+  padding-left: 5px;
+}
+
+.ribbon:not(.ribbon-compact)
+  .ribbon-body.ribbon-tight
+  .rb-big.rb-highlight-main:has(> .rb-big-icon) {
+  padding-right: 18px;
+}
+
+/* step 2, snug: the cells between groups squeeze to 10px ink to ink, the last
+   room spacing can give before a caption goes. (Before the captionless rules:
+   same weight, they win.) */
+.ribbon:not(.ribbon-compact) .ribbon-body.ribbon-snug > .ribbon-sep {
+  min-width: 2px;
+}
+
+/* step 3, captionless: every big button stands as its glyph plate alone. The
+   button is centred on the band, so the plate is, and with it everything that
+   lives on the plate: the ⌄ of a drop-down, a colour bar, the highlight
+   button's own ⌄ plate, the accent of an armed tool. The caption stays in the
+   DOM and the accessibility tree. A button that is only its caption (Clear /
+   Apply redactions) has no span to hide and reads as before; the page / zoom
+   rows and the status text are not captions and stay. */
+.ribbon:not(.ribbon-compact) .ribbon-body.ribbon-captionless .rb-big {
+  position: relative;
+}
+
+.ribbon:not(.ribbon-compact) .ribbon-body.ribbon-captionless .rb-big > span:not(.rb-big-icon) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Bare plates stand closer together: the room the captions freed no longer
+   flows into the cells between groups. The cell is the rule alone, drawn half
+   a pixel into each neighbour: 8px ink to ink with the groups' own padding.
+   What room is left stays at the end of the band. */
+.ribbon:not(.ribbon-compact) .ribbon-body.ribbon-captionless > .ribbon-sep {
+  flex: 0 0 1px;
+  min-width: 1px;
+  margin-right: -0.5px;
+  margin-left: -0.5px;
 }

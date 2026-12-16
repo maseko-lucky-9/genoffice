@@ -39,10 +39,35 @@ export interface AgentImage {
 export interface AgentTokenUsage {
   inputTokens?: number
   outputTokens?: number
+  /** share of inputTokens served from the provider's prompt cache */
+  cacheReadTokens?: number
+  /** share of inputTokens written to the prompt cache this turn */
+  cacheWriteTokens?: number
+}
+
+const USAGE_FIELDS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'] as const
+
+/** Sum two usage records; a side no provider reported stays absent instead of a fake zero. */
+export function addTokenUsage(
+  prev: AgentTokenUsage | null | undefined,
+  delta: AgentTokenUsage,
+): AgentTokenUsage {
+  const out: AgentTokenUsage = { ...(prev ?? {}) }
+  for (const field of USAGE_FIELDS) {
+    const n = delta[field]
+    if (n !== undefined) out[field] = (out[field] ?? 0) + n
+  }
+  return out
 }
 
 export type AgentMessage =
-  | { role: 'user'; text: string; images?: AgentImage[] | undefined }
+  | {
+      role: 'user'
+      text: string
+      images?: AgentImage[] | undefined
+      /** How much of the start of `text` other requests repeat word for word; a provider whose prompt cache is opt-in ends the cached part there */
+      cachePrefixChars?: number | undefined
+    }
   /** reasoning: opaque vendor thinking captured during the turn; interleaved-thinking
    * models (MiniMax M3, DeepSeek V4) degrade in tool loops unless it is echoed back */
   | {

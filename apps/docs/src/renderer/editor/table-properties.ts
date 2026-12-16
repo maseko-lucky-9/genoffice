@@ -86,6 +86,10 @@ export function setTableAutoFit(mode: TableAutoFitMode, contentWidthPx: number):
     } else if (mode === 'window') {
       tablePatch.widthPx = null
       tablePatch.widthPct = 100
+      // Word's AutoFit Window also drops w:tblInd: the table spans the text column
+      // from margin to margin, whatever indent it had (probe 2026-11-23, tblInd -108)
+      tablePatch.indentTwips = null
+      tablePatch.tblIndentEdited = true
     } else {
       const widths = fixedGridWidths(table, rect.map.width, contentWidthPx)
       const total = widths.reduce((sum, width) => sum + width, 0)
@@ -151,14 +155,7 @@ export function setTableLookOption(key: keyof TableLook, value: boolean): Comman
   return (state, dispatch) => {
     const selected = selectedTable(state)
     if (!selected) return false
-    const current = (selected.node.attrs.tblLook as TableLook | null) ?? {
-      firstRow: true,
-      lastRow: false,
-      firstColumn: true,
-      lastColumn: false,
-      bandedRows: true,
-      bandedColumns: false,
-    }
+    const current = (selected.node.attrs.tblLook as TableLook | null) ?? DEFAULT_TABLE_LOOK
     dispatch?.(
       state.tr.setNodeMarkup(selected.pos, undefined, {
         ...selected.node.attrs,
@@ -170,43 +167,11 @@ export function setTableLookOption(key: keyof TableLook, value: boolean): Comman
   }
 }
 
-export interface TablePreset {
-  headerFill: string | null
-  band1Fill: string | null
-  band2Fill: string | null
-  borderColor: string
-}
-
-/** Apply a self-contained visual preset without depending on styles.xml. */
-export function applyTablePreset(preset: TablePreset): Command {
-  return (state, dispatch) => {
-    const selected = selectedTable(state)
-    if (!selected) return false
-    const border = { style: 'single', szEighths: 4, color: preset.borderColor }
-    const borders = { top: border, right: border, bottom: border, left: border }
-    let tr = state.tr
-    selected.node.forEach((row, rowOffset, rowIndex) => {
-      row.forEach((cell, cellOffset) => {
-        const fill =
-          rowIndex === 0
-            ? preset.headerFill
-            : rowIndex % 2 === 0
-              ? preset.band2Fill
-              : preset.band1Fill
-        tr = tr.setNodeMarkup(selected.tableStart + rowOffset + 1 + cellOffset, undefined, {
-          ...cell.attrs,
-          fill,
-          borders,
-        })
-      })
-    })
-    tr = tr.setNodeMarkup(selected.pos, undefined, {
-      ...selected.node.attrs,
-      // Direct formatting is portable even when the source document has no
-      // matching table style definition.
-      tblStyleId: null,
-    })
-    dispatch?.(tr)
-    return true
-  }
+export const DEFAULT_TABLE_LOOK: TableLook = {
+  firstRow: true,
+  lastRow: false,
+  firstColumn: true,
+  lastColumn: false,
+  bandedRows: true,
+  bandedColumns: false,
 }

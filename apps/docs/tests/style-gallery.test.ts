@@ -5,11 +5,14 @@ import { editorExtensions } from '../src/renderer/editor/extensions'
 import {
   activeStyleKey,
   allStyleEntries,
+  collectAllUsedStyleIds,
   collectUsedStyleIds,
   headingStyleId,
   quickStyleEntries,
+  paragraphStyleLabel,
   styleLabel,
   stylePreviewCss,
+  styleInstanceRanges,
 } from '../src/renderer/style-gallery'
 
 const WORD_GALLERY = [
@@ -163,6 +166,61 @@ describe('quick style gallery (Word order and hiding)', () => {
     editor.destroy()
   })
 
+  it('lists every style in use and finds the ranges carrying one (Word Select All)', async () => {
+    const styles = await blankStyles()
+    const editor = new Editor({
+      element: document.createElement('div'),
+      extensions: editorExtensions,
+      content: {
+        type: 'doc',
+        content: [
+          { type: 'docHeading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Head' }] },
+          { type: 'docParagraph', content: [{ type: 'text', text: 'body' }] },
+          { type: 'docParagraph' },
+          {
+            type: 'docParagraph',
+            attrs: { styleId: 'Quote' },
+            content: [
+              { type: 'text', text: 'a' },
+              {
+                type: 'text',
+                text: 'bc',
+                marks: [{ type: 'docTextStyle', attrs: { styleId: 'Strong' } }],
+              },
+              {
+                type: 'text',
+                text: 'd',
+                marks: [{ type: 'docTextStyle', attrs: { styleId: 'Strong' } }, { type: 'bold' }],
+              },
+              { type: 'text', text: 'e' },
+            ],
+          },
+        ],
+      },
+    })
+    const doc = editor.state.doc
+    // the empty paragraph still resolves to Normal; headings resolve by level
+    expect([...collectAllUsedStyleIds(doc, styles)].sort()).toEqual([
+      'Heading1',
+      'Normal',
+      'Quote',
+      'Strong',
+    ])
+    expect(collectAllUsedStyleIds(null, styles).size).toBe(0)
+
+    const h1 = styleInstanceRanges(doc, styles.get('Heading1')!, styles)
+    expect(h1).toEqual([{ from: 1, to: 5 }])
+    // Normal: the body paragraph only — nothing to select in the empty one
+    expect(styleInstanceRanges(doc, styles.get('Normal')!, styles)).toEqual([{ from: 7, to: 11 }])
+    // adjacent runs sharing the character style merge into one range
+    const quoteStart = 7 + 6 + 2
+    expect(styleInstanceRanges(doc, styles.get('Strong')!, styles)).toEqual([
+      { from: quoteStart + 1, to: quoteStart + 4 },
+    ])
+    expect(styleInstanceRanges(doc, styles.get('Title')!, styles)).toEqual([])
+    editor.destroy()
+  })
+
   it('highlights the character style at the caret, else the paragraph style', async () => {
     const styles = await blankStyles()
     expect(
@@ -186,6 +244,15 @@ describe('quick style gallery (Word order and hiding)', () => {
     expect(styleLabel(styles.get('Heading1')!, t as never)).toBe('ribbonStyleHeading1')
     expect(styleLabel({ name: 'heading 7' }, t as never)).toBe('H 7')
     expect(styleLabel({ name: 'caption' }, t as never)).toBe('Caption')
+    // a document without a styles part: the built-in name, never the bare id
+    expect(paragraphStyleLabel('Heading1', undefined, t as never)).toBe('ribbonStyleHeading1')
+    expect(paragraphStyleLabel(null, undefined, t as never)).toBe('ribbonStyleNormal')
+    expect(paragraphStyleLabel('ListParagraph', undefined, t as never)).toBe(
+      'ribbonStyleListParagraph',
+    )
+    expect(paragraphStyleLabel('CustomerNote', undefined, t as never)).toBe('Customer Note')
+    expect(paragraphStyleLabel('TOC1', new Map(), t as never)).toBe('TOC 1')
+    expect(paragraphStyleLabel('Heading1', styles, t as never)).toBe('ribbonStyleHeading1')
     const intense = stylePreviewCss(styles.get('IntenseEmphasis')!)
     expect(intense.fontStyle).toBe('italic')
     expect(intense.color).toBe('#2F5496')

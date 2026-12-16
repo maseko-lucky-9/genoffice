@@ -9,6 +9,7 @@ export const ms = {
   aiStarterContinue: 'Teruskan menulis dari bahagian akhir dokumen',
   aiStarterFillTemplate: 'Cari dan isi ruang letak dalam dokumen ini',
   aiGskLoginBtn: 'Log masuk ke Genspark',
+  aiGskLoginOk: 'Berjaya log masuk ke Genspark',
   aiPanelTitle: 'Genspark',
   aiOpenAssistant: 'Buka pembantu AI',
   aiSummarizeBtn: 'Ringkasan AI',
@@ -20,6 +21,12 @@ export const ms = {
   aiScopeSelectionTip:
     'Arahan tulis semula secara lalai hanya terpakai pada pilihan; klik untuk pratonton',
   aiScopeClearTitle: 'Buang skop pilihan',
+  aiScopeOnly: 'Pilihan sahaja',
+  aiScopeOnlyOnTitle:
+    'Pilihan sahaja dihidupkan: hanya pilihan dihantar, tanpa bahagian lain dokumen atau mesej terdahulu, dan hanya ia boleh diubah',
+  aiScopeOnlyOffTitle:
+    'Hantar pilihan sahaja: tanpa bahagian lain dokumen atau mesej terdahulu, dan suntingan kekal di dalamnya',
+  aiScopeOnlyQuote: 'Pilihan sahaja: {words} perkataan',
   aiAskBtn: 'Tanya AI',
   aiAskTitle: 'Minta perubahan pada pilihan',
   aiAskEditTitle: 'Edit arahan dalam baris gilir ini',
@@ -100,6 +107,11 @@ export const ms = {
     'Jejak perubahan dihidupkan: suntingan kandungan AI ditandakan sebagai semakan (sisipan bergaris bawah, pemadaman bergaris batal); terima atau tolak dalam Semakan',
   aiTrackOffTitle:
     'Jejak perubahan dimatikan: suntingan AI terus berkuat kuasa (masih boleh dikembalikan melalui snapshot versi)',
+  aiRevisionBarTitle: 'Semakan',
+  aiRevisionCount: '{count} perubahan belum selesai',
+  aiRevisionRejectAll: 'Tolak semua',
+  aiRevisionAcceptAll: 'Terima semua',
+  aiRevisionPara: 'Perenggan {n}',
   aiTurnLimit:
     '(Had pusingan panggilan alat untuk permintaan ini telah dicapai; jawapan di atas berdasarkan langkah yang telah selesai dan mungkin tidak lengkap.)',
   aiStopped: '(Dihentikan)',
@@ -111,6 +123,8 @@ export const ms = {
   aiUnknownError: 'Ralat tidak diketahui',
   aiTimeoutError:
     'Permintaan AI tamat masa: rangkaian tidak memberi respons, proses dihentikan. Semak sambungan anda dan cuba lagi',
+  aiRegionError:
+    'Penyedia model ini tidak memberi perkhidmatan di rantau semasa anda — pilih model lain atau tukar rangkaian',
   aiOverloadedError: 'Perkhidmatan AI sedang sibuk — sila cuba lagi sebentar lagi',
   aiNetworkError:
     'Masalah rangkaian: tidak dapat menghubungi perkhidmatan AI. Semak sambungan anda dan cuba lagi',
@@ -120,6 +134,9 @@ export const ms = {
   aiSumImageAttachment: 'Lampiran imej {name}',
   aiSumRead: 'Baca {name}',
   aiSumReadAttachmentName: 'Baca lampiran {name}',
+  aiSumSkillsList: 'Senarai skill dipasang',
+  aiSumSkillRead: 'Baca skill {name}',
+  aiSumRunCli: 'Jalankan {args}',
   aiSumWebSearch: 'Carian web',
   aiSumWebSearchDone: 'Mencari "{query}" ({count} hasil)',
   aiSumImageSearch: 'Carian imej',
@@ -144,6 +161,8 @@ export const ms = {
     '{blocks} blok diterima sebelum penulisan terhenti. Simpan bahagian ini atau buang?',
   aiPartialAdopt: 'Simpan',
   aiPartialDiscard: 'Buang',
+  aiSumProtectedBlocked: 'Tidak digunakan: dokumen dilindungi di luar kawasan yang boleh disunting',
+  aiSumScopeBlocked: 'Tidak digunakan: di luar pilihan',
   aiSumInsertedBlocks: '{count} blok disisipkan',
   aiSumCreateDocument: 'Cipta dokumen baharu',
   aiSumCreatedDocument: '{name} dicipta',
@@ -192,7 +211,12 @@ export const ms = {
   aiMindMapAskPrompt: 'Terangkan tentang "{label}" dalam dokumen ini',
   aiMindMapJump: 'Lompat ke petik yang dirujuk',
   aiMindMapExport: 'Eksport PNG',
+  aiMindMapExportSvg: 'Eksport SVG',
+  aiMindMapInsert: 'Sisipkan ke dokumen',
   aiMindMapReset: 'Set semula pandangan',
   aiMindMapExpand: 'Kembangkan cabang',
   aiMindMapCollapse: 'Lipat cabang',
+  aiMindMapToggleLayout: 'Tukar susun atur',
+  aiMindMapLayoutTopDown: 'Tukar kepada susun atur atas ke bawah',
+  aiMindMapLayoutLeftRight: 'Tukar kepada susun atur kiri ke kanan',
 } satisfies Record<keyof typeof zh, string>

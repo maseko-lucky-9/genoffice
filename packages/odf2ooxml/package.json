@@ -16,12 +16,12 @@
   "dependencies": {
     "@genoffice/docx-engine": "*",
     "@genoffice/pptx-engine": "*",
-    "fast-xml-parser": "^5.3.4",
+    "fast-xml-parser": "^5.12.1",
     "jszip": "^3.10.1"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",
     "typescript": "^5.9.3",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
   }
 }

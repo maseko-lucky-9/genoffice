@@ -4,10 +4,12 @@
  * the matching Univer language packs — every preset ships all 19 — and
  * switches LocaleService, which re-renders the whole Univer React tree
  * (rule-management panels, dialogs, menus). Languages Univer has no pack for
- * (th/nl/ms/he/hi/cs) stay English.
+ * (cs/he/hi/ms/nl/th/tr/zh-TW, plus en, which boots directly) stay English.
  */
 import { LocaleService, LocaleType, mergeLocales, type ILocales } from '@univerjs/core'
+import type { Lang } from '@genoffice/i18n'
 
+import { translateFor } from './i18n/locale'
 import type { UniverRuntime } from './univer-state'
 
 type LocalePack = Record<string, unknown>
@@ -268,17 +270,102 @@ export function insertRowsBelowLocale(pack: LocalePack): LocalePack {
   }
 }
 
+/**
+ * The right-click item that withholds the selected cells from the AI.
+ *
+ * It is a Univer menu item, so its label is a Univer locale key resolved at
+ * render — the app's own `t()` cannot be used for a menu `title`. The pack,
+ * however, is built here, so the wording is read straight out of the app's
+ * `redactMenuLabel`: one definition, all 22 languages, and the same gesture
+ * reads identically in markdown, slides, docs and html. A second hand-written
+ * table could only ever drift from it.
+ *
+ * Languages Univer has no pack for (th/nl/ms/he/hi/cs/tr/zh-TW) keep the English
+ * pack the runtime booted with, where every other right-click item is English;
+ * the redaction item follows that rather than being the one entry in the menu
+ * with a language of its own. `applyUniverLocale` returns before reaching here
+ * for those languages, so this is belt and braces — but it keeps the rule a
+ * property of this function rather than of its caller.
+ */
+export function hideFromAiLocale(pack: LocalePack, lang: Lang): LocalePack {
+  const label = translateFor(UNIVER_LOCALES[lang] ? lang : 'en')('redactMenuLabel')
+  const sheetsUi = (pack['sheets-ui'] ?? {}) as Record<string, unknown>
+  const rightClick = (sheetsUi.rightClick ?? {}) as Record<string, string>
+  return {
+    'sheets-ui': {
+      ...sheetsUi,
+      rightClick: { ...rightClick, hideSelectionFromAi: label },
+    },
+  }
+}
+
+interface LocaleOverride {
+  default: LocalePack
+  functionLinkTitle?: string
+}
+
+/// Keys a Univer pack ships untranslated, supplied here per language.
+const UNIVER_LOCALE_OVERRIDES: Record<string, (() => Promise<LocaleOverride>) | undefined> = {
+  ko: () => import('./i18n/univer-overrides/ko'),
+}
+
+const isBranch = (value: unknown): value is LocalePack =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+function mergeDeep(base: LocalePack, patch: LocalePack): LocalePack {
+  const out: LocalePack = { ...base }
+  for (const [key, value] of Object.entries(patch)) {
+    const existing = out[key]
+    out[key] = isBranch(value) && isBranch(existing) ? mergeDeep(existing, value) : value
+  }
+  return out
+}
+
+const UNTRANSLATED_LINK_TITLE = 'Instruction'
+
+/** The pack with a language's override layer on top; the pack itself is not mutated. */
+export function overrideLocale(pack: LocalePack, override: LocaleOverride): LocalePack {
+  const merged = mergeDeep(pack, override.default)
+  const title = override.functionLinkTitle
+  const formula = merged['sheets-formula']
+  if (!title || !isBranch(formula) || !isBranch(formula.functionList)) return merged
+  const functionList: LocalePack = {}
+  for (const [name, entry] of Object.entries(formula.functionList)) {
+    const links = isBranch(entry) ? entry.links : undefined
+    functionList[name] =
+      isBranch(entry) && Array.isArray(links)
+        ? {
+            ...entry,
+            links: links.map((link: unknown) =>
+              isBranch(link) && link.title === UNTRANSLATED_LINK_TITLE ? { ...link, title } : link,
+            ),
+          }
+        : entry
+  }
+  return { ...merged, 'sheets-formula': { ...formula, functionList } }
+}
+
 export function univerLocaleFor(lang: string): LocaleType | null {
   return UNIVER_LOCALES[lang]?.type ?? null
 }
 
-export async function applyUniverLocale(runtime: UniverRuntime, lang: string): Promise<void> {
+/** A language's Univer packs merged, with its override layer; null without packs. */
+export async function loadUniverLocale(lang: string, overrides = true): Promise<LocalePack | null> {
   const entry = UNIVER_LOCALES[lang]
-  if (!entry) return
+  if (!entry) return null
   const packs = (await entry.load()).map((mod) => mod.default)
-  const merged = mergeLocales(...packs) as LocalePack
+  const base = mergeLocales(...packs) as LocalePack
+  const override = overrides ? await UNIVER_LOCALE_OVERRIDES[lang]?.() : undefined
+  return override ? overrideLocale(base, override) : base
+}
+
+export async function applyUniverLocale(runtime: UniverRuntime, lang: Lang): Promise<void> {
+  const entry = UNIVER_LOCALES[lang]
+  const merged = await loadUniverLocale(lang)
+  if (!entry || !merged) return
   Object.assign(merged, numberAsTextAlertLocale(merged))
   Object.assign(merged, insertRowsBelowLocale(merged))
+  Object.assign(merged, hideFromAiLocale(merged, lang))
   const localeService = runtime.univer.__getInjector().get(LocaleService)
   localeService.load({ [entry.type]: merged } as unknown as ILocales)
   localeService.setLocale(entry.type)

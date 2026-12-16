@@ -9,6 +9,7 @@ export const en = {
   aiStarterContinue: 'Continue writing from where the document leaves off',
   aiStarterFillTemplate: 'Find and fill in the placeholders in this document',
   aiGskLoginBtn: 'Sign in to Genspark',
+  aiGskLoginOk: 'Signed in to Genspark',
   aiPanelTitle: 'Genspark',
   aiOpenAssistant: 'Open AI assistant',
   aiSummarizeBtn: 'AI Summarize',
@@ -20,6 +21,12 @@ export const en = {
   aiScopeSelection: 'Selected: {words} words',
   aiScopeSelectionTip: 'Rewrite-style requests apply to the selection by default; click to preview',
   aiScopeClearTitle: 'Clear the selection scope',
+  aiScopeOnly: 'Selection only',
+  aiScopeOnlyOnTitle:
+    'Selection only is on: only the selection is sent, without the rest of the document or earlier messages, and only it can be changed',
+  aiScopeOnlyOffTitle:
+    'Send only the selection: no rest of the document, no earlier messages, and edits stay inside it',
+  aiScopeOnlyQuote: 'Selection only: {words} words',
   aiAskBtn: 'Ask AI',
   aiAskTitle: 'Ask AI about the selection',
   aiAskEditTitle: 'Edit this queued instruction',
@@ -99,6 +106,11 @@ export const en = {
     'Track changes on: AI content edits are marked as revisions (insertions underlined, deletions struck through); accept or reject in Review',
   aiTrackOffTitle:
     'Track changes off: AI edits apply immediately (you can still roll back via snapshots)',
+  aiRevisionBarTitle: 'Revisions',
+  aiRevisionCount: '{count} pending changes',
+  aiRevisionRejectAll: 'Reject all',
+  aiRevisionAcceptAll: 'Accept all',
+  aiRevisionPara: 'Paragraph {n}',
   aiTurnLimit:
     'This task paused before every step was finished. Completed edits are preserved; select Continue to finish the remaining work.',
   aiStopped: '(Stopped)',
@@ -110,6 +122,8 @@ export const en = {
   aiUnknownError: 'Unknown error',
   aiTimeoutError:
     'AI request timed out: no response from the network, so the run was stopped. Check your connection and try again',
+  aiRegionError:
+    "This model's provider does not serve your current region — pick another model or change your network",
   aiOverloadedError: 'The AI service is busy right now — please try again in a moment',
   aiNetworkError:
     'Network problem: could not reach the AI service. Check your connection and try again',
@@ -119,6 +133,9 @@ export const en = {
   aiSumImageAttachment: 'Image attachment {name}',
   aiSumRead: 'Read {name}',
   aiSumReadAttachmentName: 'Read attachment {name}',
+  aiSumSkillsList: 'Listed installed skills',
+  aiSumSkillRead: 'Read skill {name}',
+  aiSumRunCli: 'Ran {args}',
   aiSumWebSearch: 'Web search',
   aiSumWebSearchDone: 'Searched "{query}" ({count} results)',
   aiSumImageSearch: 'Image search',
@@ -143,6 +160,8 @@ export const en = {
     '{blocks} blocks arrived before the writing stopped. Keep this part or discard it?',
   aiPartialAdopt: 'Keep',
   aiPartialDiscard: 'Discard',
+  aiSumProtectedBlocked: 'Not applied: the document is protected outside its editable regions',
+  aiSumScopeBlocked: 'Not applied: outside the selection',
   aiSumInsertedBlocks: 'Inserted {count} block(s)',
   aiSumCreateDocument: 'Create new document',
   aiSumCreatedDocument: 'Created {name}',
@@ -192,7 +211,12 @@ export const en = {
   aiMindMapAskPrompt: 'Tell me about "{label}" in this document',
   aiMindMapJump: 'Jump to the cited block',
   aiMindMapExport: 'Export PNG',
+  aiMindMapExportSvg: 'Export SVG',
+  aiMindMapInsert: 'Insert into document',
   aiMindMapReset: 'Reset view',
   aiMindMapExpand: 'Expand branch',
   aiMindMapCollapse: 'Collapse branch',
+  aiMindMapToggleLayout: 'Switch layout',
+  aiMindMapLayoutTopDown: 'Switch to the top-down layout',
+  aiMindMapLayoutLeftRight: 'Switch to the left-right layout',
 } satisfies Record<keyof typeof zh, string>

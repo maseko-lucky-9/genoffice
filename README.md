@@ -20,10 +20,11 @@ Word, Excel, PowerPoint and PDF files, edited by you and your AI, saved back in 
   <a href="https://x.com/merrickbuilds"><img src="https://img.shields.io/badge/follow-%40merrickbuilds-000000?logo=x&logoColor=white" alt="Follow @merrickbuilds on X"></a>
 </p>
 
-<p align="center"><b>English</b> · <a href="docs/i18n/README.es.md">Español</a> · <a href="docs/i18n/README.pt-BR.md">Português (Brasil)</a> · <a href="docs/i18n/README.de.md">Deutsch</a> · <a href="docs/i18n/README.fr.md">Français</a> · <a href="docs/i18n/README.zh-CN.md">简体中文</a> · <a href="docs/i18n/README.zh-TW.md">繁體中文</a> · <a href="docs/i18n/README.ko.md">한국어</a> · <a href="docs/i18n/README.ja.md">日本語</a> · <a href="docs/i18n/README.ar.md">العربية</a> · <a href="docs/i18n/README.ru.md">Русский</a> · <a href="docs/i18n/README.it.md">Italiano</a> · <a href="docs/i18n/README.nl.md">Nederlands</a> · <a href="docs/i18n/README.pl.md">Polski</a> · <a href="docs/i18n/README.cs.md">Čeština</a> · <a href="docs/i18n/README.id.md">Bahasa Indonesia</a> · <a href="docs/i18n/README.ms.md">Bahasa Melayu</a> · <a href="docs/i18n/README.th.md">ไทย</a> · <a href="docs/i18n/README.hi.md">हिन्दी</a> · <a href="docs/i18n/README.he.md">עברית</a> · <a href="docs/i18n/README.vi.md">Tiếng Việt</a></p><!-- lang-switcher · public-hygiene: allow -->
+<p align="center"><b>English</b> · <a href="docs/i18n/README.es.md">Español</a> · <a href="docs/i18n/README.pt-BR.md">Português</a> · <a href="docs/i18n/README.de.md">Deutsch</a> · <a href="docs/i18n/README.fr.md">Français</a> · <a href="docs/i18n/README.zh-CN.md">简体中文</a> · <a href="docs/i18n/README.zh-TW.md">繁體中文</a> · <a href="docs/i18n/README.ko.md">한국어</a> · <a href="docs/i18n/README.ja.md">日本語</a> · <a href="docs/i18n/README.ar.md">العربية</a> · <a href="docs/i18n/README.ru.md">Русский</a> · <a href="docs/i18n/README.it.md">Italiano</a> · <a href="docs/i18n/README.nl.md">Nederlands</a> · <a href="docs/i18n/README.pl.md">Polski</a> · <a href="docs/i18n/README.cs.md">Čeština</a> · <a href="docs/i18n/README.id.md">Bahasa Indonesia</a> · <a href="docs/i18n/README.ms.md">Bahasa Melayu</a> · <a href="docs/i18n/README.th.md">ไทย</a> · <a href="docs/i18n/README.hi.md">हिन्दी</a> · <a href="docs/i18n/README.he.md">עברית</a> · <a href="docs/i18n/README.vi.md">Tiếng Việt</a> · <a href="docs/i18n/README.tr.md">Türkçe</a> · <a href="docs/i18n/README.hu.md">Magyar</a></p><!-- lang-switcher · public-hygiene: allow -->
 
 <p align="center">
   <a href="#download"><b>Download</b></a> ·
+  <a href="#skills"><b>Skills</b></a> ·
   <a href="#command-line-and-agent-skill"><b>CLI</b></a> ·
   <a href="#mcp-server"><b>MCP</b></a> ·
   <a href="https://genoffice.ai/"><b>Website</b></a> ·
@@ -36,14 +37,22 @@ GenOffice is a free, open-source alternative to Microsoft Office for macOS,
 Windows and Linux. It opens and saves native `.docx`, `.xlsx` and `.pptx`
 files, edits PDF, Markdown and HTML, and puts an AI agent next to every
 document — not a chat box bolted on the side, but an editor that reads the
-file, makes the change, and shows you exactly what it touched.
+file, makes the change, and shows you exactly what it touched. ODF files
+(`.odt`, `.ods`, `.odp` and the `.ott`/`.ots`/`.otp` templates) open as
+editable OOXML copies, and so do legacy Word `.doc`/`.dot`, Excel 97 `.xls`
+and PowerPoint 97–2003 `.ppt` files and Hancom documents (`.hwp`, `.hwpx`);
+the imports are open-only — saving writes OOXML, never the source format.
 
 - **Real formats, byte-preserving.** Only what you edit is rewritten. Everything
   else in the file survives byte-for-byte, so documents keep working in Word,
   Excel and PowerPoint.
 - **AI you can review.** Edits land as tracked changes and diffs with one-click
   rollback. Spreadsheets get live formulas, not pasted numbers. Decks and pages
-  are generated onto the canvas and stay fully editable.
+  are generated onto the canvas and stay fully editable. Hide a Docs selection
+  or a Sheets cell range from the model and the AI sees only a named
+  placeholder; the original words stay in the file and come back. Hiding
+  covers this app's AI — the CLI, MCP tools and headless export read the file
+  directly and still see these words.
 - **Local by design.** Files open, edit, save and convert on your machine.
   PDF → Word / Excel / PowerPoint, Markdown → Word and HTML → Word all run
   on-device. Only the AI calls leave the machine, to the provider you choose.
@@ -71,7 +80,7 @@ details and requirements in [Download](#download).
 
 ## Demo
 
-Six apps, one AI panel, a file search reranked by TypeSafe Jev, an Ask AI
+Seven apps, one AI panel, a file search reranked by TypeSafe Jev, an Ask AI
 that answers from your starred files with sources, and a command line for
 your coding agent. Every
 screenshot is the real app on macOS, with the AI driven from the prompt you
@@ -85,8 +94,8 @@ can read in the panel.
 <td width="50%"><img src="docs/assets/readme/docs-ai.webp" alt="GenOffice Docs: a company overview with a banner image; the AI tightened the Overview and inserted a new bulleted section, and the panel offers a one-click roll back"></td>
 </tr>
 <tr>
-<td><b>Opens the file as Word lays it out</b> — two-column sections, full-bleed images, shaded tables, headers and footers, pagination on Word's line metrics. Styles, comments, tracked changes, equations and ink round-trip untouched.</td>
-<td><b>Ask for the edit</b> — the AI reads the blocks it needs, rewrites the Overview and inserts a new bulleted section. Every AI turn is a snapshot you can roll back; with <b>Track changes</b> on, edits arrive as Word-style revisions.</td>
+<td><b>Opens the file as Word lays it out</b> — two-column sections, full-bleed images, shaded tables, headers and footers, pagination on Word's line metrics. Styles, comments, tracked changes, equations, ink and content controls round-trip untouched. A <b>Mailings</b> tab turns the document into a merge template: pick a <code>.xlsx</code> or <code>.csv</code> recipient list, insert real <code>MERGEFIELD</code>s, preview record by record, and merge to one document or one <code>.docx</code> per record.</td>
+<td><b>Ask for the edit</b> — the AI reads the blocks it needs, rewrites the Overview and inserts a new bulleted section. Every AI turn is a snapshot you can roll back; with <b>Track changes</b> on, edits arrive as Word-style revisions. Ask for a mind map instead and the answer is an interactive diagram of the whole document: collapsible branches, zoom and pan, a node click asks a follow-up, and citations jump back to the block they came from.</td>
 </tr>
 </table>
 
@@ -99,7 +108,7 @@ can read in the panel.
 </tr>
 <tr>
 <td><b>Build it</b> — from one sentence the agent adds a Summary sheet with real <code>SUMIF</code>s by region and category, inserts a column chart, and applies the 43 changes as a single undoable batch.</td>
-<td><b>Ask it</b> — questions about the workbook come back with the reasoning and the exact cells used as clickable citations. Under the hood: an in-house Rust <code>.xlsx</code> engine, pivot tables, slicers, conditional formatting and formula tracing.</td>
+<td><b>Ask it</b> — questions about the workbook come back with the reasoning and the exact cells used as clickable citations. Under the hood: an in-house Rust <code>.xlsx</code> engine, pivot tables, slicers, conditional formatting, formula tracing, and pictures embedded in cells as Excel's native rich values — Excel reopens them still in the cell. Cell notes can carry a picture, shown under the note's popup.</td>
 </tr>
 </table>
 
@@ -114,9 +123,13 @@ can read in the panel.
 </tr>
 <tr>
 <td><b>One line in</b> — "Create a 10-slide investor pitch deck for Aurora Home…". GenOffice plans the storyline, researches the numbers, and drafts every slide onto the canvas as a real <code>.pptx</code>.</td>
-<td><b>A finished deck out</b> — eleven designed slides with consistent typography, imagery and a closing call to action; keep editing with masters, layouts, smart guides and non-destructive cropping, or ask the panel to restyle, rewrite and reorder.</td>
+<td><b>A finished deck out</b> — eleven designed slides with consistent typography, imagery and a closing call to action; keep editing with masters, layouts, smart guides and non-destructive cropping, or ask the panel to restyle, rewrite and reorder. Insert a <code>.glb</code> and it is a real 3D model: turn it by dragging in the editor, stored the way PowerPoint stores 3D, still 3D in PowerPoint.</td>
 </tr>
 </table>
+
+**Slide Show → Record** narrates the deck slide by slide, with pause and
+resume. The narration and the auto-advance timings it measures are saved into
+the `.pptx`, and PowerPoint plays them back the same way.
 
 ### 4 · PDF — edit PDF text in place, convert PDF to Word on-device
 
@@ -173,6 +186,12 @@ self-contained `.html` file against those tokens.
 </tr>
 </table>
 
+**Linked notes, the way Obsidian does it.** `[[wiki links]]` click through to
+the note they name, typing `[[` offers note-name completion, and `![[…]]`
+embeds a note or a picture inline. A **Backlinks** panel lists every note that
+points at the open one, and the **Graph** view maps the links of the whole
+vault.
+
 ### 7 · Search — find the file that answers the question, with TypeSafe Jev
 
 Every file in your work folder is indexed on-device: names, folders and the
@@ -202,14 +221,20 @@ that score; if the call fails or times out, the local order stays.
 Star the files you work with and the home screen's **Ask AI** treats them as
 a knowledge base. Ask a question in plain language; the agent searches the
 starred files, reads the ones it needs and answers with a citation after
-every claim. Click a citation and the file opens in the right app.
+every claim. Click a citation and the file opens in the right app. Attach
+files to the question by dragging, pasting or from the **+** menu — images go
+to the model as visual input — and every question is kept as its own
+conversation: switch between them, start a new one, delete one, the list
+survives a restart.
 
 <img src="docs/assets/readme/home-ask-ai-motion.webp" alt="Screen recording of GenOffice Ask AI: the question quick summary, what drove our Q3 growth and how did Asia-Pacific perform, is typed on the home screen; the agent reads two starred files and answers with the Aurora X1 launch and the Asia-Pacific expansion, each claim followed by a citation chip naming the quarterly report or the regional sales workbook; a click on the workbook chip opens it in Sheets with the Asia-Pacific row highlighted" width="100%">
 
 Ask AI searches the same on-device full-text index as
 [Search](#7--search--find-the-file-that-answers-the-question-with-typesafe-jev)
 and reads files in pages, so the model only sees the hits and the passages it
-asked for, through the provider you chose.
+asked for, through the provider you chose. It can also call the built-in
+`genoffice` CLI to build files outright; each one appears as an artifact card
+under the answer, and a click opens it.
 
 ### 9 · CLI — your coding agent drives GenOffice, on your machine
 
@@ -252,6 +277,33 @@ document in a visible editor tab while you watch.
 </tr>
 </table>
 
+### 11 · Legacy files — `.doc`, `.xls` and `.ppt` from the 2000s open too
+
+A Word 97–2003 `.doc`, an Excel `.xls` or a PowerPoint `.ppt` opens as a
+converted `.docx`, `.xlsx` or `.pptx` copy, made on your machine; the original
+file is never changed. Pictures, tables, formulas, number formats, fills and
+layout carry over. What each format keeps and drops is in [Legacy and ODF
+files open as converted copies](#legacy-and-odf-files-open-as-converted-copies).
+
+<img src="docs/assets/readme/legacy-formats-motion.webp" alt="Time-lapse of GenOffice opening three files of a fictional 2004 annual report: a six-slide .ppt paged through in Slides, a .doc with a cover picture and a shaded table scrolled in Docs, and an .xls sales table with totals in Sheets; then one slide shown side by side, the original .ppt in PowerPoint next to the converted deck in GenOffice" width="100%">
+
+### 12 · Whiteboard — one sentence to a diagram, and the AI keeps editing it
+
+Describe a system, a process or a team and the AI draws it on the board as objects you can move and restyle: flowcharts, swimlanes, org charts, mind maps, layered architecture and sequence diagrams. Ask again and it recolors, moves, connects or annotates what is already there. Visio `.vsdx` drawings open as editable objects, Mermaid, draw.io and Excalidraw files import, and a board exports to PNG, SVG, PDF or Visio — or goes straight onto a Docs page or a Slides slide.
+
+<img src="docs/assets/readme/whiteboard-ai-motion.webp" alt="Time-lapse of the GenOffice whiteboard: one sentence in the AI panel becomes a four-tier online-store architecture diagram with clients, an API gateway, three services and their databases; a second request turns the payment path orange and adds a sticky note; the export panel then inserts the board into a new Slides deck" width="100%">
+
+<table>
+<tr>
+<td width="50%"><img src="docs/assets/readme/whiteboard-ai-edit.webp" alt="GenOffice whiteboard: the architecture diagram with the payment service, its database and their connectors in orange and a yellow sticky note beside it, next to the AI panel showing the request and the applied changes"></td>
+<td width="50%"><img src="docs/assets/readme/whiteboard-into-slides.webp" alt="GenOffice Slides: a new presentation whose first slide holds the picture of the whiteboard architecture diagram, selected, with the whiteboard still open in the tab next to it"></td>
+</tr>
+<tr>
+<td><b>Edit by asking</b> — “Make everything on the payment path orange, and add a sticky note beside the diagram.” The reply lists what will change (<i>Edit 4 · Add 1</i>) and nothing moves until you apply it.</td>
+<td><b>From the board into a deck</b> — Export board → Insert into Slides puts a picture of the board on a slide. The same panel exports PNG, SVG, PDF and Visio <code>.vsdx</code>.</td>
+</tr>
+</table>
+
 ## Why GenOffice
 
 - **Open source**, Apache-2.0, built in the open on GitHub.
@@ -273,6 +325,8 @@ document in a visible editor tab while you watch.
   by TypeSafe Jev, the System One judgment model.
 - **Ask AI across your files.** Star the files that matter and ask questions
   in plain language; every answer cites the file it came from, one click away.
+- **Skills.** Ready-made skills, or your own `SKILL.md`, attached from
+  the **+** menu of any AI panel.
 - **Scriptable.** A `genoffice` command line, an agent skill and an MCP server
   put every engine at the service of Claude Code, Claude Desktop, Codex, Cursor
   and other agents, still on-device.
@@ -286,12 +340,12 @@ web and image search, image generation, and image/audio/video analysis.
 
 **Or bring your own key.** Settings → AI lists Claude, OpenAI, Gemini,
 DeepSeek, Kimi, GLM, Qwen, Doubao, MiniMax, Grok, Mistral, OpenRouter, Requesty, Opper,
-Cheaper Inference, Atlas Cloud and OpenCode Zen/Go, plus a custom slot for any OpenAI-compatible endpoint (base
-URL + key), including local model servers. Search and media have their own
-per-capability providers under **AI Media & Search**: Serper, Serply, Tavily or Parallel for
-web search, and OpenAI, Gemini, Doubao/Seedream, GLM, Grok, Qwen, MiniMax or any
-OpenAI-compatible images endpoint for image generation and image/video
-analysis, plus DeepSeek V4.1 Flash for image analysis.
+Cheaper Inference, Atlas Cloud, SiliconFlow, PPIO, Command Code and OpenCode Zen/Go, plus a
+custom slot for any OpenAI-compatible endpoint (base URL + key), including local model servers. Search and media have their own
+per-capability providers under **AI Media & Search**: Serper, Serply, SearchApi, Tavily, Parallel,
+Keenable, Exa or Firecrawl for web search, and OpenAI, Gemini, Doubao/Seedream, GLM, Grok,
+Qwen, MiniMax, Stability, FLUX or any OpenAI-compatible images endpoint for image
+generation and image/video analysis, plus DeepSeek V4.1 Flash for image analysis.
 
 **TypeSafe Jev** reranks the home screen's file search. Under **AI Media & Search →
 Local file search**, switch on Jev search reranking and pick an endpoint:
@@ -304,11 +358,26 @@ and nothing else leaves the machine.
 default web search whenever no Genspark login or search key is configured, and
 it runs ahead of the DuckDuckGo scrape. Select Parallel under Web search and
 enter a [Parallel](https://platform.parallel.ai/) key to use the Search API
-instead.
+instead. Keenable is keyless too; a key only raises the rate limits.
 
 The whole suite ships light, dark and system themes. Themes only change what
 is on screen: exports, prints and saved files always keep the document's own
 colors.
+
+## Skills
+
+A skill is a `SKILL.md` that tells the AI how to do one job well: a weekly
+report, an NDA, a lesson plan. GenOffice ships a set of them and takes your own,
+in the same format coding agents use.
+
+- **Settings → Skills.** **Install** a recommended skill, or **Import** a
+  folder, a zip or a single `SKILL.md`. Nothing runs on import. The **All** tab
+  lists the whole recommended catalog in one place, with descriptions that
+  follow the app language.
+- **In a chat.** Open the **+** menu next to the composer of any AI panel,
+  pick **Skills**, tick one, send. The skill goes along with that message only.
+
+---
 
 ## Command line and agent skill
 
@@ -341,10 +410,11 @@ check its own work.
 ```bash
 genoffice --version
 genoffice info report.docx --json                  # headings and blocks; or sheets, slides, pages
-genoffice convert report.md --to pdf               # md/html/docx/xlsx/pptx → pdf, pdf → docx/xlsx/pptx/md/html, …
+genoffice convert report.md --to pdf               # md/html/docx/xlsx/pptx → pdf, pdf → docx/xlsx/pptx/md/html, odt/ods/odp → docx/xlsx/pptx, doc/dot → docx, ppt → pptx, …
 genoffice create --type docx --from notes.md --out notes.docx
 genoffice create --type xlsx --from table.json --out sales.xlsx   # "=SUM(B2:B9)" cells stay live formulas
 genoffice docs read report.docx --range 0-9 --json # then `docs apply --ops edits.json` edits in place
+genoffice docs compare original.docx revised.docx --out redline.docx   # the differences as tracked Word revisions
 genoffice render report.docx --out shots/          # one PNG per page, to look at what you made
 genoffice open sales.xlsx                          # hand the result to the editor
 ```
@@ -385,11 +455,11 @@ tools, for assistants that cannot run a terminal or that you would rather not
 give one. There are two ways in, both shown with copy-ready snippets in
 **Settings → Integrations → MCP**:
 
-| Way                                   | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **A · `genoffice mcp`** (recommended) | A stdio server the assistant starts itself; GenOffice does not need to be open. One tool per command (`info`, `convert`, `create_docx`, `create_xlsx`, `create_pptx`, `create_pdf`, `docs_read` / `docs_apply` / `docs_check`, `sheet_*`, `slides_*`, `render`, `guide`, `search`, `image`, `media`, `open`) plus the staged deck flow `deck_start` → `deck_page` → `deck_build` → `deck_replace`. Ops, specs and Markdown are passed inline, so a client without a file system still works. |
-| **B · Local HTTP server**             | Runs inside the GenOffice app on `http://127.0.0.1:3093/mcp` (Streamable HTTP, with legacy SSE). Its tools drive a visible Word editor tab: `create_session`, `insert_content`, `replace_blocks`, `apply_ops`, `read_document`, `save_session`, and you watch the document take shape. Off by default; switch it on in the same settings pane.                                                                                                                                               |
-| **C · `genoffice mcp --http`**        | The stdio tool set as a Streamable HTTP server for clients on other machines: a container, a sandbox, a shared box on your network. Files travel with the calls: `PUT /files/<name>` uploads one and returns a URL, every `file` parameter takes an http(s) URL, and a tool that writes a file hands it back as a download URL plus, when small, the bytes as an MCP resource. `--host 0.0.0.0` opens it to the network, `--token` protects it.                                              |
+| Way                                   | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **A · `genoffice mcp`** (recommended) | A stdio server the assistant starts itself; GenOffice does not need to be open. One tool per command (`info`, `convert`, `create_docx`, `create_xlsx`, `create_pptx`, `create_pdf`, `docs_read` / `docs_apply` / `docs_check`, `sheet_*`, `slides_*`, `render`, `guide`, `search`, `image`, `media`, `open`) plus the staged deck flow `deck_start` → `deck_page` → `deck_build` → `deck_replace`. Ops, specs and Markdown are passed inline, so a client without a file system still works.                         |
+| **B · Local HTTP server**             | Runs inside the GenOffice app on `http://127.0.0.1:3093/mcp` (Streamable HTTP, with legacy SSE). Its tools drive a visible Word editor tab: `create_session`, `insert_content`, `replace_blocks`, `apply_ops`, `read_document`, `save_session`, and you watch the document take shape. Off by default; switch it on in the same settings pane.                                                                                                                                                                       |
+| **C · `genoffice mcp --http`**        | The stdio tool set as a Streamable HTTP server for clients on other machines: a container, a sandbox, a shared box on your network. Files travel with the calls: `PUT /files/<name>` uploads one and returns a URL, every `file` parameter takes an http(s) URL, and a tool that writes a file hands it back as a download URL plus, when small, the bytes as an MCP resource. `--host 0.0.0.0` opens it to the network; a bind outside loopback is refused unless `--token` is set — the tools read and write files |
 
 ```bash
 # Claude Code
@@ -484,6 +554,11 @@ sudo dnf install ./genoffice-<version>.x86_64.rpm     # Fedora / RHEL family
 sudo zypper install ./genoffice-<version>.x86_64.rpm  # openSUSE
 ```
 
+The deb and rpm also add blank templates for KDE Plasma's Dolphin: right-click
+in a folder → **Create New** lists _GenOffice Document_, _GenOffice Spreadsheet_
+and _GenOffice Presentation_. They live in `/usr/share/templates` and are
+removed with the package.
+
 The AppImage runs in place: install the FUSE 2 runtime
 (`sudo apt install libfuse2`; on Ubuntu 24.04 the package is `libfuse2t64`),
 make the file executable, then run it:
@@ -492,6 +567,10 @@ make the file executable, then run it:
 chmod +x GenOffice-<version>.AppImage
 ./GenOffice-<version>.AppImage
 ```
+
+On a Chromebook, the same packages run inside the Linux environment
+(Crostini) — [docs/platforms/chromeos.md](docs/platforms/chromeos.md) has the
+details.
 
 </details>
 
@@ -514,6 +593,28 @@ save      ─► dirty blocks → OOXML fragments (referencing existing styles o
 
 The package-by-package tour (docx/pptx engines, `pdf2docx`, `html2docx`, the
 agent core and providers) lives in [CONTRIBUTING.md](CONTRIBUTING.md#engine-packages).
+
+### Legacy and ODF files open as converted copies
+
+Formats GenOffice cannot write back — legacy Word `.doc`/`.dot`, Hancom
+`.hwp`/`.hwpx`, Excel 97 `.xls`, `.tsv`, legacy PowerPoint `.ppt`, and the
+OpenDocument family (`.odt`, `.ott`, `.ods`, `.ots`, `.odp`, `.otp`) — are
+imports, not native files.
+Opening one converts it on your machine into a `.docx`, `.xlsx` or `.pptx`
+copy and opens that copy; the original is never read again and never written.
+
+- Docs and Slides ask where to put the copy first (the sibling `.docx`/`.pptx`
+  next to the original by default), so every later Save lands there. A `.ppt`
+  converts with its masters, shape geometry, fills, pictures and text
+  formatting, so the deck looks the way PowerPoint showed it; notes,
+  animations, transitions and hyperlinks are not carried over yet.
+- Sheets opens the converted workbook straight away and routes the first Save
+  through Save As to a fresh `.xlsx`. `.csv` is the exception: it keeps its
+  identity and Save writes values back to the `.csv`, as Excel does.
+- The conversion is one-way and can drop features the source format carries
+  but OOXML does not. `.doc`, `.ppt`, `.hwp` and the ODF formats show a confirmation
+  dialog saying so; tick "Convert without asking next time" to skip it, and
+  "Ask before converting legacy files" in Settings → General turns it back on.
 
 ## Development
 
@@ -563,6 +664,9 @@ trial, no paid tier for the apps themselves.
 Yes. GenOffice opens and saves native `.docx`, `.xlsx` and `.pptx` files.
 Saving is byte-preserving: parts of the file you didn't touch are written
 back byte-for-byte, so documents keep working in Microsoft Office.
+Legacy `.doc`/`.dot`, `.xls` and `.ppt` files open too, as converted
+`.docx`/`.xlsx`/`.pptx` copies — see [Legacy and ODF files open as converted
+copies](#legacy-and-odf-files-open-as-converted-copies).
 
 </details>
 
@@ -602,6 +706,16 @@ key for Claude, OpenAI, Gemini, DeepSeek, Kimi, GLM, Qwen, Doubao, MiniMax,
 Grok, Mistral, OpenRouter, Requesty, Opper, Cheaper Inference, Atlas Cloud and OpenCode Zen/Go, plus any OpenAI-compatible
 endpoint — including local model servers. Search, image generation and
 image/video analysis take their own keys under Settings → AI Media & Search.
+
+</details>
+
+<details>
+<summary><b>Can I turn the AI panel off?</b></summary>
+
+Yes. Settings → AI carries a **Show the AI sidebar** switch. Off, and every
+editor hides the sidebar; new documents stop opening it on their own. An
+explicit AI action — a ribbon button, a menu item — still opens the panel for
+that document, and closing it returns to hidden.
 
 </details>
 
@@ -670,6 +784,11 @@ GenOffice would not be possible without these open-source projects:
   of the Rust xlsx sidecar.
 - [libeot](https://github.com/umanwizard/libeot) (MPL-2.0) — the MicroType
   Express decoder for embedded PowerPoint fonts, ported to TypeScript.
+- [rhwp](https://github.com/edwardkim/rhwp) (MIT) — reads binary `.hwp`
+  documents into HWPX for the Hancom import; its WebAssembly build carries the
+  Rust crates and the Volexity hwp-extract port listed in the third-party
+  notices. "한글", "한컴", "HWP" and "HWPX" are registered trademarks of Hancom
+  Inc.; GenOffice is not affiliated with Hancom.
 - [React](https://react.dev/) (MIT) — the UI layer of every app.
 - [Mermaid](https://mermaid.js.org/) (MIT) and [KaTeX](https://katex.org/)
   (MIT) — diagrams and math in Markdown and Docs.

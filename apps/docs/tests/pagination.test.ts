@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import type { SectionInfo } from '@genoffice/docx-engine'
+import type { FieldDisplay, SectionInfo } from '@genoffice/docx-engine'
 import {
   type SliceOutputs,
   appendEndnotesBlock,
@@ -21,16 +21,25 @@ import {
   sectionWidthSpecs,
   paperWidthPx,
   pageLeftPx,
+  hfPartWidthPx,
   sectionGridPitchSpecs,
+  sectionPageStartSpecs,
   sectionTopMarginSpecs,
+  wrapWidthSig,
+  wrapKeys,
+  changedWrapBlocks,
   docGridPitchPt,
   sectionCharSpaceSpecs,
+  sectionCharCellSpecs,
+  docCharCellPt,
   docCharSpacePt,
+  singleByteCharSpacePt,
   sectionColGeom,
   sectionColumns,
   computePageSlices,
   computeSectionedSlices,
   computeSectionedSlicesF2,
+  keepDemandLines,
   planRowSplit,
   cellLinesOf,
   rowSplitCss,
@@ -39,15 +48,17 @@ import {
   hfVariantOf,
   insertParityBlanks,
   lineBreakBoundaries,
+  tileBoxes,
   lineStartAnchor,
   nextLineAnchor,
   anchorElement,
   pageAt,
   visiblePageCount,
   liveSections,
+  markSeamCutBlocks,
   pageNumbers,
-  pageStartBlocks,
   applyBlockMeta,
+  resolveNoteBands,
   applyRowNotes,
   fillLineBoxes,
   measureBlocks,
@@ -62,7 +73,10 @@ import {
   type SectionGeom,
   type TableRowBox,
 } from '../src/renderer/pagination'
+import { bottomLineWhole } from '../src/renderer/pagination-slices'
+import { hyphenEndLines } from '../src/renderer/pagination-lines'
 import { rowFillAttrs } from '../src/renderer/editor/pagination-gaps'
+import { renderFieldSpec } from '../src/renderer/editor/protected-render'
 import { bodyWindowHeight, verticalPageCss } from '../src/renderer/components/PaginationPreview'
 
 const block = (top: number, height: number, extra?: Partial<BlockBox>): BlockBox => ({
@@ -70,6 +84,16 @@ const block = (top: number, height: number, extra?: Partial<BlockBox>): BlockBox
   height,
   ...extra,
 })
+
+import {
+  charCellSpacingCss,
+  charPitchPt,
+  charSpaceForPitch,
+  charSpaceInRange,
+  charsPerLine,
+  gridBaseSizePt,
+  maxCharsPerLine,
+} from '../src/renderer/char-grid'
 
 describe('computePageSlices', () => {
   it('empty document yields one page', () => {
@@ -258,6 +282,260 @@ describe('computePageSlices', () => {
   })
 })
 
+describe('anchored drawings at the page bottom (probes 2026-10-13 / 2026-11-03)', () => {
+  const geoms: SectionGeom[] = [
+    { contentHeight: 800, contentWidth: 600, marginBottomPx: 60, forceBreak: false },
+  ]
+  const run = (blocks: BlockBox[], total: number) => {
+    const out: SliceOutputs = { floatPullUps: [] }
+    const slices = computeSectionedSlicesF2(blocks, geoms, total, out)
+    return { slices, pullUps: out.floatPullUps! }
+  }
+  const textAnchor = (extra?: Partial<BlockBox>): BlockBox[] => [
+    block(0, 700),
+    block(700, 20, { floatKeepWhole: true, floatBottom: 1115, floatMaxH: 400, ...extra }),
+    block(720, 20),
+  ]
+
+  it('legacy layout keeps a text anchor on its page and pulls the drawing up to the paper edge', () => {
+    const { slices, pullUps } = run(textAnchor(), 740)
+    expect(slices).toHaveLength(1)
+    expect(pullUps).toEqual([{ blockTop: 700, dyPx: -255 }])
+  })
+
+  it('legacy pull-up measures the slack to the paper edge from the real body bottom (tall footer)', () => {
+    const tallFooter: SectionGeom[] = [
+      { contentHeight: 800, marginBottomPx: 60, firstMarginBottomPx: 120, forceBreak: false },
+    ]
+    const out: SliceOutputs = { floatPullUps: [] }
+    computeSectionedSlicesF2(textAnchor(), tallFooter, 740, out)
+    expect(out.floatPullUps).toEqual([{ blockTop: 700, dyPx: -195 }])
+  })
+
+  it('Word 2013+ turns the page before the anchor when the drawing is taller than the room', () => {
+    const { slices, pullUps } = run(textAnchor({ modernFloatTurn: true }), 740)
+    expect(slices.map((s) => s.start)).toEqual([0, 700])
+    expect(pullUps).toEqual([])
+  })
+
+  it('Word 2013+ pulls a drawing that fits the room up to the body bottom', () => {
+    const blocks = textAnchor({ floatBottom: 820, floatMaxH: 80, modernFloatTurn: true })
+    const { slices, pullUps } = run(blocks, 740)
+    expect(slices).toHaveLength(1)
+    expect(pullUps).toEqual([{ blockTop: 700, dyPx: -20 }])
+  })
+
+  const picture = (extra?: Partial<BlockBox>): BlockBox[] => [
+    block(0, 700),
+    block(700, 400, { floated: true, floatPicture: true, anchorDyPx: 15, widthPx: 300, ...extra }),
+    block(700, 20, { emptyPara: true }),
+    block(720, 20),
+  ]
+
+  it('legacy layout keeps a picture-only anchor on its page, overflowing the bottom margin', () => {
+    const { slices, pullUps } = run(picture(), 740)
+    expect(slices).toHaveLength(1)
+    expect(pullUps).toEqual([{ blockTop: 700, dyPx: -255 }])
+  })
+
+  it('legacy layout still turns when a column-wide picture pushes the anchor line off the body', () => {
+    const { slices, pullUps } = run(picture({ widthPx: 600 }), 740)
+    expect(slices.map((s) => s.start)).toEqual([0, 700])
+    expect(pullUps).toEqual([])
+  })
+
+  it('legacy column-wide picture that fits the room still turns when its anchor line does not land', () => {
+    const { slices, pullUps } = run(picture({ widthPx: 600, height: 80 }), 740)
+    expect(slices.map((s) => s.start)).toEqual([0, 700])
+    expect(pullUps).toEqual([])
+  })
+
+  it('Word 2013+ turns the page before a picture-only anchor that does not fit', () => {
+    const { slices } = run(picture({ modernFloatTurn: true }), 740)
+    expect(slices.map((s) => s.start)).toEqual([0, 700])
+  })
+
+  it('carries a block turning the page past a drawing still overflowing the body', () => {
+    const out: SliceOutputs = { floatPullUps: [], floatCarries: [] }
+    const blocks = [
+      ...picture(),
+      block(740, 200), // does not fit the 60 px left: turns while the picture ends at 860
+    ]
+    const slices = computeSectionedSlicesF2(blocks, geoms, 940, out)
+    expect(slices.map((s) => s.start)).toEqual([0, 860])
+    expect(out.floatCarries).toEqual([{ blockTop: 740, carryPx: 120.1 }])
+    // the spacer applied: the block now starts at the page start and the carry is re-emitted unchanged
+    const carried = blocks.map((b) =>
+      b.top === 740 && b.height === 200 ? { ...b, top: 860.1, carryAppliedPx: 120.1 } : b,
+    )
+    const again = computeSectionedSlicesF2(carried, geoms, 1060.1, out)
+    expect(again.map((s) => s.start)).toEqual([0, 860.1])
+    expect(out.floatCarries).toEqual([{ blockTop: 740, carryPx: 120.1 }])
+  })
+
+  it('carries a block turning the page past a side drawing that still fits the closing page (probe 2026-11-26)', () => {
+    const out: SliceOutputs = { floatPullUps: [], floatCarries: [] }
+    // a two-line anchor paragraph whose own picture hangs to 780; the next block starts beside it
+    const hung = [block(0, 500), block(500, 40, { sideFloatBottom: 780 }), block(540, 300)]
+    const slices = computeSectionedSlicesF2(hung, geoms, 840, out)
+    expect(slices.map((s) => s.start)).toEqual([0, 781])
+    expect(out.floatCarries).toEqual([{ blockTop: 540, carryPx: 241.1 }])
+    // the applied spacer sits inside the anchor paragraph's measured height
+    const carried = [
+      block(0, 500),
+      block(500, 281.1, { sideFloatBottom: 780 }),
+      { ...block(781.1, 300), carryAppliedPx: 241.1 },
+    ]
+    expect(computeSectionedSlicesF2(carried, geoms, 1081.1, out).map((s) => s.start)).toEqual([
+      0, 781.1,
+    ])
+    expect(out.floatCarries).toEqual([{ blockTop: 540, carryPx: 241.1 }])
+    // reflowed shorter off the drawing, it still opens the next page
+    const shorter = carried.map((b) => (b.carryAppliedPx ? { ...b, height: 100 } : b))
+    expect(computeSectionedSlicesF2(shorter, geoms, 881.1, out).map((s) => s.start)).toEqual([
+      0, 781.1,
+    ])
+    expect(out.floatCarries).toEqual([{ blockTop: 540, carryPx: 241.1 }])
+  })
+
+  it('drops the carry once the block fits beside the drawing (text above it deleted)', () => {
+    const out: SliceOutputs = { floatPullUps: [], floatCarries: [] }
+    const roomy = [
+      block(0, 100),
+      block(100, 281.1, { sideFloatBottom: 380 }),
+      { ...block(381.1, 300), carryAppliedPx: 241.1 },
+    ]
+    expect(computeSectionedSlicesF2(roomy, geoms, 681.1, out).map((s) => s.start)).toEqual([0])
+    expect(out.floatCarries).toEqual([])
+  })
+
+  it('carries a block whose padded space before is dropped at the turn', () => {
+    const out: SliceOutputs = { floatPullUps: [], floatCarries: [] }
+    const padded = [
+      block(0, 500),
+      block(500, 40, { sideFloatBottom: 780 }),
+      block(540, 300, { padBeforePx: 20 }),
+    ]
+    expect(computeSectionedSlicesF2(padded, geoms, 840, out).map((s) => s.start)).toEqual([0, 781])
+    expect(out.floatCarries).toEqual([{ blockTop: 540, carryPx: 241.1 }])
+    const carried = [
+      block(0, 500),
+      block(500, 281.1, { sideFloatBottom: 780 }),
+      { ...block(781.1, 300, { padBeforePx: 20 }), carryAppliedPx: 241.1 },
+    ]
+    expect(computeSectionedSlicesF2(carried, geoms, 1081.1, out).map((s) => s.start)).toEqual([
+      0, 801.1,
+    ])
+    expect(out.floatCarries).toEqual([{ blockTop: 540, carryPx: 241.1 }])
+  })
+
+  // re-measures like the app: an emitted carry becomes a spacer inside the hung block's height
+  const settle = (natural: BlockBox[], passes = 5) => {
+    const out: SliceOutputs = { floatPullUps: [], floatCarries: [] }
+    let blocks = natural
+    const seen: { starts: number[]; carries: unknown }[] = []
+    for (let p = 0; p < passes; p++) {
+      const last = blocks[blocks.length - 1]
+      const slices = computeSectionedSlicesF2(blocks, geoms, last.top + last.height, out)
+      const carries = out.floatCarries!.map((c) => ({ ...c }))
+      seen.push({ starts: slices.map((s) => s.start), carries })
+      const carry = carries[0]
+      const at = carry ? natural.findIndex((b) => b.top === carry.blockTop) : -1
+      blocks = natural.map((b, i) =>
+        at < 0 || i < at - 1
+          ? b
+          : i === at - 1
+            ? { ...b, height: b.height + carry.carryPx }
+            : {
+                ...b,
+                top: b.top + carry.carryPx,
+                ...(i === at ? { carryAppliedPx: carry.carryPx } : {}),
+              },
+      )
+    }
+    return seen
+  }
+
+  it.each([
+    ['a forced break', [block(340, 100, { breakBefore: true })]],
+    ['keepNext', [block(340, 100, { keepNext: true }), block(440, 400)]],
+    ['a natural turn', [block(340, 600)]],
+  ])('a carried block turned by %s settles: every pass after the first agrees', (_, tail) => {
+    const seen = settle([block(0, 300), block(300, 40, { sideFloatBottom: 580 }), ...tail])
+    expect(seen[0]).toEqual({ starts: [0, 581], carries: [{ blockTop: 340, carryPx: 241.1 }] })
+    for (const pass of seen.slice(1))
+      expect(pass).toEqual({ starts: [0, 581.1], carries: [{ blockTop: 340, carryPx: 241.1 }] })
+  })
+
+  it('a block that fits beside the drawing is never carried, pass after pass', () => {
+    const seen = settle([block(0, 100), block(100, 40, { sideFloatBottom: 380 }), block(140, 300)])
+    for (const pass of seen) expect(pass).toEqual({ starts: [0], carries: [] })
+  })
+
+  it('a carried block with an explicit break keeps its padded space before', () => {
+    const seen = settle([
+      block(0, 300),
+      block(300, 40, { sideFloatBottom: 580 }),
+      block(340, 300, { breakBefore: true, padBeforePx: 20 }),
+    ])
+    for (const pass of seen.slice(1))
+      expect(pass).toEqual({ starts: [0, 581.1], carries: [{ blockTop: 340, carryPx: 241.1 }] })
+  })
+
+  it('a carried block with an explicit column break keeps its padded space before', () => {
+    const seen = settle([
+      block(0, 500),
+      block(500, 40, { sideFloatBottom: 780 }),
+      block(540, 300, { colBreakBefore: true, padBeforePx: 20 }),
+    ])
+    for (const pass of seen.slice(1))
+      expect(pass).toEqual({ starts: [0, 781.1], carries: [{ blockTop: 540, carryPx: 241.1 }] })
+  })
+
+  it('leaves a turn below the side drawing and a drawing past the body alone', () => {
+    const out: SliceOutputs = { floatPullUps: [], floatCarries: [] }
+    const below = [
+      block(0, 500),
+      block(500, 40, { sideFloatBottom: 600 }),
+      block(540, 100),
+      block(640, 300),
+    ]
+    expect(computeSectionedSlicesF2(below, geoms, 940, out).map((s) => s.start)).toEqual([0, 640])
+    expect(out.floatCarries).toEqual([])
+    const past = [block(0, 500), block(500, 40, { sideFloatBottom: 900 }), block(540, 300)]
+    expect(computeSectionedSlicesF2(past, geoms, 840, out).map((s) => s.start)).toEqual([0, 540])
+    expect(out.floatCarries).toEqual([])
+  })
+
+  it('a line-less block taller than a titlePg first page but not than a regular page opens the next page', () => {
+    const firstPage: SectionGeom[] = [
+      { contentHeight: 800, firstContentHeight: 500, forceBreak: false },
+    ]
+    const slices = computeSectionedSlicesF2(
+      [block(0, 300), block(300, 600), block(900, 20)],
+      firstPage,
+      920,
+    )
+    expect(slices.map((s) => s.start)).toEqual([0, 300])
+  })
+
+  it('a later forced break opens the next page below the drawing instead of cutting it', () => {
+    const blocks = [
+      block(0, 100),
+      block(100, 20, {
+        floatKeepWhole: true,
+        floatBottom: 500,
+        floatMaxH: 380,
+        modernFloatTurn: true,
+      }),
+      block(120, 20),
+      block(140, 20, { breakBefore: true }),
+    ]
+    const { slices } = run(blocks, 160)
+    expect(slices[1].start).toBeGreaterThanOrEqual(500)
+  })
+})
+
 describe('lineBreakBoundaries', () => {
   const ln = (offset: number, bottom: number) => ({ offset, bottom })
 
@@ -274,6 +552,20 @@ describe('lineBreakBoundaries', () => {
 
   it('overlapping ink keeps the ink-top cut (never below the next line start)', () => {
     expect(lineBreakBoundaries([ln(0, 24), ln(22, 46)])).toEqual([22])
+  })
+})
+
+describe('tileBoxes', () => {
+  it('recentres sub-pixel boundary bias so the first and last lines tile evenly', () => {
+    // 4 x 36.8 lines sampled 0.4 high (floored half-leading): 36.4, 73.2, 110.0
+    const boxes = tileBoxes([36.4, 73.2, 110.0], 147.2)
+    expect(boxes.map((b) => +b.height.toFixed(2))).toEqual([36.8, 36.8, 36.8, 36.8])
+    expect(boxes.map((b) => +b.offsetInBlock.toFixed(2))).toEqual([0, 36.8, 73.6, 110.4])
+  })
+
+  it('leaves genuinely unequal first and last lines alone', () => {
+    const boxes = tileBoxes([20, 40], 80)
+    expect(boxes.map((b) => b.height)).toEqual([20, 20, 40])
   })
 })
 
@@ -318,28 +610,6 @@ describe('visiblePageCount', () => {
     expect(visiblePageCount(withBlank, pageAt(withBlank, 900))).toBe(3)
     expect(visiblePageCount(withBlank, pageAt(withBlank, 0))).toBe(1)
     expect(visiblePageCount(withBlank, pageAt(withBlank, 1700))).toBe(4)
-  })
-})
-
-describe('pageStartBlocks', () => {
-  it('returns the index of the first block on each non-first page', () => {
-    const blocks = [block(0, 700), block(700, 200), block(900, 100)]
-    const slices = computePageSlices(blocks, 800, 1000)
-    expect(slices.length).toBe(2)
-    expect(pageStartBlocks(blocks, slices)).toEqual([1])
-  })
-
-  it('pixel hard-split boundary (inside a huge block) has no matching block and is skipped', () => {
-    const blocks = [block(0, 100), block(100, 1900)]
-    const slices = computePageSlices(blocks, 800, 2000)
-    expect(slices.length).toBe(3)
-    // 800/1600 both fall inside the big block; no block starts there
-    expect(pageStartBlocks(blocks, slices)).toEqual([])
-  })
-
-  it('single page has no boundaries', () => {
-    const blocks = [block(0, 100)]
-    expect(pageStartBlocks(blocks, computePageSlices(blocks, 800, 100))).toEqual([])
   })
 })
 
@@ -616,6 +886,55 @@ describe('multi-section slicing', () => {
     assignSections(blocks, sections)
     expect(blocks.map((b) => b.section)).toEqual([0, 0, 0, 1, 1])
   })
+
+  it('assignSections: the half of a split paragraph after an unsaved break is in the next section', () => {
+    // Enter leaves both halves with the docxIndex of the paragraph they were
+    const sections = [
+      sec({}, { lastBlockIndex: 0, pendingBreak: true }),
+      sec({}, { firstBlockIndex: 1, lastBlockIndex: 9 }),
+    ]
+    const blocks = [
+      block(0, 10, { docxIndex: 0 }),
+      block(10, 10, { docxIndex: 0 }),
+      block(20, 10, { docxIndex: 0, unsavedSectBreaksBefore: 1 }),
+      block(30, 10, { docxIndex: 0 }),
+      block(40, 10, {}),
+      block(50, 10, { docxIndex: 1 }),
+    ]
+    assignSections(blocks, sections)
+    expect(blocks.map((b) => b.section)).toEqual([0, 0, 1, 1, 1, 1])
+  })
+
+  it('assignSections: two unsaved breaks inside one split paragraph make three sections', () => {
+    const sections = [
+      sec({}, { lastBlockIndex: 4, pendingBreak: true }),
+      sec({}, { firstBlockIndex: 5, lastBlockIndex: 4, pendingBreak: true }),
+      sec({}, { firstBlockIndex: 5, lastBlockIndex: 9 }),
+    ]
+    const blocks = [
+      block(0, 10, { docxIndex: 4 }),
+      block(10, 10, { docxIndex: 4, unsavedSectBreaksBefore: 1 }),
+      block(20, 10, { docxIndex: 4, unsavedSectBreaksBefore: 1 }),
+      block(30, 10, { docxIndex: 5 }),
+    ]
+    assignSections(blocks, sections)
+    expect(blocks.map((b) => b.section)).toEqual([0, 1, 2, 2])
+  })
+
+  it('assignSections: a break the model does not hold leaves a block where its docxIndex puts it', () => {
+    const sections = [
+      sec({}, { lastBlockIndex: 1 }),
+      sec({}, { firstBlockIndex: 2, lastBlockIndex: 9 }),
+    ]
+    const blocks = [
+      block(0, 10, { docxIndex: 0 }),
+      block(10, 10, { docxIndex: 0, unsavedSectBreaksBefore: 1 }),
+      block(20, 10, { docxIndex: 1 }),
+      block(30, 10, { docxIndex: 2, unsavedSectBreaksBefore: 1 }),
+    ]
+    assignSections(blocks, sections)
+    expect(blocks.map((b) => b.section)).toEqual([0, 0, 0, 1])
+  })
 })
 
 // ─── F2: line-level page splitting + pagination constraints ────────────────
@@ -797,6 +1116,134 @@ describe('sectionTopMarginSpecs — per-section top margin for page-relative anc
   })
 })
 
+describe('hfPartWidthPx — an inherited header/footer keeps the declaring section width', () => {
+  const portrait = { pageWidth: 12240, pageHeight: 15840, marginLeft: 720, marginRight: 720 }
+  const landscape = { pageWidth: 15840, pageHeight: 12240, marginLeft: 720, marginRight: 720 }
+
+  it('a landscape section without its own header lays the portrait header out at 540pt', () => {
+    const secsList = [
+      sec(portrait, { headerRefs: { default: 'rH1' }, footerRefs: { default: 'rF1' } }),
+      sec(landscape, { headerRefs: {}, footerRefs: { default: 'rF2' } }),
+    ]
+    expect(hfPartWidthPx(secsList, 1, 'header', 'default')).toBeCloseTo(720, 3)
+    expect(hfPartWidthPx(secsList, 1, 'footer', 'default')).toBeCloseTo(960, 3)
+    expect(hfPartWidthPx(secsList, 0, 'header', 'default')).toBeCloseTo(720, 3)
+  })
+
+  it('a variant nobody declares falls back to the first section', () => {
+    const secsList = [sec(portrait), sec(landscape)]
+    expect(hfPartWidthPx(secsList, 1, 'header', 'first')).toBeCloseTo(720, 3)
+  })
+
+  it('a live owner (Link to Previous off, pending own part) beats the parsed refs', () => {
+    const secsList = [sec(portrait, { headerRefs: { default: 'rH1' } }), sec(landscape)]
+    expect(hfPartWidthPx(secsList, 1, 'header', 'default', 1)).toBeCloseTo(960, 3)
+  })
+})
+
+describe('sectionPageStartSpecs — page-opening sections clear the previous section floats', () => {
+  const el = () => document.createElement('p')
+
+  it('marks the first block of every nextPage/evenPage/oddPage section after the first', () => {
+    const secsList = [
+      sec({}, { startType: 'nextPage', firstBlockIndex: 0, lastBlockIndex: 2 }),
+      sec({}, { startType: 'nextPage', firstBlockIndex: 3, lastBlockIndex: 4 }),
+      sec({}, { startType: 'continuous', firstBlockIndex: 5, lastBlockIndex: 6 }),
+      sec({}, { startType: 'oddPage', firstBlockIndex: 7, lastBlockIndex: 8 }),
+    ]
+    const blocks = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) =>
+      block(i * 20, 20, { docxIndex: i, el: el() }),
+    )
+    const specs = sectionPageStartSpecs(blocks, secsList)
+    expect(specs.map((sp) => blocks.findIndex((b) => b.el === sp.el))).toEqual([3, 7])
+    expect(specs.every((sp) => sp.sectionPageStart && sp.dx === 0 && sp.dy === 0)).toBe(true)
+  })
+
+  it('a section whose first block is not measured yields no spec', () => {
+    const secsList = [
+      sec({}, { startType: 'nextPage', firstBlockIndex: 0, lastBlockIndex: 0 }),
+      sec({}, { startType: 'nextPage', firstBlockIndex: 1, lastBlockIndex: 1 }),
+    ]
+    expect(sectionPageStartSpecs([block(0, 20, { docxIndex: 0, el: el() })], secsList)).toEqual([])
+  })
+
+  it('the block after an explicit page break clears floats too (holdout 040)', () => {
+    const secsList = [sec({}, { startType: 'nextPage', firstBlockIndex: 0, lastBlockIndex: 6 })]
+    const blocks = [
+      block(0, 20, { docxIndex: 0, el: el() }),
+      block(20, 100, { docxIndex: 1, el: el(), floated: true, floatTable: true }),
+      block(24, 20, { docxIndex: 2, el: el(), breakAfter: true }),
+      block(44, 20, { docxIndex: 3, el: el() }),
+      block(64, 20, { docxIndex: 4, el: el(), breakBefore: true }),
+      block(84, 20, { docxIndex: 5, el: el(), breakAfter: true }),
+      block(104, 20, { docxIndex: 6, el: el(), floated: true, breakAfter: true }),
+      block(108, 20, { docxIndex: 7, el: el() }),
+    ]
+    const specs = sectionPageStartSpecs(blocks, secsList)
+    expect(specs.map((sp) => blocks.findIndex((b) => b.el === sp.el))).toEqual([3, 4, 7])
+    expect(specs.every((sp) => sp.sectionPageStart)).toBe(true)
+  })
+})
+
+describe('changedWrapBlocks — the blocks a pass gave other wrap widths', () => {
+  const el = () => document.body.appendChild(document.createElement('p'))
+
+  it('names no standing block when an edit adds one', () => {
+    const [a, b, added] = [el(), el(), el()]
+    const spec = (e: HTMLElement) => ({ el: e, dx: 0, dy: 0, widthPx: 300, contentWPx: 620 })
+    const before = wrapKeys([spec(a), spec(b)], [])
+    expect(changedWrapBlocks(before, wrapKeys([spec(a), spec(added), spec(b)], []))).toEqual([
+      added,
+    ])
+  })
+
+  it('names the block whose width, split or letter-spacing moved, and one that lost its width', () => {
+    const [a, b, c, d] = [el(), el(), el(), el()]
+    const spec = (e: HTMLElement, widthPx: number) => ({ el: e, dx: 0, dy: 0, widthPx })
+    const before = wrapKeys(
+      [spec(a, 300), spec(b, 300), spec(c, 300), spec(d, 300)],
+      [{ el: c, dx: 0, dy: 0, charSpacePt: 0.5 }],
+    )
+    const now = wrapKeys(
+      [
+        spec(a, 200),
+        { ...spec(b, 300), split: { heightPx: 40, insetPx: 12 } as never },
+        spec(c, 300),
+      ],
+      [{ el: c, dx: 0, dy: 0, charSpacePt: 0.7 }],
+    )
+    expect(changedWrapBlocks(before, now)).toEqual([a, b, c, d])
+    d.remove()
+    expect(changedWrapBlocks(before, now)).toEqual([a, b, c])
+    expect(changedWrapBlocks(now, now)).toEqual([])
+  })
+})
+
+describe('wrapWidthSig — specs that move line breaks re-trigger one pass', () => {
+  const el = (idx: number) => {
+    const e = document.createElement('p')
+    e.dataset.idx = String(idx)
+    return e
+  }
+
+  it('changes when a section-start clear appears, like a wrap width does', () => {
+    const width = { el: el(1), dx: 0, dy: 0, widthPx: 400.2, contentWPx: 380.4 }
+    const clear = { el: el(5), dx: 0, dy: 0, sectionPageStart: true as const }
+    const base = wrapWidthSig([width])
+    expect(wrapWidthSig([width, clear])).not.toBe(base)
+    expect(wrapWidthSig([clear])).not.toBe(wrapWidthSig([]))
+  })
+
+  it('is stable across passes for the same specs', () => {
+    const specs = [
+      { el: el(1), dx: 0, dy: 0, widthPx: 400.2, contentWPx: 380.4 },
+      { el: el(5), dx: 0, dy: 0, sectionPageStart: true as const },
+    ]
+    expect(wrapWidthSig(specs)).toBe(wrapWidthSig(specs.map((s) => ({ ...s }))))
+    expect(wrapWidthSig([{ ...specs[0], widthPx: 400.4 }])).toBe(wrapWidthSig([specs[0]]))
+  })
+})
+
 describe('sectionGridPitchSpecs — per-section typed docGrid pitch', () => {
   const gridSec = (linePitch?: number, type: 'lines' | 'linesAndChars' = 'lines') =>
     sec(linePitch ? { docGrid: { type, linePitch } } : {})
@@ -874,6 +1321,30 @@ describe('sectionCharSpaceSpecs / docCharSpacePt — docGrid character grid', ()
     expect(docCharSpacePt([csSec(820)])).toBeCloseTo(820 / 4096, 6)
   })
 
+  // Word probe 2026-10-22 (charSpace 11417/8192/4096/-820, MS Mincho + Times
+  // New Roman/Arial 10.5/12pt): with settings.xml balanceSingleByteDoubleByteWidth
+  // single-byte characters advance by charSpace/8192 (+1.39pt at 11417),
+  // full-width ones still by charSpace/4096 (+2.79pt); without the flag every
+  // character gets the full delta
+  it('balanceSingleByteDoubleByteWidth halves the single-byte delta', () => {
+    const full = docCharSpacePt([csSec(11417)])!
+    expect(full).toBeCloseTo(11417 / 4096, 6)
+    expect(singleByteCharSpacePt(full, true)).toBeCloseTo(11417 / 8192, 6)
+    expect(singleByteCharSpacePt(full, false)).toBe(full)
+    const blocks = [
+      block(0, 100, { section: 0, el: el() }),
+      block(100, 100, { section: 1, el: el() }),
+    ]
+    const mixed = [csSec(11417), csSec(0)]
+    expect(sectionCharSpaceSpecs(blocks, mixed)).toEqual([
+      expect.objectContaining({ charSpacePt: 11417 / 4096 }),
+    ])
+    expect(sectionCharSpaceSpecs(blocks, mixed)[0]).not.toHaveProperty('charSpaceSbPt')
+    expect(sectionCharSpaceSpecs(blocks, mixed, true)).toEqual([
+      expect.objectContaining({ charSpacePt: 11417 / 4096, charSpaceSbPt: 11417 / 8192 }),
+    ])
+  })
+
   it('lines/default grids and charSpace 0 have no effect', () => {
     expect(docCharSpacePt([csSec(-820, 'lines')])).toBeNull()
     expect(docCharSpacePt([csSec(0)])).toBeNull()
@@ -892,6 +1363,72 @@ describe('sectionCharSpaceSpecs / docCharSpacePt — docGrid character grid', ()
     expect(specs[0].el).toBe(blocks[1].el)
     expect(specs[0].charSpacePt).toBeCloseTo(-820 / 4096, 6)
     expect(docCharSpacePt(secsList)).toBeNull()
+  })
+})
+
+// Word probe 2026-10-22 (direct PDF, snapToChars charSpace=-820 in a file that
+// states no size): MS Mincho 10.5pt advances 11.8pt per character with the
+// glyph centred (first origin +0.65pt), an Arial 12pt run keeps its natural
+// advances and sits centred in 11 cells (129.8pt for 122.1pt of text). Two
+// files written by Word (12pt/+37949 and 10.5pt/+49418) state the same pitch
+// as their drawing grid: default paragraph size + charSpace/4096.
+describe('sectionCharCellSpecs / docCharCellPt: snapToChars cells', () => {
+  const snapSec = (charSpace?: number) =>
+    sec({
+      docGrid: {
+        type: 'snapToChars',
+        linePitch: 329,
+        ...(charSpace !== undefined && { charSpace }),
+      },
+    })
+  const el = () => document.createElement('p')
+
+  it('the cell is the base size plus charSpace/4096 pt', () => {
+    expect(docCharCellPt([snapSec(-820)], 12)).toBeCloseTo(11.8, 3)
+    expect(docCharCellPt([snapSec(37949)], 12)).toBeCloseTo(425.3 / 20, 2)
+    expect(docCharCellPt([snapSec(49418)], 10.5)).toBeCloseTo(451.3 / 20, 2)
+    expect(docCharCellPt([snapSec()], 10.5)).toBe(10.5)
+    expect(gridBaseSizePt(undefined, undefined)).toBe(12)
+    expect(gridBaseSizePt(undefined, { sizeHalfPoints: 21 })).toBe(10.5)
+  })
+
+  it('a snapped section takes the line grid and no per-character delta', () => {
+    expect(docGridPitchPt([snapSec(-820)])).toBeCloseTo(16.45, 6)
+    expect(docCharSpacePt([snapSec(-820)])).toBeNull()
+  })
+
+  it('other grids have no cells; mixed documents carry the cell per block', () => {
+    const lines = sec({ docGrid: { type: 'linesAndChars', linePitch: 329, charSpace: -820 } })
+    expect(docCharCellPt([lines], 12)).toBeNull()
+    expect(docCharCellPt([sec({})], 12)).toBeNull()
+    const blocks = [
+      block(0, 100, { section: 0, el: el() }),
+      block(100, 100, { section: 1, el: el() }),
+    ]
+    expect(sectionCharCellSpecs(blocks, [snapSec(-820), snapSec(-820)], 12)).toEqual([])
+    expect(docCharCellPt([lines, snapSec(-820)], 12)).toBeNull()
+    const specs = sectionCharCellSpecs(blocks, [lines, snapSec(-820)], 12)
+    expect(specs).toHaveLength(1)
+    expect(specs[0].el).toBe(blocks[1].el)
+    expect(specs[0].charCellPt).toBeCloseTo(11.8, 3)
+  })
+
+  it('a full-width character advances by as many whole cells as its size needs', () => {
+    expect(charCellSpacingCss(11.8)).toBe('calc(round(up, 1em - 0.01px, 11.8pt) - 1em)')
+  })
+
+  it('counts characters per line from the pitch and back', () => {
+    // Letter with 3.17 cm margins at 11pt: 39 characters of 11pt, 43 at the narrowest cell
+    const width = 432.3
+    expect(charsPerLine(width, charPitchPt(11, 0))).toBe(39)
+    expect(maxCharsPerLine(width, 11)).toBe(43)
+    for (const count of [20, 35, 39, 43]) {
+      const space = charSpaceForPitch(11, width / count)
+      expect(charsPerLine(width, charPitchPt(11, space))).toBe(count)
+      expect(charSpaceInRange(space, width, 11)).toBe(true)
+    }
+    expect(charSpaceInRange(charSpaceForPitch(11, width / 50), width, 11)).toBe(false)
+    expect(charSpaceInRange(0.5, width, 11)).toBe(false)
   })
 })
 
@@ -1451,6 +1988,35 @@ describe('computeSectionedSlicesF2 — line-level pagination', () => {
     expect(slices[1].start).toBe(250) // 2+2 split; a whole push would start at 150
   })
 
+  it('a page does not end in a hyphenated line: that line moves to the next page (useWord2013TrackBottomHyphenation)', () => {
+    // 150px used of 400: lines 1-5 fit, line 5 ends in an automatic hyphen ->
+    // Word leaves its room empty and opens the next page with it (8 pages of a 33-page manuscript)
+    const beforeBlock = lineBlock(0, [50, 50, 50])
+    const mainBlock = lineBlock(150, [50, 50, 50, 50, 50, 50, 50], { widowControl: true })
+    mainBlock.lineBoxes![4].hyphenEnd = true
+    const geoms = [{ contentHeight: 400, forceBreak: false }]
+    const slices = computeSectionedSlicesF2([beforeBlock, mainBlock], geoms, 500)
+    expect(slices.map((s) => s.start)).toEqual([0, 350])
+    // without the flag the page holds the hyphenated line
+    mainBlock.lineBoxes![4].hyphenEnd = undefined
+    expect(
+      computeSectionedSlicesF2([beforeBlock, mainBlock], geoms, 500).map((s) => s.start),
+    ).toEqual([0, 400])
+  })
+
+  it('a hyphenated bottom line that would leave one line behind moves the whole paragraph', () => {
+    const beforeBlock = lineBlock(0, [50, 50, 50, 50])
+    const mainBlock = lineBlock(200, [50, 50, 50, 50], { widowControl: true })
+    mainBlock.lineBoxes![1].hyphenEnd = true
+    const geoms = [{ contentHeight: 300, forceBreak: false }]
+    expect(
+      computeSectionedSlicesF2([beforeBlock, mainBlock], geoms, 400).map((s) => s.start),
+    ).toEqual([0, 200])
+    expect(bottomLineWhole(mainBlock.lineBoxes!, 2, 2)).toBe(-1)
+    expect(bottomLineWhole(mainBlock.lineBoxes!, 2, 1)).toBe(1)
+    expect(bottomLineWhole(mainBlock.lineBoxes!, 3, 2)).toBe(3)
+  })
+
   it('widowControl: an over-page paragraph whose first cut would orphan one line starts on the next page', () => {
     // 150px used of 300; the paragraph (100 + 300 = 400px) exceeds a page, and
     // only its first line fits here -> Word moves the start down, then cuts
@@ -1541,6 +2107,28 @@ describe('computeSectionedSlicesF2 — line-level pagination', () => {
     expect(aInPage2).toBe(true)
   })
 
+  it('keepNext chain head opening a page drops its padded space-before from the capacity', () => {
+    // page 1 holds 150 of 200; heading (20 pad + 40 line) + anchor's two lines
+    // (60) do not fit the remaining 50, so the chain opens page 2 at 170 (below
+    // the pad). Page 2 then carries 40 + 60 and a 100px block still fits.
+    const before = block(0, 150)
+    const heading = lineBlock(150, [40], { keepNext: true, spaceBeforePx: 20, padBeforePx: 20 })
+    const anchor = lineBlock(210, [30, 30])
+    const filler = block(270, 100)
+    const slices = computeSectionedSlicesF2([before, heading, anchor, filler], geoms1, 370)
+    expect(slices.map((s) => s.start)).toEqual([0, 170])
+  })
+
+  it('over-page paragraph opening a page by the orphan rule drops its padded space-before', () => {
+    // only one of the two orphan lines fits page 1, so the paragraph opens page
+    // 2 at 170 (below the 20px pad); its 20px space-before costs no capacity
+    // there, so eight 25px lines fill the 200px page before the cut (seven when it did)
+    const before = block(0, 150)
+    const para = lineBlock(150, Array(10).fill(25), { spaceBeforePx: 20, padBeforePx: 20 })
+    const slices = computeSectionedSlicesF2([before, para], geoms1, 420)
+    expect(slices.map((s) => s.start)).toEqual([0, 170, 390])
+  })
+
   it('pageBreakBefore has the highest priority (overrides keepNext)', () => {
     const a = block(0, 100, { keepNext: true })
     const b = block(100, 100, { breakBefore: true })
@@ -1571,6 +2159,24 @@ describe('computeSectionedSlicesF2 — line-level pagination', () => {
     const slices = computeSectionedSlicesF2([before, heading, body], geoms1, 280)
     expect(slices.length).toBe(2)
     expect(slices[1].start).toBe(120) // heading pushed together with the body
+  })
+
+  it('keepNext heading whose 3-line anchor cannot split moves with the whole paragraph', () => {
+    // 120 used, heading 30: the anchor's orphan minimum (2 x 20) fits (190 <= 200),
+    // but a 3-line paragraph has no widow-legal cut, so Word moves it whole and the
+    // heading with it (prod corpus 20261020 sample 031)
+    const before = block(0, 120)
+    const heading = lineBlock(120, [30], { keepNext: true, keepLines: true })
+    const body = lineBlock(150, [20, 20, 20])
+    const slices = computeSectionedSlicesF2([before, heading, body], geoms1, 210)
+    expect(slices.map((s) => s.start)).toEqual([0, 120])
+    // a 4-line anchor splits 2/2: the heading stays
+    const body4 = lineBlock(150, [20, 20, 20, 20])
+    const slices4 = computeSectionedSlicesF2([before, heading, body4], geoms1, 230)
+    expect(slices4.map((s) => s.start)).toEqual([0, 190])
+    expect(keepDemandLines(true, 3)).toBe(3)
+    expect(keepDemandLines(true, 4)).toBe(2)
+    expect(keepDemandLines(false, 3)).toBe(1)
   })
 
   it('keepNext heading whose anchor row cannot share any page still moves whole', () => {
@@ -1633,6 +2239,16 @@ describe('computeSectionedSlicesF2 — line-level pagination', () => {
     const next = lineBlock(215, [50])
     const slices = computeSectionedSlicesF2([before, heading, body, next], geoms1, 265)
     expect(slices.map((s) => s.start)).toEqual([0, 215])
+  })
+
+  it('single-line anchor without line data: only its text must fit, not its space-after', () => {
+    const before = block(0, 140)
+    const heading = lineBlock(140, [20], { keepNext: true })
+    // one-line paragraphs are never line-sampled; text ends at 190, after runs to 205
+    const body = block(160, 45, { spaceAfterPx: 15 })
+    const next = lineBlock(205, [50])
+    const slices = computeSectionedSlicesF2([before, heading, body, next], geoms1, 255)
+    expect(slices.map((s) => s.start)).toEqual([0, 205])
   })
 
   it('keepNext chain taller than a page keeps each block by splitting it (widow control off)', () => {
@@ -1702,6 +2318,57 @@ describe('computeSectionedSlicesF2 — line-level pagination', () => {
     expect(slices[slices.length - 1].end).toBe(400)
   })
 
+  it('keepNext chain that fits a fresh page still keeps by splitting a splittable block (corpus 2026-10-27)', () => {
+    // heading + 6-line keepNext body + anchor: the whole chain (140) fits a
+    // page but not the 100 left; Word cuts the body 4+2 at the page bottom
+    // (its last line keeps the anchor on page 2) instead of moving the chain
+    const before = block(0, 100)
+    const heading = lineBlock(100, [20], { keepNext: true, keepLines: true })
+    const body = lineBlock(120, [20, 20, 20, 20, 20, 20], { keepNext: true })
+    const anchor = lineBlock(240, [20, 20])
+    const slices = computeSectionedSlicesF2([before, heading, body, anchor], geoms1, 280)
+    expect(slices.map((s) => s.start)).toEqual([0, 200])
+    expect(slices[slices.length - 1].end).toBe(280)
+  })
+
+  it('keepNext block that cannot split makes the splittable block before it give up its last lines (corpus 2026-10-28)', () => {
+    // 4-line + 3-line keepNext paragraphs over a 2-line anchor: the 3-line one
+    // cannot split under widow control and cannot keep the anchor on page 1,
+    // so Word moves it and the 4-line paragraph splits 2 + 2 ahead of it
+    // instead of the whole chain leaving a 140px gap
+    const before = block(0, 60)
+    const a = lineBlock(60, [20, 20, 20, 20], { keepNext: true })
+    const b = lineBlock(140, [20, 20, 20], { keepNext: true })
+    const anchor = lineBlock(200, [20, 20])
+    const slices = computeSectionedSlicesF2([before, a, b, anchor], geoms1, 240)
+    expect(slices.map((s) => s.start)).toEqual([0, 100])
+    expect(slices[slices.length - 1].end).toBe(240)
+  })
+
+  it('keepNext block that cannot split walks back past another unsplittable block to the one that can', () => {
+    const before = block(0, 40)
+    const a = lineBlock(40, [20, 20, 20, 20], { keepNext: true })
+    const b = lineBlock(120, [20, 20, 20], { keepNext: true, keepLines: true })
+    const c = lineBlock(180, [20, 20, 20], { keepNext: true })
+    const anchor = lineBlock(240, [20, 20])
+    const slices = computeSectionedSlicesF2([before, a, b, c, anchor], geoms1, 280)
+    // c cannot keep the anchor on page 1 and cannot split; b is keepLines, so
+    // a splits 2 + 2 and b, c follow its tail
+    expect(slices.map((s) => s.start)).toEqual([0, 80])
+    expect(slices[slices.length - 1].end).toBe(280)
+  })
+
+  it('keepNext chain block without line data asks for them and moves whole meanwhile', () => {
+    const before = block(0, 100)
+    const heading = lineBlock(100, [20], { keepNext: true, keepLines: true })
+    const body = block(120, 120, { keepNext: true, el: document.createElement('p') })
+    const anchor = lineBlock(240, [20, 20])
+    const out = { lineRequests: new Set<BlockBox>() }
+    const slices = computeSectionedSlicesF2([before, heading, body, anchor], geoms1, 280, out)
+    expect(slices.map((s) => s.start)).toEqual([0, 100])
+    expect(out.lineRequests.has(body)).toBe(true)
+  })
+
   it('overlong keepNext chain with a keepLines head keeps the head unsplit', () => {
     const before = block(0, 120)
     const head = lineBlock(120, [50, 50, 50], { keepNext: true, keepLines: true })
@@ -1764,6 +2431,49 @@ describe('computeSectionedSlicesF2 — mid-paragraph page breaks (innerBreaks)',
       [0, 40],
       [40, 130],
     ])
+  })
+
+  it('a leading break line needs no room: the text opens the next page, no blank sheet', () => {
+    // 14.5px break line + 20px text line; 7px left on a 100px page (Word probe 2026-10-27)
+    const geoms = [{ contentHeight: 100, forceBreak: false }]
+    const para = lineBlock(93, [14.5, 20], { innerBreaks: [14.5], leadingBreakCut: true })
+    const slices = computeSectionedSlicesF2([block(0, 93), para, block(127.5, 30)], geoms, 157.5)
+    expect(slices.map((s) => [s.start, s.end])).toEqual([
+      [0, 107.5],
+      [107.5, 157.5],
+    ])
+  })
+
+  it('the text after a leading break keeps its lead space at the new page top', () => {
+    // the window opens 10px up the blank break line (Word keeps the space before there)
+    const geoms = [{ contentHeight: 100, forceBreak: false }]
+    const para = lineBlock(93, [14.5, 20], {
+      innerBreaks: [14.5],
+      leadingBreakCut: true,
+      breakLeadSpacePx: 10,
+    })
+    const slices = computeSectionedSlicesF2([block(0, 93), para, block(127.5, 30)], geoms, 157.5)
+    expect(slices.map((s) => [s.start, s.end])).toEqual([
+      [0, 97.5],
+      [97.5, 157.5],
+    ])
+  })
+
+  it('a break Y just above its line top still cuts at that line, not before the break line', () => {
+    // ink rects are pixel-snapped: the derived line top (21.25) sits under the real one (21.51)
+    const geoms = [{ contentHeight: 100, forceBreak: false }]
+    const para = lineBlock(50, [21.51, 21.51], { innerBreaks: [21.25], leadingBreakCut: true })
+    const slices = computeSectionedSlicesF2([block(0, 50), para, block(93.02, 30)], geoms, 123.02)
+    expect(slices.map((s) => [s.start, s.end])).toEqual([
+      [0, 71.51],
+      [71.51, 123.02],
+    ])
+  })
+
+  it('a leading break on an empty page still turns it (a blank sheet, like Word)', () => {
+    const para = lineBlock(0, [14.5, 20], { innerBreaks: [14.5], leadingBreakCut: true })
+    const slices = computeSectionedSlicesF2([para], geoms1, 34.5)
+    expect(slices.map((s) => s.start)).toEqual([0, 14.5])
   })
 
   it('snaps an ink-top break Y to the line box holding it', () => {
@@ -1969,6 +2679,29 @@ describe('computeSectionedSlicesF2 — table row-level page breaks', () => {
     )
     expect(slices2.length).toBe(3)
     expect(out2.rowFills).toEqual([{ blockTop: 0, row: 1, targetPx: 430 }])
+  })
+
+  it('a vMerge group crossing the page turns between its rows and charges them (genoffice#2114)', () => {
+    // page 200px: header 20, the group's head row 30, then three 30px
+    // vMerge-continue rows carrying their own measured heights (the live DOM
+    // measures every tr; only the parity model folds them into the head). The
+    // pages must end on real row tops — charging nothing for the continuations
+    // let the page boundary drift past the row after the group, and the gap
+    // builder, finding no matching row top, anchored a full-height band inside
+    // a cell of the merged row.
+    const rows: TableRowBox[] = [
+      { height: 20, isHeader: true },
+      { height: 30 },
+      { height: 30, vMergeContinue: true },
+      { height: 30, vMergeContinue: true },
+      { height: 30, vMergeContinue: true },
+      { height: 100 },
+    ]
+    const b = makeTableBlock(0, rows)
+    const slices = computeSectionedSlicesF2([b], [{ contentHeight: 200, forceBreak: false }], 240)
+    expect(slices.length).toBe(2)
+    // page 1 ends on the group's last row: 20 + 30 + 3x30 = 140
+    expect(slices[0].end).toBe(140)
   })
 
   it('split row without a declared height reports no fill', () => {
@@ -2179,6 +2912,49 @@ describe('computeSectionedSlicesF2 — table row-level page breaks', () => {
         },
       ),
     ).toEqual(moved)
+  })
+
+  it('a keepNext heading anchored by a plain splittable first row demands only its first legal cut', () => {
+    // 200px pages, 150 placed, heading 20 leaves 30. The table's only row has no
+    // tblHeader/cantSplit: an image cell (one 25px band, uncuttable) beside an
+    // 8-line text cell (10px lines). The demand is the image band (25), so the
+    // heading stays and the row splits under it; a cantSplit row still moves whole
+    const lines = (n: number, pitch: number) => ({
+      lines: Array.from({ length: n }, (_, i): [number, number] => [i * pitch, (i + 1) * pitch]),
+      childOf: Array.from({ length: n }, () => 0),
+      paraOf: Array.from({ length: n }, () => 0),
+      alignDy: 0,
+      alignFrac: 0,
+    })
+    const row = (cantSplit?: boolean): TableRowBox => ({
+      height: 80,
+      contentBottom: 80,
+      cutYs: [10, 20, 30, 40, 50, 60, 70],
+      cells: [lines(1, 25), lines(8, 10)],
+      ...(cantSplit ? { cantSplit } : {}),
+    })
+    const chain = (r: TableRowBox, modern: boolean) =>
+      computeSectionedSlicesF2(
+        [
+          { top: 0, height: 150 },
+          { top: 150, height: 20, keepNext: true, lineBoxes: [{ offsetInBlock: 0, height: 20 }] },
+          { ...makeTableBlock(170, [r]), modernTableHeaders: modern },
+        ],
+        [{ contentHeight: 200, forceBreak: false }],
+        250,
+        { rowSplits: [] },
+      ).map((s) => [s.start, s.end])
+    const split = [
+      [0, 200],
+      [200, 250],
+    ]
+    const moved = [
+      [0, 150],
+      [150, 250],
+    ]
+    expect(chain(row(), true)).toEqual(split)
+    expect(chain(row(), false)).toEqual(split)
+    expect(chain(row(true), true)).toEqual(moved)
   })
 
   it('the anchor demand of a keepNext row charges the bottom cell margin like the split itself', () => {
@@ -2633,6 +3409,45 @@ describe('computeSectionedSlicesF2 — keepNext chain anchored by a table', () =
     expect(slices.map((slice) => slice.start)).toEqual([0, 130, 270])
   })
 
+  it('Word 2013+ layout: the heading demands the header row plus the keepNext row chain', () => {
+    // header 20 + three keepNext rows + the cantSplit anchor row = 100 do not
+    // fit the 80 left under the heading; _placeTable turns the page for the
+    // chain and retracts the header, so the heading must move with the table
+    const filler = block(0, 100)
+    const heading = block(100, 20, { keepNext: true })
+    const rows: TableRowBox[] = [
+      { height: 20, isHeader: true, contentBottom: 0 },
+      { height: 20, keepNext: true, cantSplit: true, contentBottom: 0 },
+      { height: 20, keepNext: true, cantSplit: true, contentBottom: 0 },
+      { height: 20, keepNext: true, cantSplit: true, contentBottom: 0 },
+      { height: 20, cantSplit: true, contentBottom: 0 },
+      { height: 20, cantSplit: true, contentBottom: 0 },
+    ]
+    const table = block(120, 120, { tableRows: rows, modernTableHeaders: true })
+    const slices = computeSectionedSlicesF2([filler, heading, table], geoms1, 240)
+    expect(slices.map((slice) => slice.start)).toEqual([0, 100])
+  })
+
+  it('a keepNext row chain taller than a page falls back to the plain opening demand', () => {
+    const filler = block(0, 100)
+    const heading = block(100, 20, { keepNext: true })
+    const rows: TableRowBox[] = [
+      { height: 20, isHeader: true, contentBottom: 0 },
+      ...Array.from({ length: 12 }, () => ({
+        height: 20,
+        keepNext: true,
+        cantSplit: true,
+        contentBottom: 0,
+      })),
+      { height: 20, cantSplit: true, contentBottom: 0 },
+    ]
+    const table = block(120, 280, { tableRows: rows, modernTableHeaders: true })
+    const slices = computeSectionedSlicesF2([filler, heading, table], geoms1, 400)
+    // heading + header + first row = 60 fit the 100 remainder: the heading stays
+    expect(slices[0].start).toBe(0)
+    expect(slices[1].start).toBeGreaterThan(120)
+  })
+
   it('legacy layout keeps demanding only the first row', () => {
     const filler = block(0, 130)
     const heading = block(130, 20, { keepNext: true })
@@ -2645,6 +3460,26 @@ describe('computeSectionedSlicesF2 — keepNext chain anchored by a table', () =
     const slices = computeSectionedSlicesF2([filler, heading, table], geoms1, 360)
     expect(slices[0].start).toBe(0)
     expect(slices[1].start).toBe(180)
+  })
+
+  it('legacy layout: the heading demands one line of a splittable first row (no cell widow gate)', () => {
+    // legacy _placeTable splits a cell after a single line; the chain must
+    // demand that same single line, not the two-line widow fragment
+    const filler = block(0, 150)
+    const heading = block(150, 20, { keepNext: true })
+    const cell = {
+      lines: Array.from({ length: 3 }, (_, i): [number, number] => [i * 20, (i + 1) * 20]),
+      childOf: [0, 0, 0],
+      paraOf: [0, 0, 0],
+      alignDy: 0,
+      alignFrac: 0,
+    }
+    const rows: TableRowBox[] = [{ height: 60, contentBottom: 60, cutYs: [20, 40], cells: [cell] }]
+    const table = block(170, 60, { tableRows: rows })
+    const slices = computeSectionedSlicesF2([filler, heading, table], geoms1, 230, {
+      rowSplits: [],
+    })
+    expect(slices.map((s) => s.start)).toEqual([0, 200])
   })
 })
 
@@ -2661,6 +3496,24 @@ describe('fillLineBoxes — keepNext chain anchors', () => {
     const table: BlockBox = { top: 20, height: 60, el: tableEl() }
     expect(fillLineBoxes([heading, table], geoms, 1)).toBe(true)
     expect(table.tableRows).toEqual([{ height: 60, contentBottom: 0 }])
+  })
+
+  it('a table whose every row keeps with the next keeps with the following block', () => {
+    const twoRows = () => {
+      const el = document.createElement('div')
+      el.innerHTML = '<table><tbody><tr><td></td></tr><tr><td></td></tr></tbody></table>'
+      return el
+    }
+    const flagsOf = (keeps: boolean[]) => () => ({
+      tableRowFlags: keeps.map((keepNext) => ({ isHeader: false, cantSplit: true, keepNext })),
+    })
+    const heading: BlockBox = { top: 0, height: 20, keepNext: true }
+    const kept: BlockBox = { top: 20, height: 60, docxIndex: 1, el: twoRows() }
+    fillLineBoxes([heading, kept], geoms, 1, undefined, flagsOf([true, true]))
+    expect(kept.keepNext).toBe(true)
+    const mixed: BlockBox = { top: 20, height: 60, docxIndex: 1, el: twoRows() }
+    fillLineBoxes([heading, mixed], geoms, 1, undefined, flagsOf([true, false]))
+    expect(mixed.keepNext).toBeUndefined()
   })
 
   it('leaves non-anchored fitting tables unsampled', () => {
@@ -2769,6 +3622,56 @@ describe('fillLineBoxes — keepNext chain anchors', () => {
     expect(para.lineBoxes?.map((b) => Math.round(b.offsetInBlock * 10) / 10)).toEqual([
       0, 20.9, 41.7, 62.6,
     ])
+  })
+
+  it('soft-break rows between two text lines are lines of their own', () => {
+    // 'abc' + 4 breaks + 'def': the first break closes the abc row, the next
+    // three are blank rows; without them the abc..def ink gap was one boundary
+    const el = document.createElement('p')
+    el.append('abc')
+    const brs = Array.from({ length: 4 }, () => el.appendChild(document.createElement('br')))
+    el.append('def')
+    const para: BlockBox = { top: 0, height: 100, el }
+    const row = (i: number) => ({
+      top: i * 20,
+      bottom: i * 20 + 17,
+      height: 17,
+      width: 30,
+      left: 0,
+    })
+    const textRects = [[row(0)], [row(4)]]
+    const origRange = Range.prototype.getClientRects
+    const origBr = HTMLBRElement.prototype.getBoundingClientRect
+    Range.prototype.getClientRects = () => textRects.shift() as unknown as DOMRectList
+    HTMLBRElement.prototype.getBoundingClientRect = function () {
+      return { ...row(brs.indexOf(this as HTMLBRElement)), width: 0 } as DOMRect
+    }
+    try {
+      expect(fillLineBoxes([para], geoms, 1, twoPages(50))).toBe(true)
+    } finally {
+      Range.prototype.getClientRects = origRange
+      HTMLBRElement.prototype.getBoundingClientRect = origBr
+    }
+    expect(para.lineBoxes?.map((b) => b.offsetInBlock)).toEqual([0, 18.5, 38.5, 58.5, 78.5])
+  })
+
+  it('samples a requested block that lies on no page edge', () => {
+    const el = document.createElement('p')
+    el.textContent = 'two lines'
+    const para: BlockBox = { top: 100, height: 40, el }
+    const rects = [
+      { top: 0, bottom: 20, height: 20, width: 50, left: 0 },
+      { top: 20, bottom: 40, height: 20, width: 50, left: 0 },
+    ]
+    const orig = Range.prototype.getClientRects
+    Range.prototype.getClientRects = () => rects as unknown as DOMRectList
+    try {
+      expect(fillLineBoxes([para], geoms, 1, twoPages(50))).toBe(false)
+      expect(fillLineBoxes([para], geoms, 1, twoPages(50), undefined, new Set([para]))).toBe(true)
+    } finally {
+      Range.prototype.getClientRects = orig
+    }
+    expect(para.lineBoxes?.length).toBe(2)
   })
 
   it('still joins same-line rects of different font sizes', () => {
@@ -3069,8 +3972,8 @@ describe('measureBlocks — break-only paragraphs', () => {
     const bands = [{ heightPx: 20 }, { heightPx: 40 }]
     applyBlockMeta(blocks, () => ({ footnoteExtraPx: 60, footnoteBands: bands }))
     expect(blocks[0].noteBands).toEqual([
-      { offset: 5, height: 20 },
-      { offset: 65, height: 40 },
+      { offset: 10, height: 20 },
+      { offset: 70, height: 40 },
     ])
     const rows: TableRowBox[] = [{ height: 30 }, { height: 30 }, { height: 30 }]
     applyRowNotes(el, rows, bands)
@@ -3083,7 +3986,17 @@ describe('measureBlocks — break-only paragraphs', () => {
     expect(blocks[0]).toMatchObject({ height: 112, spaceAfterPx: 5, footnoteExtraPx: 12 })
   })
 
-  it('applyBlockMeta resolves footnote bands at their marker offsets', () => {
+  it('applyBlockMeta charges a footnote reservation once across re-slices of the same blocks', () => {
+    const blocks = [{ top: 0, height: 100, docxIndex: 0 }]
+    const metaOf = () => ({ footnoteExtraPx: 12 })
+    applyBlockMeta(blocks, metaOf)
+    applyBlockMeta(blocks, metaOf)
+    expect(blocks[0]).toMatchObject({ height: 112, footnoteExtraPx: 12 })
+  })
+
+  // a superscript marker's box pokes above its line box: the band is keyed by
+  // the marker's centre so it stays with the line holding the reference
+  const noteRefPara = (): HTMLElement => {
     const el = document.createElement('p')
     el.getBoundingClientRect = () => ({ top: 100, height: 80 }) as DOMRect
     for (const top of [110, 152]) {
@@ -3091,19 +4004,42 @@ describe('measureBlocks — break-only paragraphs', () => {
       sup.className = 'doc-note-ref'
       sup.setAttribute('data-note-ref', String(top))
       sup.setAttribute('data-note-kind', 'footnote')
-      sup.getBoundingClientRect = () => ({ top, height: 8 }) as DOMRect
+      sup.getBoundingClientRect = () => ({ top, bottom: top + 8, height: 8 }) as DOMRect
       el.appendChild(sup)
     }
-    const blocks: BlockBox[] = [{ top: 0, height: 80, docxIndex: 0, el }]
+    return el
+  }
+
+  it('applyBlockMeta resolves footnote bands at their marker centres', () => {
+    const blocks: BlockBox[] = [{ top: 0, height: 80, docxIndex: 0, el: noteRefPara() }]
     applyBlockMeta(blocks, () => ({
       footnoteExtraPx: 30,
       footnoteBands: [{ heightPx: 10 }, { heightPx: 20 }],
     }))
     expect(blocks[0].noteBands).toEqual([
-      { offset: 10, height: 10 },
-      { offset: 52, height: 20 },
+      { offset: 14, height: 10 },
+      { offset: 56, height: 20 },
     ])
     expect(blocks[0].height).toBe(110)
+  })
+
+  it('resolveNoteBands pairs markers on freshly measured blocks without charging the height', () => {
+    // the preview reuses the canvas cuts with its own measured blocks: the
+    // page painter still needs each note keyed to its reference line
+    const blocks: BlockBox[] = [{ top: 0, height: 80, docxIndex: 0, el: noteRefPara() }]
+    const metaOf = () => ({
+      footnoteExtraPx: 30,
+      footnoteBands: [{ heightPx: 10 }, { heightPx: 20 }],
+    })
+    resolveNoteBands(blocks, metaOf)
+    expect(blocks[0].noteBands).toEqual([
+      { offset: 14, height: 10 },
+      { offset: 56, height: 20 },
+    ])
+    expect(blocks[0].height).toBe(80)
+    const seen = blocks[0].noteBands
+    resolveNoteBands(blocks, metaOf)
+    expect(blocks[0].noteBands).toBe(seen)
   })
 
   it('a split paragraph charges each note on the page holding its reference line', () => {
@@ -3262,6 +4198,30 @@ describe('insertParityBlanks — even/odd section blank pages', () => {
   it('returns input unchanged when there are no even/odd sections', () => {
     const slices = [{ start: 0, end: 500, section: 0 }]
     expect(insertParityBlanks(slices, geoms(['nextPage']))).toBe(slices)
+  })
+
+  // Word (prod corpus 20261020 sample 032 probe): different odd/even headers +
+  // a nextPage section restarting at an odd page number on an even physical
+  // page -> a blank sheet without header/footer, exactly like an oddPage break
+  it('a numbering restart under evenAndOddHeaders acts like an odd/even page break', () => {
+    const slices = [
+      { start: 0, end: 500, section: 0 },
+      { start: 500, end: 900, section: 1 },
+    ]
+    const odd = [
+      { contentHeight: 800, forceBreak: false, startType: 'nextPage' as const },
+      {
+        contentHeight: 800,
+        forceBreak: true,
+        startType: 'nextPage' as const,
+        numberingParity: 'oddPage' as const,
+      },
+    ]
+    const out = insertParityBlanks(slices, odd)
+    expect(out).toHaveLength(3)
+    expect(out[1]).toEqual({ start: 500, end: 500, section: 0 })
+    const even = [odd[0], { ...odd[1], numberingParity: 'evenPage' as const }]
+    expect(insertParityBlanks(slices, even)).toHaveLength(2)
   })
 })
 
@@ -3606,6 +4566,137 @@ describe('computeSectionedSlicesF2 — multi-column flow', () => {
     expect(cols[1].start).toBe(100)
   })
 
+  it('a column seam the painter realizes (seamCuts) cuts the paragraph line by line like Word', () => {
+    const seam = [{ contentHeight: 200, forceBreak: false, cols: 2, seamCuts: true as const }]
+    const blocks = [lineBlock(0, [50, 50]), lineBlock(100, [50, 50, 50, 50])]
+    const slices = computeSectionedSlicesF2(blocks, seam, 300)
+    expect(slices).toHaveLength(1)
+    const cols = slices[0].regions![0].columns
+    expect(cols[0]).toMatchObject({ start: 0, end: 200 })
+    expect(cols[1].start).toBe(200) // 2 lines stay at the column bottom, 2 open the next
+  })
+
+  it('seamCuts still pushes whole at a page turn (the painter cannot jump back a column)', () => {
+    const seam = [{ contentHeight: 200, forceBreak: false, cols: 2, seamCuts: true as const }]
+    // the second paragraph has 2 lines of room at the bottom of the last column
+    const blocks = [lineBlock(0, [50, 50, 50, 50, 50, 50]), lineBlock(300, [50, 50, 50, 50])]
+    const slices = computeSectionedSlicesF2(blocks, seam, 500)
+    expect(slices).toHaveLength(2)
+    expect(slices[1].start).toBe(300)
+  })
+
+  it('seamCuts keeps widow/orphan control at the seam', () => {
+    const seam = [{ contentHeight: 200, forceBreak: false, cols: 2, seamCuts: true as const }]
+    // one line of room: an orphan, so the paragraph moves whole
+    const blocks = [lineBlock(0, [50, 50, 50]), lineBlock(150, [50, 50, 50, 50])]
+    const cols = computeSectionedSlicesF2(blocks, seam, 350)[0].regions![0].columns
+    expect(cols[1].start).toBe(150)
+  })
+
+  it('seamTurns cuts at the page turn from the last column like Word', () => {
+    const turn = [
+      {
+        contentHeight: 200,
+        forceBreak: false,
+        cols: 2,
+        seamCuts: true as const,
+        seamTurns: true as const,
+      },
+    ]
+    // the second paragraph has 2 lines of room at the bottom of the last column
+    const blocks = [lineBlock(0, [50, 50, 50, 50, 50, 50]), lineBlock(300, [50, 50, 50, 50])]
+    const slices = computeSectionedSlicesF2(blocks, turn, 500)
+    expect(slices).toHaveLength(2)
+    // 2 lines end the page, 2 open the next one's first column
+    expect(slices[1].start).toBe(400)
+    expect(slices[1].regions![0].columns[0]).toMatchObject({ start: 400, end: 500 })
+  })
+
+  it('seamTurns keeps widow/orphan control at the page turn', () => {
+    const turn = [
+      {
+        contentHeight: 200,
+        forceBreak: false,
+        cols: 2,
+        seamCuts: true as const,
+        seamTurns: true as const,
+      },
+    ]
+    // one line of room: an orphan, so the paragraph moves whole
+    const blocks = [lineBlock(0, [50, 50, 50, 50, 50, 50, 50]), lineBlock(350, [50, 50, 50, 50])]
+    expect(computeSectionedSlicesF2(blocks, turn, 550)[1].start).toBe(350)
+    // three lines of room for four: the last line alone would be a widow
+    const three = [lineBlock(0, [50, 50, 50, 50, 50]), lineBlock(250, [50, 50, 50, 50])]
+    expect(computeSectionedSlicesF2(three, turn, 450)[1].start).toBe(350)
+  })
+
+  // the blocks the mixed-column painter has no cut shape for, beside the plain
+  // paragraph it does cut (real elements: markSeamCutBlocks reads their style)
+  const seamKinds = (): Array<[string, HTMLElement]> => {
+    const el = (html: string) => {
+      const host = document.createElement('div')
+      host.innerHTML = html
+      return host.firstElementChild as HTMLElement
+    }
+    return [
+      ['shaded paragraph', el('<p style="background-color: #e0e0e0">text</p>')],
+      ['bordered paragraph', el('<p style="border-top: 1px solid #000">text</p>')],
+      ['list item', el('<div class="doc-li"><p>text</p></div>')],
+      ['heading', el('<h2>text</h2>')],
+      ['RTL paragraph', el('<p dir="rtl" style="direction: rtl">text</p>')],
+    ]
+  }
+  const seamPlace = (el: HTMLElement, place: (b: BlockBox) => void) => {
+    document.body.appendChild(el)
+    try {
+      const b = lineBlock(0, [50, 50, 50, 50], { el })
+      markSeamCutBlocks([b])
+      place(b)
+    } finally {
+      el.remove()
+    }
+  }
+
+  it('seamCuts moves a block the painter cannot cut whole at the seam', () => {
+    const seam = [{ contentHeight: 200, forceBreak: false, cols: 2, seamCuts: true as const }]
+    const placeAt = (b: BlockBox) => {
+      const blocks = [lineBlock(0, [50, 50]), { ...b, top: 100 }]
+      return computeSectionedSlicesF2(blocks, seam, 300)[0].regions![0].columns[1].start
+    }
+    // a plain paragraph is cut: 2 lines end the first column
+    seamPlace(document.createElement('p'), (b) => {
+      expect(b.noSeamCut).toBeUndefined()
+      expect(placeAt(b)).toBe(200)
+    })
+    for (const [kind, el] of seamKinds()) {
+      seamPlace(el, (b) => {
+        expect(b.noSeamCut, kind).toBe(true)
+        // moved whole: the next column opens with the block's first line
+        expect(placeAt(b), kind).toBe(100)
+      })
+    }
+  })
+
+  it('seamTurns moves a block the painter cannot cut whole at the page turn', () => {
+    const turn = [
+      {
+        contentHeight: 200,
+        forceBreak: false,
+        cols: 2,
+        seamCuts: true as const,
+        seamTurns: true as const,
+      },
+    ]
+    const placeAt = (b: BlockBox) => {
+      const blocks = [lineBlock(0, [50, 50, 50, 50, 50, 50]), { ...b, top: 300 }]
+      return computeSectionedSlicesF2(blocks, turn, 500)[1].start
+    }
+    seamPlace(document.createElement('p'), (b) => expect(placeAt(b)).toBe(400))
+    for (const [kind, el] of seamKinds()) {
+      seamPlace(el, (b) => expect(placeAt(b), kind).toBe(300))
+    }
+  })
+
   it('an explicit-width column seam keeps the line cut (the painter realizes it)', () => {
     const unequal = [{ contentHeight: 200, forceBreak: false, cols: 2, colWidths: [300, 200] }]
     const blocks = [lineBlock(0, [50, 50]), lineBlock(100, [50, 50, 50, 50])]
@@ -3667,6 +4758,42 @@ describe('computeSectionedSlicesF2 — multi-column flow', () => {
     // Two-column region: 4 lines 200px > column height 140 → from line 3 (offset 60+100=160) into the second column
     expect(regions[1].columns).toHaveLength(2)
     expect(regions[1].columns[1].start).toBe(160)
+  })
+
+  it('a keepNext heading at the top of a mid-page column region keeps with its paragraph: the pair turns the page', () => {
+    // Word probe 2026-12-05 (a journal template's Introduction): a two-column
+    // continuous section opens 50px above the footer. Heading (30) + the anchor's
+    // first two lines (40) fit neither column of that short region, and a fresh
+    // page would hold them, so the keep stands and both open page 2. Without
+    // keepNext Word leaves the heading at the region top.
+    const blocks = (keep: boolean): BlockBox[] => [
+      { ...lineBlock(0, [150]), section: 0 },
+      { ...lineBlock(150, [30], { keepNext: keep }), section: 1 },
+      { ...lineBlock(180, [20, 20, 20, 20, 20, 20]), section: 1 },
+    ]
+    const geoms = [
+      { contentHeight: 200, forceBreak: false },
+      { contentHeight: 200, forceBreak: false, cols: 2 },
+    ]
+    const kept = computeSectionedSlicesF2(blocks(true), geoms, 300)
+    expect(kept[1]?.start).toBe(150)
+    const loose = computeSectionedSlicesF2(blocks(false), geoms, 300)
+    expect(loose[0].regions![1].columns[0].start).toBe(150)
+  })
+
+  it('a keepNext heading that fits with its anchor in a mid-page column region stays there', () => {
+    const blocks: BlockBox[] = [
+      { ...lineBlock(0, [100]), section: 0 },
+      { ...lineBlock(100, [30], { keepNext: true }), section: 1 },
+      { ...lineBlock(130, [20, 20, 20, 20, 20, 20]), section: 1 },
+    ]
+    const geoms = [
+      { contentHeight: 200, forceBreak: false },
+      { contentHeight: 200, forceBreak: false, cols: 2 },
+    ]
+    const slices = computeSectionedSlicesF2(blocks, geoms, 250)
+    expect(slices).toHaveLength(1)
+    expect(slices[0].regions![1].columns[0].start).toBe(100)
   })
 
   it('a region opened on a shorter host page is bounded by the host capacity (prod-sas 043)', () => {
@@ -3820,7 +4947,8 @@ describe('computeSectionedSlicesF2 — multi-column flow', () => {
     // five 2-line paragraphs (10 lines) in a 2-col region of height 160: col1
     // naturally overflows at 8 lines, but the continuous single-column close
     // re-balances to the line quota (5) — widow/orphan atomicity keeps the
-    // 2-line paragraph whole, so the cut lands at the next paragraph top (6/4)
+    // 2-line paragraph whole and a column never passes its share by more than
+    // half a line, so the cut lands at the paragraph top before the quota (4/6)
     const blocks: BlockBox[] = [
       ...Array.from({ length: 5 }, (_, i) => ({
         ...lineBlock(i * 40, [20, 20]),
@@ -3836,8 +4964,31 @@ describe('computeSectionedSlicesF2 — multi-column flow', () => {
     expect(slices).toHaveLength(1)
     const regions = slices[0].regions!
     expect(regions[0].columns.map((c) => [c.start, c.end])).toEqual([
-      [0, 120],
-      [120, 200],
+      [0, 80],
+      [80, 200],
+    ])
+    expect(regions[0].height).toBe(120)
+    expect(regions[1].top).toBe(120)
+  })
+
+  it('balance stops short of the quota at an uncuttable straddler', () => {
+    // four 1-line paragraphs (80) then a 120px paragraph without line data and a
+    // continuous 1-col close: quota 100 — the straddler would carry the column
+    // to 200, so it opens the second column (Word fills a column up to its
+    // share, never past it)
+    const blocks: BlockBox[] = [
+      ...Array.from({ length: 4 }, (_, i) => ({ ...lineBlock(i * 20, [20]), section: 0 })),
+      { top: 80, height: 120, section: 0 },
+      { ...lineBlock(200, [30]), section: 1 },
+    ]
+    const geoms = [
+      { contentHeight: 400, forceBreak: false, cols: 2 },
+      { contentHeight: 400, forceBreak: false },
+    ]
+    const regions = computeSectionedSlicesF2(blocks, geoms, 230)[0].regions!
+    expect(regions[0].columns.map((c) => [c.start, c.end])).toEqual([
+      [0, 80],
+      [80, 200],
     ])
     expect(regions[0].height).toBe(120)
     expect(regions[1].top).toBe(120)
@@ -3866,8 +5017,10 @@ describe('computeSectionedSlicesF2 — multi-column flow', () => {
     ])
   })
 
-  it('empty paragraphs flow into balanced columns but do not count toward the quota', () => {
-    // 4 text lines + 2 trailing empties, 2 cols: quota 2 → cut after 2 text lines
+  it('empty paragraphs count as lines in the balance quota, trailing ones included', () => {
+    // 4 text lines + 2 trailing empties, 2 cols: 6 lines, quota 3 → cut after 3
+    // text lines; the second column keeps its empties and the region extent
+    // covers them
     const blocks: BlockBox[] = [
       { ...lineBlock(0, [20]), section: 0 },
       { ...lineBlock(20, [20]), section: 0 },
@@ -3882,8 +5035,8 @@ describe('computeSectionedSlicesF2 — multi-column flow', () => {
       { contentHeight: 400, forceBreak: false },
     ]
     const regions = computeSectionedSlicesF2(blocks, geoms, 150)[0].regions!
-    expect(regions[0].columns.map((c) => c.start)).toEqual([0, 40])
-    expect(regions[0].height).toBe(40) // trailing empties are absorbed: extent = 2 text lines
+    expect(regions[0].columns.map((c) => c.start)).toEqual([0, 60])
+    expect(regions[0].height).toBe(60)
   })
 
   it('a manual column break disables balancing for its region', () => {
@@ -3927,7 +5080,9 @@ describe('computeSectionedSlicesF2 — multi-column flow', () => {
   })
 
   it('a continuous section keeping the column count still balances the closed region (Word balance-columns idiom)', () => {
-    // five 2-line paragraphs in a 2-col section closed by a continuous 2-col section
+    // five 2-line paragraphs in a 2-col section closed by a continuous 2-col
+    // section: the quota (5 lines) falls inside a paragraph, so the first
+    // column stops at 4 lines
     const blocks: BlockBox[] = [
       ...Array.from({ length: 5 }, (_, i) => ({
         ...lineBlock(i * 40, [20, 20]),
@@ -3944,8 +5099,8 @@ describe('computeSectionedSlicesF2 — multi-column flow', () => {
     const regions = slices[0].regions!
     expect(regions).toHaveLength(2)
     expect(regions[0].columns.map((c) => [c.start, c.end])).toEqual([
-      [0, 120],
-      [120, 200],
+      [0, 80],
+      [80, 200],
     ])
     expect(regions[0].height).toBe(120)
     expect(regions[1].top).toBe(120)
@@ -4326,6 +5481,260 @@ describe('computeSectionedSlicesF2 — multi-column flow', () => {
     // the single-column body pulls up over the vacated stacked space (region top 20, col start offset 60)
     expect(specs[3]).toMatchObject({ el: els[3], dx: 0, dy: -40 })
     expect(specs[3].widthPx).toBeUndefined()
+  })
+
+  it('columnLayoutSpecs: a paragraph cut at equal-width seams gets a multicol cut shape', () => {
+    const els = Array.from({ length: 3 }, () => document.createElement('p'))
+    els[1].style.paddingTop = '4px'
+    els[1].style.marginLeft = '10px'
+    // p0 fills 60 of the first column; p1 (4px padding + 10 lines) runs on into
+    // the second (cut at 100) and the third (cut at 200) of one 100px region
+    const blocks: BlockBox[] = [
+      { ...lineBlock(0, [20, 20, 20]), section: 1, el: els[0] },
+      {
+        ...lineBlock(60, [20, 20, 20, 20, 20, 20, 20, 20, 20, 20]),
+        section: 1,
+        el: els[1],
+        spaceBeforePx: 6,
+        domHeight: 204,
+      },
+      { ...lineBlock(270, [20]), section: 1, el: els[2] },
+    ]
+    blocks[1].height += 10
+    const slices: PageSlice[] = [
+      {
+        start: 0,
+        end: 290,
+        section: 1,
+        physHeight: 100,
+        regions: [
+          {
+            top: 0,
+            height: 100,
+            section: 1,
+            columns: [
+              { start: 0, end: 100 },
+              { start: 100, end: 200 },
+              { start: 200, end: 290 },
+            ],
+          },
+        ],
+      },
+    ]
+    const secs = [sec({}), sec({ columns: 3, colSpace: 720 }, { startType: 'continuous' })]
+    const g = sectionColGeom(secs[1])
+    const seen: number[] = []
+    const specs = columnLayoutSpecs(blocks, slices, secs, (_el, off) => {
+      seen.push(off)
+      return { node: els[1], charOffset: off }
+    })
+    const cut = specs[1].cut!
+    expect(cut.count).toBe(3)
+    // element top = 60 + 6 (space before); cut offsets are element-relative
+    expect(cut.offsetsPx).toEqual([34, 134])
+    expect(seen).toEqual([34, 134])
+    // content top 70 sits 70 below the region top: each tail line rises onto its column top
+    expect(cut.liftsPx).toEqual([-70, -70])
+    expect(cut.heightPx).toBe(200)
+    expect(cut.lineWidthPx).toBeCloseTo(g.colWidthPx - 10, 3)
+    expect(cut.lineWidthPx + cut.gapPx).toBeCloseTo(g.colWidthPx + g.gapPx, 3)
+    // placement is still the head's column
+    expect(specs[1]).toMatchObject({ dx: 0, dy: 0 })
+    expect(specs[0].cut).toBeUndefined()
+    expect(specs[2].cut).toBeUndefined()
+  })
+
+  it('columnLayoutSpecs: no cut shape when the tail turns the page or the box is shaded', () => {
+    const els = Array.from({ length: 2 }, () => document.createElement('p'))
+    // attached: jsdom computes background and direction only for connected elements
+    document.body.append(...els)
+    const blocks: BlockBox[] = [
+      { ...lineBlock(0, [20, 20, 20]), section: 1, el: els[0] },
+      { ...lineBlock(60, [20, 20, 20, 20]), section: 1, el: els[1] },
+    ]
+    const twoCols = (ends: number[]): PageSlice[] => [
+      {
+        start: 0,
+        end: ends[1],
+        section: 1,
+        physHeight: 80,
+        regions: [
+          {
+            top: 0,
+            height: 80,
+            section: 1,
+            columns: [
+              { start: 0, end: ends[0] },
+              { start: ends[0], end: ends[1] },
+            ],
+          },
+        ],
+      },
+    ]
+    const secs = [sec({}), sec({ columns: 2 }, { startType: 'continuous' })]
+    const anchor = () => ({ node: els[1], charOffset: 0 })
+    // same-page seam at 100: a cut shape
+    expect(columnLayoutSpecs(blocks, twoCols([100, 140]), secs, anchor)[1].cut?.count).toBe(2)
+    // shaded paragraph: its box would paint across both columns
+    els[1].style.backgroundColor = 'rgb(255, 255, 0)'
+    expect(columnLayoutSpecs(blocks, twoCols([100, 140]), secs, anchor)[1].cut).toBeUndefined()
+    els[1].style.backgroundColor = ''
+    // right-to-left paragraph: multicol fragments would run the wrong way
+    els[1].style.direction = 'rtl'
+    expect(columnLayoutSpecs(blocks, twoCols([100, 140]), secs, anchor)[1].cut).toBeUndefined()
+    els[1].style.direction = ''
+    // the tail runs past the region's last column into the next page
+    const turned: PageSlice[] = [
+      { ...twoCols([30, 100])[0] },
+      {
+        start: 100,
+        end: 140,
+        section: 1,
+        regions: [{ top: 0, height: 80, section: 1, columns: [{ start: 100, end: 140 }] }],
+      },
+    ]
+    expect(columnLayoutSpecs(blocks, turned, secs, anchor)[1].cut).toBeUndefined()
+    for (const el of els) el.remove()
+  })
+
+  describe('columnLayoutSpecs: a paragraph turned at a page turn', () => {
+    // two pages of one two-column region (100px columns); the second
+    // paragraph's 2 head lines end page 0's right column, its 2 tail lines
+    // open page 1's left column
+    const pages = (secondEnd = 200): PageSlice[] => [
+      {
+        start: 0,
+        end: 200,
+        section: 1,
+        physHeight: 100,
+        regions: [
+          {
+            top: 0,
+            height: 100,
+            section: 1,
+            columns: [
+              { start: 0, end: 100 },
+              { start: 100, end: 200 },
+            ],
+          },
+        ],
+      },
+      {
+        start: 200,
+        end: secondEnd,
+        section: 1,
+        physHeight: 100,
+        regions: [
+          {
+            top: 0,
+            height: 100,
+            section: 1,
+            columns: [
+              { start: 200, end: 300 },
+              { start: 300, end: secondEnd },
+            ],
+          },
+        ],
+      },
+    ]
+    const secs = [sec({}), sec({ columns: 2 }, { startType: 'continuous' })]
+    const make = () => {
+      const els = Array.from({ length: 3 }, () => document.createElement('p'))
+      // attached: jsdom computes margins, background and direction only for connected elements
+      document.body.append(...els)
+      els[1].style.paddingTop = '4px'
+      els[1].style.marginBottom = '8px'
+      els[2].style.marginTop = '3px'
+      const blocks: BlockBox[] = [
+        // the right column's first block (the left one is left empty)
+        { ...lineBlock(100, [20, 20]), section: 1, el: els[0] },
+        // element top 146 (6px space before), content top 150: head lines
+        // 150-200, tail lines 200-240
+        {
+          ...lineBlock(140, [20, 20, 20, 20]),
+          section: 1,
+          el: els[1],
+          spaceBeforePx: 6,
+          domHeight: 94,
+        },
+        { ...lineBlock(240, [20]), section: 1, el: els[2] },
+      ]
+      return { els, blocks }
+    }
+
+    it('places the box in the tail column, lifted with the head, with float and margin geometry', () => {
+      const { els, blocks } = make()
+      const g = sectionColGeom(secs[1])
+      const seen: number[] = []
+      const specs = columnLayoutSpecs(blocks, pages(320), secs, (_el, off) => {
+        seen.push(off)
+        return { node: els[1], charOffset: off }
+      })
+      const turn = specs[1].turn!
+      expect(turn).toBeDefined()
+      expect(specs[1].cut).toBeUndefined()
+      // the tail's column x (the first), the head's column lift (100 stacked px)
+      expect(specs[1]).toMatchObject({ dx: 0, dy: -100 })
+      expect(turn.shiftPx).toBeCloseTo(g.colWidthPx + g.gapPx, 3)
+      expect(turn.liftPx).toBe(100)
+      // the tail starts at the page start 200: 54 below the element top
+      expect(turn.offsetPx).toBe(54)
+      expect(seen).toEqual([54])
+      expect(turn.anchor).toEqual({ node: els[1], charOffset: 54 })
+      // content heights: 94 - 4 padding = 90, head 50 (54 - 4), tail 40
+      expect(turn.headPx).toBe(50)
+      expect(turn.tailPx).toBe(40)
+      // margins collapsed to max(8, 3) = 8: the lift comes off what the next
+      // block's 3px margin-top does not already cover
+      expect(turn.marginBottomPx).toBe(5 - 100)
+      expect(specs[0].turn).toBeUndefined()
+      expect(specs[2].turn).toBeUndefined()
+      for (const el of els) el.remove()
+    })
+
+    it('has no turn when the paragraph is last, its tail spills, the next block turns a page or the box is shaded', () => {
+      const { els, blocks } = make()
+      const anchor = () => ({ node: els[1], charOffset: 0 })
+      // the paragraph is the last block: only its own margin is left to give back
+      expect(columnLayoutSpecs(blocks.slice(0, 2), pages(320), secs, anchor)[1].turn).toMatchObject(
+        {
+          marginBottomPx: 8 - 100,
+        },
+      )
+      // the next block opens a later page: its page gap would collapse with the margin
+      const three: PageSlice[] = [
+        ...pages(240),
+        {
+          start: 240,
+          end: 260,
+          section: 1,
+          physHeight: 100,
+          regions: [{ top: 0, height: 100, section: 1, columns: [{ start: 240, end: 260 }] }],
+        },
+      ]
+      expect(columnLayoutSpecs(blocks, three, secs, anchor)[1].turn).toBeUndefined()
+      // the tail runs past the next page's first column
+      const short = pages(320)
+      short[1].regions![0].columns = [
+        { start: 200, end: 210 },
+        { start: 210, end: 320 },
+      ]
+      expect(columnLayoutSpecs(blocks, short, secs, anchor)[1].turn).toBeUndefined()
+      // the next page holds another section's columns
+      const other = pages(320)
+      other[1] = { ...other[1], section: 2 }
+      other[1].regions = [{ ...other[1].regions![0], section: 2 }]
+      const threeSecs = [...secs, sec({ columns: 3 }, { startType: 'continuous' })]
+      expect(columnLayoutSpecs(blocks, other, threeSecs, anchor)[1].turn).toBeUndefined()
+      // a shaded box would paint across both columns
+      els[1].style.backgroundColor = 'rgb(255, 255, 0)'
+      expect(columnLayoutSpecs(blocks, pages(320), secs, anchor)[1].turn).toBeUndefined()
+      expect(columnLayoutSpecs(blocks, pages(320), secs, anchor)[1]).toMatchObject({
+        dx: sectionColGeom(secs[1]).colWidthPx + sectionColGeom(secs[1]).gapPx,
+        dy: -100,
+      })
+      for (const el of els) el.remove()
+    })
   })
 
   it('vAlignShiftSpecs: center/bottom pages translate whole blocks into the free space', () => {
@@ -5081,7 +6490,11 @@ describe('computeSectionedSlicesF2 — multi-cell rows split per cell (Word row 
     expect(first.rowFills![0].targetPx).toBeCloseTo(310.2)
     expect(first.rowFills![0].extraPx).toBeCloseTo(9.8)
     const attrs = rowFillAttrs(first.rowFills![0].targetPx, first.rowFills![0].extraPx)
-    expect(attrs).toEqual({ style: 'height:310px', 'data-split-extra': '9.6' })
+    expect(attrs).toEqual({
+      style: 'height:310px',
+      'data-row-fill': '1',
+      'data-split-extra': '9.6',
+    })
     const again = plan({ height: 310, contentBottom: 300.4, cells, splitExtra: 9.6 })
     expect(again.rowFills![0].targetPx).toBeCloseTo(310.2)
     expect(again.rowFills![0].extraPx).toBeCloseTo(9.8)
@@ -5148,6 +6561,142 @@ describe('computeSectionedSlicesF2 — multi-cell rows split per cell (Word row 
     // pages that never hold two lines: the rule yields after one held page (no stall)
     const tiny = planRowSplit(row, 60, 200, () => 20)
     expect(tiny).toMatchObject({ lastFragment: 20, target: 120 })
+  })
+
+  it('a cell fragment does not end on a hyphenated line (useWord2013TrackBottomHyphenation)', () => {
+    // a manuscript's abstract row: a one-line label cell beside an 8-line text cell, room
+    // for two lines; the second ends in an automatic hyphen ("fol-"). Word's print
+    // PDF moves the row whole: the hyphenated line goes on, leaving one line
+    // behind, which the orphan rule does not allow
+    const row = (hyphenEnd?: boolean[]): TableRowBox => ({
+      height: 160,
+      contentBottom: 160,
+      cells: [
+        { ...linesOf(1, 20, 1), alignDy: 0, alignFrac: 0 },
+        { ...linesOf(8, 20, 8), alignDy: 0, alignFrac: 0, ...(hyphenEnd ? { hyphenEnd } : {}) },
+      ],
+    })
+    const second = [false, true, false, false, false, false, false, false]
+    expect(planRowSplit(row(second), 45, 200, () => 200)).toBe('nofit')
+    // without the flag two lines stay on the page
+    expect(planRowSplit(row(), 45, 200, () => 200)).toMatchObject({ lastFragment: 120 })
+    // more room: only the hyphenated line moves on (4 of 5 fitting lines stay)
+    const fifth = [false, false, false, false, true, false, false, false]
+    const plan = planRowSplit(row(fifth), 105, 200, () => 200)
+    expect(plan !== 'nofit' && plan?.rules).toContainEqual({
+      from: 0,
+      cell: 1,
+      child: 0,
+      clipBottom: 80,
+    })
+    // legacy layout (no cell widow control) keeps the single line
+    const legacy = planRowSplit(row(second), 45, 200, () => 200, false)
+    expect(legacy !== 'nofit' && legacy?.rules).toContainEqual({
+      from: 0,
+      cell: 1,
+      child: 0,
+      clipBottom: 140,
+    })
+  })
+
+  it('hyphenEndLines flags the cell line each drawn hyphen sits on', () => {
+    const lines: Array<[number, number]> = [
+      [0, 20],
+      [20, 40],
+      [40, 60],
+    ]
+    expect(hyphenEndLines(lines, [30])).toEqual([false, true, false])
+    expect(hyphenEndLines(lines, [])).toBeUndefined()
+    expect(hyphenEndLines(lines, [90])).toBeUndefined()
+  })
+
+  it('a paragraph ending mid-cell needs its space-after below the last line (Word probe 2026-10-20)', () => {
+    // paragraph A: 5 x 20px lines + 14px after, paragraph B follows at 114.
+    // 110px of room holds every line of A but not its after: A cannot end on
+    // this page, so the widow rule cuts it 3+2; without the after the cut sits
+    // at the paragraph boundary
+    const cell = (after: number) => ({
+      lines: [...linesOf(5, 20, 5).lines, ...linesOf(3, 20, 3, 1, 100 + after).lines] as Array<
+        [number, number]
+      >,
+      childOf: [0, 0, 0, 0, 0, 1, 1, 1],
+      paraOf: [0, 0, 0, 0, 0, 1, 1, 1],
+      childBox: [
+        [0, 100],
+        [100 + after, 160 + after],
+      ] as Array<[number, number]>,
+      childAfter: [after, 0],
+      alignDy: 0,
+      alignFrac: 0,
+    })
+    const row = (after: number): TableRowBox => ({
+      height: 160 + after,
+      contentBottom: 160 + after,
+      cells: [cell(after)],
+    })
+    const plan = planRowSplit(row(14), 110, 200, () => 200)
+    expect(plan !== 'nofit' && plan?.rules[0]).toEqual({
+      from: 0,
+      cell: 0,
+      child: 0,
+      clipBottom: 40,
+    })
+    const flush = planRowSplit(row(0), 110, 200, () => 200)
+    expect(flush !== 'nofit' && flush?.rules[0]).toEqual({
+      from: 0,
+      cell: 0,
+      child: 1,
+      tail: true,
+      hide: true,
+    })
+  })
+
+  it('a continuation opening at a new paragraph keeps its space-before (Word probe 2026-10-20)', () => {
+    // paragraph A 2 x 20px, paragraph B 2 x 20px with 14px before (box at 54).
+    // 50px of room: A fits, B turns the page and sits 14px below the fragment
+    // top (shift 50 - 54 + 14); mid-paragraph cuts and auto-collapsed befores
+    // (childBefore 0) start flush
+    const row = (before: number): TableRowBox => ({
+      height: 94,
+      contentBottom: 94,
+      cells: [
+        {
+          lines: [
+            [0, 20],
+            [20, 40],
+            [54, 74],
+            [74, 94],
+          ],
+          childOf: [0, 0, 1, 1],
+          paraOf: [0, 0, 1, 1],
+          childBox: [
+            [0, 40],
+            [54, 94],
+          ],
+          childBefore: [0, before],
+          alignDy: 0,
+          alignFrac: 0,
+        },
+      ],
+    })
+    const plan = planRowSplit(row(14), 50, 200, () => 200)
+    expect(plan).toMatchObject({ lastFragment: 54, target: 104 })
+    expect(plan !== 'nofit' && plan?.rules).toContainEqual({
+      from: 50,
+      cell: 0,
+      child: 1,
+      tail: true,
+      dy: 10,
+    })
+    const flush = planRowSplit(row(0), 50, 200, () => 200)
+    expect(flush).toMatchObject({ lastFragment: 44, target: 94 })
+    expect(flush !== 'nofit' && flush?.rules).toContainEqual({
+      from: 50,
+      cell: 0,
+      child: 1,
+      tail: true,
+      dy: -4,
+    })
   })
 
   it('a paragraph opening in the fragment carries two lines over instead of moving whole', () => {
@@ -5363,6 +6912,34 @@ describe('computeSectionedSlicesF2 — multi-cell rows split per cell (Word row 
     expect(later.slices[1].repeatHeader).toEqual({ top: 130, height: 20 })
   })
 
+  it('a cell whose only line (a picture) cannot fit moves the whole row instead of staying empty on the first page', () => {
+    // cell 0: 5 x 20px text lines, cell 1: one 185px picture line; 100px of
+    // room holds text but no picture: Word moves the row whole (anchored
+    // picture table probe 2026-11-04), it never splits the text away from an
+    // empty picture cell
+    const rows: TableRowBox[] = [
+      { height: 100 },
+      {
+        height: 200,
+        contentBottom: 200,
+        cells: [
+          { ...linesOf(5, 20, 5), alignDy: 0, alignFrac: 0 },
+          { lines: [[5, 190]], childOf: [0], paraOf: [0], alignDy: 0, alignFrac: 0 },
+        ],
+      },
+    ]
+    const out: SliceOutputs = { rowSplits: [] }
+    const slices = computeSectionedSlicesF2([makeTableBlock(0, rows)], page, 300, out)
+    expect(slices.map((s) => [s.start, s.end])).toEqual([
+      [0, 100],
+      [100, 300],
+    ])
+    expect(out.rowSplits).toEqual([])
+    // on a fresh page the picture cell cannot move the row further: the row splits
+    const fresh = planRowSplit(rows[1], 100, 100, () => 100)
+    expect(fresh).not.toBe('nofit')
+  })
+
   it('a cell that cannot break legally moves the whole row; a fresh page still pushes it onto the continuation centered', () => {
     // cell 1: one 2-line paragraph (60px) with room for one line in the 40px
     // remainder: the widow rule holds it, and Word moves the row to page 2
@@ -5440,6 +7017,25 @@ describe('computeSectionedSlicesF2 — multi-cell rows split per cell (Word row 
     ])
   })
 
+  it('rowSplitCss finds the row on an unsliced snapshot block (no tableRows)', () => {
+    const tbl = document.createElement('table')
+    tbl.innerHTML = '<tbody><tr><td><p>a</p></td></tr><tr><td><p>b</p><p>c</p></td></tr></tbody>'
+    const para = document.createElement('p')
+    const blocks: BlockBox[] = [
+      { top: 100, height: 20, el: para },
+      { top: 100, height: 300, el: tbl },
+    ]
+    const css = rowSplitCss(
+      [{ blockTop: 100, row: 1, rules: [{ from: 200, cell: 0, child: 1, tail: true, dy: 20 }] }],
+      blocks,
+      [{ start: 0 }, { start: 200 }],
+    )
+    expect(tbl.querySelectorAll('tr')[1].dataset.pvSplit).toBe('0')
+    expect(css).toBe(
+      '.pv-page[data-pv-page="1"] .pv-content tr[data-pv-split="0"] > :nth-child(1) > :nth-child(n+2){transform:translateY(20.0px)}',
+    )
+  })
+
   it('cellLinesOf clusters same-line rects and keeps the topmost rect child/paragraph ids', () => {
     const res = cellLinesOf([
       { band: [20, 40], child: 1, para: 1 },
@@ -5507,6 +7103,73 @@ describe('vertical-text sections (sectPr w:textDirection)', () => {
     expect(specs[1].vertical!.firstOnPage).toBe(false)
     // last block: the page's flow footprint becomes min(used, L) = 180
     expect(specs[2].vertical!.marginBottomPx).toBeCloseTo(180 - 150 - L, 3)
+  })
+
+  it('a table stays upright: it hangs at the flow position, takes no room, and the blocks beside it start past it', () => {
+    const table = document.createElement('table')
+    table.className = 'doc-table'
+    const [before, beside, past] = Array.from({ length: 3 }, () => document.createElement('p'))
+    // measured with the table already out of the flow: the next block starts where it does
+    const blocks: BlockBox[] = [
+      { ...lineBlock(0, [40]), section: 0, el: before },
+      { ...lineBlock(50, [30]), section: 0, el: table },
+      { ...lineBlock(50, [100]), section: 0, el: beside },
+      { ...lineBlock(260, [20]), section: 0, el: past },
+    ]
+    const secs = [vert()]
+    const geoms = sectionGeoms(secs)
+    const W = geoms[0].contentHeight
+    const L = geoms[0].contentWidth!
+    const specs = verticalTextSpecs(
+      blocks,
+      [{ start: 0, end: 280, section: 0 }],
+      secs,
+      geoms,
+      () => ({
+        widthPx: 200,
+        leftPx: -7,
+      }),
+    )
+    const [, t, p1, p2] = specs
+    // no line length for the table: it keeps its own width
+    expect(t.widthPx).toBeUndefined()
+    // right edge at the flow position (W - 50), top at the line start
+    expect(t.dx).toBeCloseTo(W - 50 - 200 + 7, 3)
+    expect(t.dy).toBe(-50)
+    expect(t.vertical).toMatchObject({ table: { heightPx: 30 }, marginBottomPx: -30 })
+    expect(t.vertical!.insetPx).toBeUndefined()
+    // the paragraph that starts within the table's 200px begins its lines 30px in
+    expect(p1.vertical!.insetPx).toBe(30)
+    expect(p1.dx).toBeCloseTo(W - 50 - 100, 3)
+    expect(p1.vertical!.marginBottomPx).toBeCloseTo(210 - L, 3)
+    // 260 is past 50 + 200: full-length lines again
+    expect(p2.vertical!.insetPx).toBeUndefined()
+    expect(specs[0].vertical!.insetPx).toBeUndefined()
+  })
+
+  it('a second table beside the first hangs below it, and text beside both starts below both', () => {
+    const [t1, t2] = Array.from({ length: 2 }, () => {
+      const t = document.createElement('table')
+      t.className = 'doc-table'
+      return t
+    })
+    const p = document.createElement('p')
+    const blocks: BlockBox[] = [
+      { ...lineBlock(0, [30]), section: 0, el: t1 },
+      { ...lineBlock(0, [45]), section: 0, el: t2 },
+      { ...lineBlock(0, [20]), section: 0, el: p },
+    ]
+    const secs = [vert()]
+    const specs = verticalTextSpecs(
+      blocks,
+      [{ start: 0, end: 20, section: 0 }],
+      secs,
+      sectionGeoms(secs),
+      () => ({ widthPx: 150, leftPx: 0 }),
+    )
+    expect(specs[0].dy).toBe(0)
+    expect(specs[1].dy).toBe(30)
+    expect(specs[2].vertical!.insetPx).toBe(75)
   })
 
   it('measured inline extras win over the live margins when trimming the line length', () => {
@@ -5598,6 +7261,24 @@ describe('vertical-text sections (sectPr w:textDirection)', () => {
       /^\.pv-page\[data-pv-page="1"\] \.pv-content > \[data-idx="2"\]\{visibility:visible;--pv-vdx:/,
     )
     expect(rules).toHaveLength(5)
+  })
+
+  it('verticalPageCss shows an upright table on the page it starts on only, at its canvas place', () => {
+    const table = document.createElement('table')
+    table.dataset.idx = '0'
+    table.classList.add('doc-vert-table')
+    // its 40px of height reach past the page end at 100
+    const blocks: BlockBox[] = [{ ...lineBlock(80, [40]), section: 0, el: table }]
+    const slices: PageSlice[] = [
+      { start: 0, end: 100, section: 0 },
+      { start: 100, end: 200, section: 0 },
+    ]
+    const secs = [vert()]
+    const rules = verticalPageCss(blocks, slices, secs, sectionGeoms(secs)).split('\n')
+    expect(rules).toContain(
+      '.pv-page[data-pv-page="0"] .pv-content > [data-idx="0"]{visibility:visible;}',
+    )
+    expect(rules.filter((r) => r.includes('[data-idx="0"]'))).toHaveLength(1)
   })
 })
 
@@ -5897,6 +7578,48 @@ describe('page-bottom fit: the last line needs only its single-spacing extent (l
     }
   })
 
+  it('lineLeadPx of a protected field block reads the inner TOC line rule', () => {
+    const el = document.createElement('div')
+    el.className = 'doc-protected doc-protected-field doc-protected-field-toc'
+    el.style.lineHeight = '20px'
+    const toc = document.createElement('div')
+    toc.className = 'doc-toc-line'
+    toc.style.lineHeight = '30px'
+    toc.style.setProperty('--doc-line-mult', '1.5')
+    el.appendChild(toc)
+    document.body.appendChild(el)
+    try {
+      expect(lineLeadPx(el)).toBeCloseTo(10, 5)
+    } finally {
+      el.remove()
+    }
+  })
+
+  it('lineLeadPx of an exact-rule TOC entry is 0 despite an inherited auto multiple', () => {
+    const el = document.createElement('div')
+    el.className = 'doc-protected doc-protected-field doc-protected-field-toc'
+    el.style.setProperty('--doc-line-mult', '1.5')
+    const spec = renderFieldSpec({
+      kind: 'tocLine',
+      left: 'Heading',
+      right: '3',
+      lineRule: 'exact',
+      lineRawTwips: 240,
+    } as FieldDisplay) as [string, Record<string, string>]
+    const toc = document.createElement('div')
+    toc.className = spec[1].class
+    toc.setAttribute('style', spec[1].style)
+    toc.style.lineHeight = '30px'
+    el.appendChild(toc)
+    document.body.appendChild(el)
+    try {
+      expect(spec[1].style).toContain('--doc-line-fixed:1')
+      expect(lineLeadPx(el)).toBe(0)
+    } finally {
+      el.remove()
+    }
+  })
+
   it('lineLeadPx of a picture paragraph is its bottom padding past the effectExtent', () => {
     const el = document.createElement('div')
     el.className = 'doc-protected doc-img-para'
@@ -6159,5 +7882,52 @@ describe('lifted floats', () => {
   it('an unlifted float that does not fit still turns the page', () => {
     const blocks = [block(0, 600), block(600, 380, { floated: true }), block(600, 50)]
     expect(computePageSlices(blocks, 700, 650).length).toBe(2)
+  })
+})
+
+describe('sectionGeoms — numbering restart parity under evenAndOddHeaders', () => {
+  const sec = (over: Partial<SectionInfo>): SectionInfo =>
+    ({
+      settings: {
+        pageWidth: 11904,
+        pageHeight: 16838,
+        orientation: 'portrait',
+        marginTop: 732,
+        marginRight: 1945,
+        marginBottom: 726,
+        marginLeft: 1988,
+        pageBorder: false,
+        columns: 1,
+      },
+      startType: 'nextPage',
+      firstBlockIndex: 0,
+      lastBlockIndex: 0,
+      sectPrXml: '',
+      titlePg: false,
+      headerRefs: {},
+      footerRefs: {},
+      ...over,
+    }) as SectionInfo
+
+  it('flags an odd/even restart only with evenAndOddHeaders on and a nextPage start', () => {
+    const secs = [
+      sec({}),
+      sec({ pageNumberStart: 1 }),
+      sec({ pageNumberStart: 2 }),
+      sec({ pageNumberStart: 3, startType: 'continuous' }),
+      sec({}),
+    ]
+    const on = sectionGeoms(secs, undefined, true)
+    expect(on.map((g) => g.numberingParity)).toEqual([
+      undefined,
+      'oddPage',
+      'evenPage',
+      undefined,
+      undefined,
+    ])
+    expect(sectionGeoms(secs).every((g) => g.numberingParity === undefined)).toBe(true)
+    expect(sectionGeoms([sec({ pageNumberStart: 1 })], undefined, true)[0].numberingParity).toBe(
+      undefined,
+    )
   })
 })

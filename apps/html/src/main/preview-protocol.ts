@@ -1,4 +1,8 @@
-import { DOCX_MEDIA_SCHEME_PRIVILEGE, RENDERER_SCHEME_PRIVILEGE } from '@genoffice/electron-utils'
+import {
+  DOCX_MEDIA_SCHEME_PRIVILEGE,
+  SLIDE_MEDIA_SCHEME_PRIVILEGE,
+  RENDERER_SCHEME_PRIVILEGE,
+} from '@genoffice/electron-utils'
 import { protocol } from 'electron'
 import { ASSET_SCHEME, PREVIEW_SCHEME, buildPreviewDocument } from './preview-document'
 
@@ -11,6 +15,7 @@ export function registerPrivilegedSchemes(): void {
   protocol.registerSchemesAsPrivileged([
     RENDERER_SCHEME_PRIVILEGE,
     DOCX_MEDIA_SCHEME_PRIVILEGE,
+    SLIDE_MEDIA_SCHEME_PRIVILEGE,
     {
       scheme: PREVIEW_SCHEME,
       privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
@@ -29,7 +34,9 @@ export function registerPrivilegedSchemes(): void {
 }
 
 export function registerPreviewProtocol(
-  resolve: (webContentsId: number) => { text: string; baseHref: string | null } | null,
+  resolve: (
+    webContentsId: number,
+  ) => { text: string; baseHref: string | null; bytes?: Uint8Array } | null,
 ): void {
   protocol.handle(PREVIEW_SCHEME, (request) => {
     let host: string
@@ -41,7 +48,8 @@ export function registerPreviewProtocol(
     const match = /^view-(\d+)$/.exec(host)
     const entry = match ? resolve(Number(match[1])) : null
     if (!entry) return new Response(null, { status: 404 })
-    return new Response(buildPreviewDocument(entry.text, entry.baseHref), {
+    const body = entry.bytes ?? buildPreviewDocument(entry.text, entry.baseHref)
+    return new Response(body as BodyInit, {
       headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
     })
   })

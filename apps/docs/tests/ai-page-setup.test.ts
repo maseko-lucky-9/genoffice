@@ -11,7 +11,14 @@ import {
   type AiPageSetupAccess,
   type ResolvedPageSetup,
 } from '../src/renderer/ai/page-setup'
-import { patchPendingSectPr, sectionIndexAtBlock } from '../src/renderer/ai/pending-sections'
+import {
+  breakStandsBetweenFileBlocks,
+  dropRemovedPendingSections,
+  patchPendingSectPr,
+  pendingSectionAt,
+  rewritePendingSectPrs,
+  sectionIndexAtBlock,
+} from '../src/renderer/ai/pending-sections'
 import { buildDocContext } from '../src/renderer/ai/protocol'
 import { executeTool, markDocSeen } from '../src/renderer/ai/tools'
 
@@ -323,5 +330,160 @@ describe('unsaved section breaks', () => {
     expect(patchPendingSectPr(editor, sections, 1, LETTER_SECT_PR)).toBe(false)
     editor.commands.deleteRange({ from: 0, to: editor.state.doc.content.size })
     expect(patchPendingSectPr(editor, sections, 0, LETTER_SECT_PR)).toBe(false)
+  })
+
+  it('a break inserted after a block closes a section owning the blocks up to it', () => {
+    const editor = createEditor(['a', 'b', null, 'c'])
+    const owner = sectionFromSectPr(LETTER_SECT_PR, 0, 2)
+    const created = pendingSectionAt(editor.state.doc, owner, 1, LETTER_SECT_PR)
+    expect(created).toMatchObject({ pendingBreak: true, firstBlockIndex: 0, lastBlockIndex: 1 })
+    const sections = [created, { ...owner, firstBlockIndex: 2 }]
+    const owners = [0, 1, 2, 3].map((i) => sectionIndexAtBlock(editor.state.doc, sections, i))
+    expect(owners).toEqual([0, 0, 0, 1])
+  })
+
+  it('a whole-document page setup reaches unsaved sections through their break paragraphs', () => {
+    const editor = createEditor(['a', 'b', null, 'c', 'd', null, 'e', 'f'])
+    const sections = pendingSections()
+    const landscape = (xml: string) =>
+      xml.replace('<w:pgSz w:w="12240" w:h="15840"/>', '<w:pgSz w:w="15840" w:h="12240"/>')
+    const next = rewritePendingSectPrs(editor, sections, (s) => landscape(s.sectPrXml))
+    expect(genXmlAt(editor, 2)).toContain('<w:pgSz w:w="15840" w:h="12240"/>')
+    expect(genXmlAt(editor, 5)).toContain('<w:pgSz w:w="15840" w:h="12240"/>')
+    expect(next.map((s) => s.sectPrXml.includes('w:w="15840"'))).toEqual([true, true, false])
+    const owners = [0, 3, 6].map((i) => sectionIndexAtBlock(editor.state.doc, next, i))
+    expect(owners).toEqual([0, 1, 2])
+  })
+
+  it('an unsaved break undone or deleted takes its section out of the model', () => {
+    const sections = pendingSections()
+    sections[0] = { ...sections[0]!, startType: 'continuous' }
+    const intact = createEditor(['a', 'b', null, 'c', 'd', null, 'e', 'f'])
+    expect(dropRemovedPendingSections(intact.state.doc, sections)).toBeNull()
+
+    const undone = createEditor(['a', 'b', 'c', 'd', null, 'e', 'f'])
+    const live = dropRemovedPendingSections(undone.state.doc, sections)
+    expect(live?.dropped).toEqual([0])
+    expect(live?.sections).toHaveLength(2)
+    expect(live?.sections[0]).toMatchObject({
+      pendingBreak: true,
+      firstBlockIndex: 0,
+      lastBlockIndex: 3,
+      startType: 'continuous',
+    })
+  })
+
+  describe('between the halves of a split paragraph', () => {
+    const breakBlock = {
+      type: 'docProtected',
+      attrs: {
+        docxIndex: null,
+        blockType: 'passthrough',
+        label: 'Section break paragraph',
+        previewText: '',
+        genXml: `<w:p><w:pPr>${LETTER_SECT_PR}</w:pPr></w:p>`,
+      },
+    }
+    /** `[docxIndex, text]` paragraphs, `null` an unsaved section-break paragraph */
+    const open = (blocks: Array<[number | null, string] | null>): Editor => {
+      const editor = new Editor({
+        element: document.createElement('div'),
+        extensions: editorExtensions,
+        content: {
+          type: 'doc',
+          content: blocks.map((b) =>
+            b === null
+              ? breakBlock
+              : {
+                  type: 'docParagraph',
+                  attrs: { docxIndex: b[0] },
+                  content: [{ type: 'text', text: b[1] }],
+                },
+          ),
+        },
+      })
+      editors.add(editor)
+      return editor
+    }
+    const owners = (editor: Editor, sections: SectionInfo[]) =>
+      Array.from({ length: editor.state.doc.childCount }, (_v, i) =>
+        sectionIndexAtBlock(editor.state.doc, sections, i),
+      )
+
+    it("Enter leaves both halves with the paragraph's docxIndex", () => {
+      const editor = open([[3, 'alphabeta']])
+      editor.chain().setTextSelection(6).splitBlock().run()
+      const halves = [0, 1].map((i) => editor.state.doc.child(i))
+      expect(halves.map((n) => n.textContent)).toEqual(['alpha', 'beta'])
+      expect(halves.map((n) => n.attrs.docxIndex)).toEqual([3, 3])
+    })
+
+    it('the break closes a section the half before it is in, and the half after it is not', () => {
+      const editor = open([[0, 'one'], [0, 'two'], null, [0, 'three'], [null, 'typed'], [1, 'end']])
+      const owner = sectionFromSectPr(LETTER_SECT_PR, 0, 1)
+      const created = pendingSectionAt(editor.state.doc, owner, 1, LETTER_SECT_PR)
+      expect(created).toMatchObject({ pendingBreak: true, lastBlockIndex: 0 })
+      const sections = [created, { ...owner, firstBlockIndex: 1 }]
+      expect(owners(editor, sections)).toEqual([0, 0, 0, 1, 1, 1])
+      expect(dropRemovedPendingSections(editor.state.doc, sections)).toBeNull()
+    })
+
+    it("a document of one paragraph split throughout keeps each break's section", () => {
+      const editor = open([[0, 'one'], null, [0, 'two'], null, [0, 'three']])
+      const sections: SectionInfo[] = [
+        { ...sectionFromSectPr(LETTER_SECT_PR, 0, 0), pendingBreak: true },
+        { ...sectionFromSectPr(LETTER_SECT_PR, 1, 0), pendingBreak: true },
+        sectionFromSectPr(LETTER_SECT_PR, 1, 0),
+      ]
+      expect(owners(editor, sections)).toEqual([0, 0, 1, 1, 2])
+      expect(dropRemovedPendingSections(editor.state.doc, sections)).toBeNull()
+
+      const undone = open([[0, 'one'], null, [0, 'two'], [0, 'three']])
+      const live = dropRemovedPendingSections(undone.state.doc, sections)
+      expect(live?.dropped).toEqual([1])
+      expect(owners(undone, live!.sections)).toEqual([0, 0, 1, 1])
+    })
+
+    it('a break stays unsaved only between blocks the file tells apart', () => {
+      const editor = open([
+        [0, 'one'],
+        [0, 'two'],
+        [1, 'three'],
+        [null, 'typed'],
+        [2, 'end'],
+      ])
+      const stands = (i: number) => breakStandsBetweenFileBlocks(editor.state.doc, i)
+      // not between the halves of a split paragraph, in front of a block made in this session, or at the end
+      expect([0, 1, 2, 3, 4].map(stands)).toEqual([false, true, false, true, false])
+    })
+
+    it('the break undone takes its section out of the model', () => {
+      const undone = open([
+        [0, 'one'],
+        [0, 'two'],
+        [0, 'three'],
+        [1, 'end'],
+      ])
+      const sections: SectionInfo[] = [
+        { ...sectionFromSectPr(LETTER_SECT_PR, 0, 0), pendingBreak: true, startType: 'evenPage' },
+        { ...sectionFromSectPr(LETTER_SECT_PR, 1, 1), startType: 'continuous' },
+      ]
+      const live = dropRemovedPendingSections(undone.state.doc, sections)
+      expect(live?.dropped).toEqual([0])
+      expect(live?.sections).toHaveLength(1)
+      expect(live?.sections[0]).toMatchObject({ firstBlockIndex: 0, startType: 'evenPage' })
+      expect(live?.sections[0]?.pendingBreak).toBeUndefined()
+    })
+  })
+
+  it('a break is told by its position: a stale sectPr or a deleted neighbour keeps the section', () => {
+    const editor = createEditor(
+      ['a', 'b', null, 'c', 'd', null, 'e', 'f'],
+      applySectionStartType(LETTER_SECT_PR, 'continuous'),
+    )
+    const b = editor.state.doc.child(0).nodeSize
+    editor.commands.deleteRange({ from: b, to: b + editor.state.doc.child(1).nodeSize })
+    expect(editor.state.doc.childCount).toBe(7)
+    expect(dropRemovedPendingSections(editor.state.doc, pendingSections())).toBeNull()
   })
 })

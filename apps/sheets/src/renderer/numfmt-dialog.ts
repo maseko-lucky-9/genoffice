@@ -2,6 +2,8 @@ import { numfmt } from '@univerjs/core'
 
 import { getSystemShortDate } from '@genoffice/xlsx-gateway/shared/short-date'
 
+import { numfmtDisplayLocale } from './number-separators'
+
 /// Model behind the Format Cells → Number tab: category + sub-options ⇄
 /// OOXML pattern. The ribbon's category dropdown (number-format.ts) derives
 /// its representative patterns from the same builders.
@@ -56,6 +58,8 @@ export const DATE_PATTERNS: readonly string[] = [
   'yyyy-mm-dd',
   'yyyy/m/d',
   'm/d/yyyy',
+  'd/m/yyyy',
+  'dd/mm/yyyy',
   'd-mmm-yy',
   'mmm-yy',
   'mmmm d, yyyy',
@@ -69,7 +73,7 @@ export const DATE_PATTERNS: readonly string[] = [
 /// applied by the ribbon's Short Date category classifies as Date.
 export function datePatterns(): readonly string[] {
   const system = getSystemShortDate()
-  return DATE_PATTERNS.includes(system) ? DATE_PATTERNS : [system, ...DATE_PATTERNS]
+  return [system, ...DATE_PATTERNS.filter((pattern) => pattern !== system)]
 }
 
 export const TIME_PATTERNS: readonly string[] = [
@@ -230,7 +234,10 @@ export function numfmtOptionsOf(pattern: string): NumfmtOptions {
 
 export function numfmtPreview(pattern: string, value: number | string): string {
   try {
-    return numfmt.format(pattern || 'General', value, { throws: false })
+    return numfmt.format(pattern || 'General', value, {
+      throws: false,
+      locale: numfmtDisplayLocale(),
+    })
   } catch {
     return typeof value === 'string' ? value : String(value)
   }
@@ -247,6 +254,16 @@ export function todaySerial(now = new Date()): number {
     now.getSeconds(),
   )
   return utc / 86400000 + 25569
+}
+
+/// Date previews need a day over 12, or 10/12 and 12/10 read the same and the
+/// m/d vs d/m pattern rows become indistinguishable; early in the month
+/// "today" shifts two weeks ahead (never leaving the month) to keep the
+/// day/month order visible.
+export function previewSerial(now = new Date()): number {
+  const shifted = new Date(now)
+  if (shifted.getDate() <= 12) shifted.setDate(shifted.getDate() + 14)
+  return todaySerial(shifted)
 }
 
 /// Preview value: the anchor cell's number when there is one, else a

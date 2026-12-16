@@ -4,6 +4,7 @@
  * Used by both the App component (App.tsx) and the module-level sync
  * helpers (univer-sync.ts).
  */
+import type { SheetPasswordHash } from '@genoffice/xlsx-gateway/gateway/xlsx-protection-hash'
 import type { SheetProtectionInfo } from './sheet-protection'
 import { BorderType, LocalUndoRedoService, Worksheet, type IRange } from '@univerjs/core'
 import { SheetInterceptorService } from '@univerjs/sheets'
@@ -54,11 +55,8 @@ export async function runAfterCellEditorCommit(
 export type WrapMeasureCoverage = Array<readonly [number, number]>
 
 export interface LazyWorkbookState {
-  /// Mutable only in its `sessionId`: a sidecar crash drops the session
-  /// server-side, and recovery re-opens the file to adopt a live one
-  /// (see recoverSidecarSession in univer-sync.ts). Every read site reads
-  /// `state.file.sessionId` at call time, so swapping it here re-points the
-  /// whole workbook at the new session without threading a second id through.
+  /// Replaced when progressive counts arrive or a recovered sidecar session
+  /// takes over. Range requests read the current sessionId from here.
   file: WorkbookFile
   readonly generation: number
   readonly loadedRanges: Map<string, IRange>
@@ -91,7 +89,13 @@ export interface LazyWorkbookState {
   /// conditional formatting / filters / validations were not yet available,
   /// so an already-loaded range must not satisfy the next load request.
   readonly decorationsPendingSheets: Set<string>
-  /// File-side worksheet protection, known once a sheet finishes indexing.
+  readonly metadataScanFailedSheets?: Set<string>
+  onMetadataScanFailed?(sheetId: string): void
+  /// Refresh the view once a progressively opened sheet has its full file state.
+  onProgressiveSheetReady?(sheetId: string): void
+  onProgressiveCountsChanged?(recalcFitsBudget: boolean): void
+  readonly deferredSparklines?: Map<string, WorkbookFile['sheets'][number]['sparklines']>
+  /// File-side worksheet protection, delivered at open by the current sidecar.
   readonly sheetProtections: Map<string, SheetProtectionInfo>
   /// File-side manual page breaks (0-based index of the row/column after the
   /// break, file coordinates), known once a sheet finishes indexing.
@@ -99,16 +103,23 @@ export interface LazyWorkbookState {
   /// File-side saved print settings (pageSetup / margins / headerFooter),
   /// known once a sheet finishes indexing.
   readonly sheetFilePageSetups: Map<string, WorkbookPagePrintSettings>
-  /// File-side allow-edit ranges, known once a sheet finishes indexing.
+  /// File-side allow-edit ranges, delivered at open by the current sidecar.
   readonly sheetProtectedRanges: Map<
     string,
-    { name: string; sqref: string; hasPassword: boolean }[]
+    {
+      name: string
+      sqref: string
+      hasPassword: boolean
+      password?: SheetPasswordHash
+    }[]
   >
   /// Defined names the Univer engine rejected at install — preserved verbatim
   /// by the declarative defined-names save.
   readonly uninstalledDefinedNames: Set<string>
   readonly hyperlinkTargets: Map<string, Map<string, string>>
   readonly frozenStripKeys: Map<string, string>
+  /// Same bookkeeping for the frozen ROW strip (loadFrozenRowStrip).
+  readonly frozenRowStripKeys: Map<string, string>
   /// Where each sheet's filter button came from: the worksheet's own
   /// autoFilter (saveable) or a table part (whose filter lives in the table
   /// XML — editing it is blocked).
@@ -124,7 +135,7 @@ export interface LazyWorkbookState {
   readonly showFormulaSheets: Set<string>
   /// Small workbooks are fully loaded with formulas handed to Univer's engine
   /// for live recalculation; large ones stream cached values only.
-  readonly formulaMode: boolean
+  formulaMode: boolean
   readonly editJournal: EditJournal
   /// preloadRunning: preloadEntireWorkbook is filling the model — viewport
   /// loads must not evict installed rows or shrink loadedRanges meanwhile.
@@ -134,6 +145,8 @@ export interface LazyWorkbookState {
   /// viewport eviction) so the engine recalculates them live.
   readonly closure: {
     status: 'idle' | 'pending' | 'active' | 'unavailable'
+    /// Progressive workbooks settle each visited sheet and its precedents.
+    bySheet?: Map<string, 'pending' | 'active' | 'unavailable'>
     readonly pinned: Map<string, Map<string, PinnedClosureCell>>
   }
   /// Formula text per sheet ('row:col', file coordinates) harvested from
@@ -171,13 +184,24 @@ export interface LazyWorkbookState {
     generation: number
     /// consecutive engine failures; a success resets it
     failures: number
+    /// Budget based on the current file size and grid extent.
+    engineOverBudget: boolean
     /// a sheet's formula list came back truncated (>100k formulas): a cold
     /// IronCalc import of such a workbook grinds for minutes and gigabytes,
     /// so the engine fallback is off for the session — cached values stand
     /// (unless the file has none: see truncatedIndexRetiresEngine)
-    engineOverBudget: boolean
+    formulaIndexRetired?: boolean
     readonly formulaCells: Map<string, ReadonlySet<number>>
     readonly overlay: Map<string, Map<string, PinnedClosureCell>>
+    /// Sheets whose latest engine run had to keep at least one cached value
+    /// (the model lacks a function or reference, so every value derived from
+    /// the gap is suspect): the save must not refresh cached <v>s from such
+    /// an overlay — the file's own results are Excel's and stay authoritative.
+    readonly incompleteRuns: Set<string>
+    /// Values the external-links panel applied: a fresh sidecar computation,
+    /// not engine output. Kept out of `overlay` so an incomplete engine run
+    /// cannot release them, and a save counts them as pending work.
+    readonly externalOverlay: Map<string, Map<string, PinnedClosureCell>>
     /// per-sheet: viewport row the last SUCCESSFUL overlay window was
     /// anchored at and whether it covered every formula band; a partial
     /// window re-anchors when the user scrolls far from it. Written only

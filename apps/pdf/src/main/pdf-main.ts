@@ -1,6 +1,5 @@
 import {
-  constants,
-  copyFileSync,
+  constants as fsConstants,
   existsSync,
   linkSync,
   readFileSync,
@@ -10,13 +9,14 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { readFile, stat, writeFile } from 'node:fs/promises'
-import { userInfo } from 'node:os'
+import { copyFile, mkdtemp, open, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { BrowserWindow, WebContentsView, app, dialog, ipcMain, shell } from 'electron'
 import type { WebContents } from 'electron'
 import {
   buildPrintableHtml,
+  configuredAuthorName,
+  readPdfDefaultZoom,
   configuredDefaultSaveDir,
   contextMenuLabels,
   installContextMenu,
@@ -30,8 +30,40 @@ import {
 } from '@genoffice/electron-utils'
 import { createI18n, getUiLang } from '@genoffice/i18n'
 import { generateImageTool, documentMediaRoots } from '@genoffice/ai-search'
-import { PDF_CHANNELS } from '../shared/ipc'
-import { printJobOptions } from '@genoffice/electron-utils/print-job'
+import { PDF_CHANNELS, PDF_READ_CHUNK_BYTES } from '../shared/ipc'
+import { printJobOptions, printOutcome } from '@genoffice/electron-utils/print-job'
+import {
+  printFileViaCups,
+  printPdfViaCups,
+  printToPdfOptionsFor,
+} from '@genoffice/electron-utils/print-cups'
+import {
+  DRIVER_OPTION_NAMES,
+  queryPrinterOptions,
+  queueHasDuplex,
+} from '@genoffice/electron-utils/printer-options'
+import { copyFileExclusiveSync } from '@genoffice/electron-utils/copy-file'
+
+/** 1-based file page positions for the lp `-P` page-list: integers within a
+ * real document's reach, undefined = the whole document. Anything else is
+ * dropped wholesale — a half-valid list would silently print the wrong
+ * subset. */
+function validPrintPages(pages: unknown): number[] | undefined {
+  if (pages === undefined) return undefined
+  if (!Array.isArray(pages) || pages.length === 0 || pages.length > 100_000) return undefined
+  const clean = pages.filter((n) => typeof n === 'number' && Number.isInteger(n) && n >= 1)
+  return clean.length === pages.length ? clean : undefined
+}
+import { CertificateEncryptionError, WrongPasswordError, decryptDocument } from './pdf-crypt'
+import { hasXfaMarker } from '../shared/xfa-marker'
+import { scanFile } from './file-scan'
+import { imposePrintFile } from './print-imposition'
+import {
+  defaultPrinterName,
+  queryPaperSizes,
+  standardPapers,
+} from '@genoffice/electron-utils/paper-sizes'
+import { sanitizePrintLayout } from '../shared/print-layout'
 import { buildExportImagePaths, hasValidExportPageNumbers } from './export-images'
 import type {
   ExportImagesRequest,
@@ -50,6 +82,9 @@ import type {
   PagePreviewRequest,
   ReplacePagesRequest,
   ReplacePagesResult,
+  RestoreFileRequest,
+  RestoreFileResult,
+  SnapshotFileResult,
   SetPageSizeRequest,
   SetPageSizeResult,
   SplitPagesRequest,
@@ -66,6 +101,8 @@ import type {
   ValidateTextEditsRequest,
 } from '../shared/ipc'
 import type {
+  CertificateErrorCode,
+  CertificateInfo,
   InspectCertificateResult,
   ListSystemCertificatesResult,
   PdfSignatureInfo,
@@ -74,21 +111,28 @@ import type {
   SignWithCertificateResult,
   SignaturePosition,
 } from '../shared/ipc'
+import { atomicCopyFile } from '@genoffice/electron-utils/atomic-write'
 import { writePdfAtomically } from './atomic-write'
 import {
-  cropPagesBytes,
+  carriesOldVersions,
+  cropPagesIn,
+  editPdfFile,
   extractPagesBytes,
   insertBlankPageBytes,
-  insertPdfBytes,
+  insertPdfIn,
+  loadPdfFile,
   mergePagesBytes,
   mergePdfBytes,
-  readStaticFormFills,
-  replacePagesBytes,
+  readStaticFormFillsAt,
+  replacePagesIn,
   savePdfToPath,
-  setPageSizeBytes,
+  setPageSizeIn,
   splitPagesBytes,
   splitPdfBytes,
 } from './save-pdf'
+import { readPdfText } from './read-text'
+import { shrinkDocument } from './pdf-shrink'
+import { PDFDocument } from 'pdf-lib'
 import {
   addSignature,
   isSignatureData,
@@ -98,14 +142,11 @@ import {
 } from './signature-store'
 import { uniqueGeneratedPdfPath } from './generated-output'
 import { validateRedactionRegions } from './redaction'
-import { SignError, inspectCertificate, openCertificate, signPdf } from './pdf-sign'
-import { readPdfSignatures } from './pdf-signatures'
-import {
-  SystemStoreError,
-  exportSystemCertificate,
-  listSystemCertificates,
-} from './system-certificates'
-import type { ExportedIdentity, SystemCertificateRef } from './system-certificates'
+import { SignError, openCertificate, openExternalCertificate, signPdf } from './pdf-sign'
+import type { ExternalSigner, SignPdfOptions } from './pdf-sign'
+import { readPdfSignaturesAt } from './pdf-signatures'
+import { SystemStoreError, openSystemSigner, listSystemCertificates } from './system-certificates'
+import type { SystemCertificateRef, SystemIdentity } from './system-certificates'
 
 const tDlg = createI18n({
   zh: {
@@ -170,6 +211,48 @@ const tDlg = createI18n({
     btnSave: 'Lưu',
     btnDontSave: 'Không lưu',
     btnCancel: 'Hủy',
+  },
+  tr: {
+    dlgExportImages: 'Görselleri klasöre aktar',
+    dlgExtract: 'Sayfaları PDF olarak ayıkla',
+    dlgInsert: 'İçe aktarılacak bir PDF seçin',
+    dlgSplit: "PDF'yi klasöre böl",
+    dlgMerge: 'Birleştirilecek PDF dosyalarını seçin',
+    dlgMergeSave: "Birleştirilmiş PDF'yi farklı kaydet",
+    dlgMergePages: 'Birleştirilmiş sayfaları farklı kaydet',
+    dlgReplace: 'Yerine konacak bir PDF seçin',
+    dlgSplitPages: 'Bölünmüş sayfaları farklı kaydet',
+    dlgRedactCopy: 'Karartılmış kopyayı farklı kaydet',
+    dlgPickCertificate: 'Sertifika dosyası seçin',
+    dlgSignedCopy: 'İmzalı kopyayı farklı kaydet',
+    filterCertificate: 'Sertifika dosyaları (.p12, .pfx)',
+    filterPdf: 'PDF belgeleri',
+    closeUnsavedMsg: 'Bu PDF kaydedilmemiş değişiklikler içeriyor.',
+    closeUnsavedDetail: 'Kapatmadan önce değişiklikleri kaydetmek istiyor musunuz?',
+    btnSave: 'Kaydet',
+    btnDontSave: 'Kaydetme',
+    btnCancel: 'İptal',
+  },
+  hu: {
+    dlgExportImages: 'Képek exportálása mappába',
+    dlgExtract: 'Oldalak kinyerése PDF-ként',
+    dlgInsert: 'Importálandó PDF kiválasztása',
+    dlgSplit: 'PDF felosztása mappába',
+    dlgMerge: 'Egyesítendő PDF-fájlok kiválasztása',
+    dlgMergeSave: 'Egyesített PDF mentése másként',
+    dlgMergePages: 'Egyesített oldalak mentése másként',
+    dlgReplace: 'Helyettesítő PDF kiválasztása',
+    dlgSplitPages: 'Felosztott oldalak mentése másként',
+    dlgRedactCopy: 'Kitakart másolat mentése másként',
+    dlgPickCertificate: 'Tanúsítványfájl kiválasztása',
+    dlgSignedCopy: 'Aláírt másolat mentése másként',
+    filterCertificate: 'Tanúsítványfájlok (.p12, .pfx)',
+    filterPdf: 'PDF-dokumentumok',
+    closeUnsavedMsg: 'A PDF-ben mentetlen módosítások vannak.',
+    closeUnsavedDetail: 'Mented a módosításokat a bezárás előtt?',
+    btnSave: 'Mentés',
+    btnDontSave: 'Ne mentsd',
+    btnCancel: 'Mégse',
   },
   ja: {
     dlgExportImages: '画像をフォルダに書き出す',
@@ -720,7 +803,7 @@ export function setPdfRedactionSavedHook(hook: (wc: WebContents, path: string) =
 /** Certificate files the user picked in this view, by opaque id; the renderer never learns the path */
 type CertEntry =
   | { kind: 'file'; path: string }
-  | { kind: 'system'; ref: SystemCertificateRef; identity?: ExportedIdentity }
+  | { kind: 'system'; ref: SystemCertificateRef; identity?: SystemIdentity }
 const certEntriesByWc = new Map<number, Map<string, CertEntry>>()
 
 const certEntryOf = (wcId: number, id: unknown): CertEntry | undefined =>
@@ -739,15 +822,47 @@ function releaseCertEntry(entry: CertEntry | undefined): void {
   if (entry?.kind === 'system') delete entry.identity
 }
 
-/** PKCS#12 bytes and the password to open them; for a system identity both come from the store export */
+/** What signs: PKCS#12 bytes with their password, or an OS store that signs in place */
+type CertMaterial =
+  { kind: 'p12'; p12: Uint8Array; password: string } | { kind: 'in-place'; signer: ExternalSigner }
+
 async function certMaterial(
   entry: CertEntry,
   password: string,
   storePassword?: string,
-): Promise<{ p12: Uint8Array; password: string }> {
-  if (entry.kind === 'file') return { p12: await readCertificateFile(entry.path), password }
-  entry.identity ??= await exportSystemCertificate(entry.ref, storePassword)
+): Promise<CertMaterial> {
+  if (entry.kind === 'file')
+    return { kind: 'p12', p12: await readCertificateFile(entry.path), password }
+  entry.identity ??= await openSystemSigner(entry.ref, storePassword)
   return entry.identity
+}
+
+/** Decrypt a PKCS#12 once, or read the chain an OS store reports; the key itself is never read for the latter */
+function openMaterial(material: CertMaterial):
+  | { ok: false; error: CertificateErrorCode }
+  | {
+      ok: true
+      info: CertificateInfo[]
+      sign: Pick<SignPdfOptions, 'loaded' | 'p12' | 'password' | 'external'>
+    } {
+  if (material.kind === 'in-place') {
+    const opened = openExternalCertificate(material.signer)
+    return opened.ok
+      ? {
+          ok: true,
+          info: opened.info,
+          sign: { external: { signer: material.signer, loaded: opened.loaded } },
+        }
+      : opened
+  }
+  const opened = openCertificate(material.p12, material.password)
+  return opened.ok
+    ? {
+        ok: true,
+        info: opened.info,
+        sign: { loaded: opened.loaded, p12: material.p12, password: material.password },
+      }
+    : opened
 }
 
 const MAX_CERTIFICATE_FILE_BYTES = 4 * 1024 * 1024
@@ -816,6 +931,11 @@ function parseSignOptions(request: SignWithCertificateRequest): {
     }
   }
   return out
+}
+
+/** Whether a Save As of this file is written out whole even with nothing pending */
+export function pdfCarriesOldVersions(path: string): boolean {
+  return carriesOldVersions(path)
 }
 
 export function pdfIsDirty(webContentsId: number): boolean {
@@ -891,7 +1011,7 @@ export interface NoClobberFileOps {
 
 const defaultNoClobberFileOps: NoClobberFileOps = {
   link: linkSync,
-  copyExclusive: (source, target) => copyFileSync(source, target, constants.COPYFILE_EXCL),
+  copyExclusive: copyFileExclusiveSync,
   unlink: unlinkSync,
   identity: (path) => {
     const stats = statSync(path, { bigint: true })
@@ -1017,7 +1137,7 @@ function requestRendererSave(contents: WebContents, flushAll: boolean): Promise<
     const timer = setTimeout(() => {
       closeSaveWaiters.delete(contents.id)
       resolve(false)
-    }, 120_000)
+    }, 600_000)
     closeSaveWaiters.set(contents.id, (ok) => {
       clearTimeout(timer)
       resolve(ok)
@@ -1065,7 +1185,7 @@ export function requestPdfSaveAs(contents: WebContents, targetPath: string): Pro
     const timer = setTimeout(() => {
       saveAsWaiters.delete(wcId)
       done(false)
-    }, 120_000)
+    }, 600_000)
     saveAsWaiters.set(wcId, (ok) => {
       clearTimeout(timer)
       done(ok)
@@ -1144,30 +1264,156 @@ function registerPdfIpc(): void {
 
   ipcMain.handle(PDF_CHANNELS.consumePending, (e) => openPathByWc.get(e.sender.id) ?? null)
 
-  ipcMain.handle(PDF_CHANNELS.getUsername, () => {
-    try {
-      return userInfo().username
-    } catch {
-      return ''
-    }
-  })
+  ipcMain.handle(PDF_CHANNELS.getUsername, (): string => configuredAuthorName(app))
+  ipcMain.handle(PDF_CHANNELS.getDefaultZoom, () =>
+    readPdfDefaultZoom(join(app.getPath('userData'), 'app-settings.json')),
+  )
 
   ipcMain.handle(PDF_CHANNELS.printers, async (e) => {
     const printers = await e.sender.getPrintersAsync()
     return printers.map((p) => ({ name: p.name, displayName: p.displayName || p.name }))
   })
 
-  ipcMain.handle(PDF_CHANNELS.print, (e, job: unknown) => {
+  ipcMain.handle(PDF_CHANNELS.print, async (e, job: unknown) => {
     const opts = printJobOptions(job)
     // the renderer's print stylesheet already lays one rasterized page per sheet
+    if (process.platform === 'darwin' && opts.silent) {
+      // Chromium's silent print on macOS can drop the job outright — no queue
+      // entry, no callback error (genoffice#2347). Route through CUPS:
+      // printToPDF bakes the sheets at the document's own paper size (the
+      // renderer measured it), and lp spools a real, diagnosable job.
+      const printed = await e.sender.printToPDF(
+        printToPdfOptionsFor({
+          marginsIn: { top: 0, bottom: 0, left: 0, right: 0 },
+          ...(opts.pageSizeIn
+            ? { widthIn: opts.pageSizeIn.width, heightIn: opts.pageSizeIn.height }
+            : {}),
+        }),
+      )
+      return printPdfViaCups(printed, opts)
+    }
     return new Promise<{ ok: boolean; error?: string }>((resolve) => {
       e.sender.print({ margins: { marginType: 'none' }, ...opts }, (success, failureReason) => {
-        resolve({
-          ok: success,
-          ...(failureReason && !/cancel/i.test(failureReason) ? { error: failureReason } : {}),
-        })
+        resolve(printOutcome(success, failureReason, opts.silent))
       })
     })
+  })
+
+  ipcMain.handle(PDF_CHANNELS.printFile, async (e, request: unknown) => {
+    if (typeof request !== 'object' || request === null) {
+      throw new Error('pdf: malformed print-file request')
+    }
+    const req = request as Record<string, unknown>
+    if (typeof req.path !== 'string' || !allowedByWc.get(e.sender.id)?.has(req.path)) {
+      throw new Error('pdf: path not granted to this view')
+    }
+    const opts = printJobOptions(req)
+    // the pages travel beside the job: 1-based file positions the renderer
+    // validated against the opened document, spooled as lp's -P page-list
+    const pages = validPrintPages(req.pages)
+    return printFileViaCups(req.path, opts, pages)
+  })
+
+  // Page layouts (the dialog's Page Sizing & Handling): the sheets are laid out
+  // here from the flushed, granted file, still vector (print-imposition.ts)
+  const imposedFor = async (
+    sender: Electron.WebContents,
+    request: unknown,
+  ): Promise<Uint8Array> => {
+    const req = (typeof request === 'object' && request !== null ? request : {}) as Record<
+      string,
+      unknown
+    >
+    if (typeof req.path !== 'string' || !allowedByWc.get(sender.id)?.has(req.path)) {
+      throw new Error('pdf: path not granted to this view')
+    }
+    const pages = validPrintPages(req.pages)
+    if (req.pages !== undefined && pages === undefined) {
+      throw new Error('pdf: malformed page selection')
+    }
+    return imposePrintFile(req.path, pages, sanitizePrintLayout(req.layout))
+  }
+
+  // Page Setup's papers: the queue's own on the Mac (its PPD, as macOS shows
+  // them), the standard papers elsewhere and for "Any printer"
+  // ('*' = "Any printer"; '' = the system's default printer)
+  ipcMain.handle(PDF_CHANNELS.paperSizes, async (_e, queue: unknown) => {
+    const standard = standardPapers(app.getLocale())
+    if (process.platform !== 'darwin' || typeof queue !== 'string' || queue === '*') return standard
+    const name = queue || (await defaultPrinterName())
+    if (!name) return standard
+    const found = await queryPaperSizes(name)
+    return { ...found, defaultName: found.defaultName ?? standard.defaultName }
+  })
+
+  ipcMain.handle(PDF_CHANNELS.printerDuplex, async (_e, queue: unknown) => {
+    if (process.platform !== 'darwin' || typeof queue !== 'string') return null
+    const name = queue || (await defaultPrinterName())
+    return name ? ((await queueHasDuplex(name)) ?? null) : null
+  })
+
+  ipcMain.handle(PDF_CHANNELS.printImposed, async (e, request: unknown) => {
+    try {
+      const bytes = await imposedFor(e.sender, request)
+      return await printPdfViaCups(bytes, printJobOptions(request))
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  const printDirByWc = new Map<number, Promise<string>>()
+  let sheetFiles = 0
+  ipcMain.handle(PDF_CHANNELS.imposePrint, async (e, request: unknown) => {
+    const id = e.sender.id
+    try {
+      const bytes = await imposedFor(e.sender, request)
+      // removed with the view, in a directory of its own: a guessable name in the
+      // shared temp could be planted
+      let dir = printDirByWc.get(id)
+      if (!dir) {
+        const made = mkdtemp(join(app.getPath('temp'), 'genoffice-print-'))
+        dir = made
+        printDirByWc.set(id, made)
+        made.catch(() => printDirByWc.delete(id))
+        e.sender.once('destroyed', () => {
+          printDirByWc.delete(id)
+          void made.then((d) => rm(d, { recursive: true, force: true })).catch(() => undefined)
+        })
+      }
+      // a file of its own each time, the view's to read until it says it is done with
+      // it (releasePrintSheets): the sheets of an earlier layout may still be open
+      const target = join(await dir, `sheets-${++sheetFiles}.pdf`)
+      await writeFile(target, bytes)
+      let granted = allowedByWc.get(id)
+      if (!granted) allowedByWc.set(id, (granted = new Set()))
+      granted.add(target)
+      return { ok: true, path: target }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  ipcMain.handle(PDF_CHANNELS.releasePrintSheets, async (e, path: unknown): Promise<void> => {
+    const dir = await printDirByWc.get(e.sender.id)?.catch(() => undefined)
+    if (typeof path !== 'string' || !dir || dirname(path) !== dir) return
+    allowedByWc.get(e.sender.id)?.delete(path)
+    await rm(path, { force: true }).catch(() => undefined)
+  })
+
+  ipcMain.handle(PDF_CHANNELS.saveImposedPdf, async (e, request: unknown) => {
+    try {
+      const bytes = await imposedFor(e.sender, request)
+      const name = (request as { suggestedName?: unknown }).suggestedName
+      const targetPath = uniqueGeneratedPdfPath(
+        configuredDefaultSaveDir(app),
+        typeof name === 'string' && name ? name : 'print-layout.pdf',
+      )
+      await writeFile(targetPath, bytes)
+      openGeneratedPdf(targetPath)
+      return { ok: true, savedPath: targetPath }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
   })
 
   ipcMain.handle(PDF_CHANNELS.readFile, async (e, path: unknown) => {
@@ -1176,6 +1422,92 @@ function registerPdfIpc(): void {
     }
     const buf = await readFile(path)
     return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)
+  })
+
+  // Chunked reads for the same grant: one 42 MB ArrayBuffer over IPC has
+  // killed renderers before first paint on Windows (genoffice#2366), while
+  // small slices deserialize fine. The size rides along so the renderer's
+  // loop needs no separate stat.
+  ipcMain.handle(
+    PDF_CHANNELS.readFileChunk,
+    async (e, path: unknown, start: unknown, end: unknown) => {
+      // the preload hands the grant's path, start and end as positional args
+      if (typeof path !== 'string' || !allowedByWc.get(e.sender.id)?.has(path)) {
+        throw new Error('pdf: path not granted to this view')
+      }
+      const from = typeof start === 'number' && Number.isInteger(start) && start >= 0 ? start : -1
+      const to = typeof end === 'number' && Number.isInteger(end) && end >= from ? end : -1
+      if (from < 0 || to < 0 || to - from > PDF_READ_CHUNK_BYTES) {
+        throw new Error('pdf: invalid chunk range')
+      }
+      const handle = await open(path, 'r')
+      try {
+        const length = to - from
+        const buf = Buffer.alloc(length)
+        const { bytesRead } = await handle.read(buf, 0, length, from)
+        const { size: fileSize, mtimeMs } = await handle.stat()
+        return { data: new Uint8Array(buf.subarray(0, bytesRead)), fileSize, mtimeMs }
+      } finally {
+        await handle.close()
+      }
+    },
+  )
+  // The driver option groups one queue advertises, for the print dialog's
+  // dropdowns. The queue name becomes an lpoptions argument, so it is
+  // charset-guarded here; an unknown queue resolves to no groups and the
+  // dialog simply shows nothing extra.
+  ipcMain.handle(PDF_CHANNELS.printerOptions, async (_e, queue: unknown) => {
+    if (typeof queue !== 'string' || !/^[A-Za-z0-9_.+-]{1,128}$/.test(queue)) return []
+    const groups = await queryPrinterOptions(queue)
+    return groups.filter((g) => DRIVER_OPTION_NAMES.includes(g.name))
+  })
+
+  // pdf.js has already accepted `password` for these bytes on the render side;
+  // a failure here therefore means the standard handler refused it
+  const decryptOutcome = async (bytes: Uint8Array, password: string) => {
+    try {
+      const opened = await decryptDocument(bytes, password)
+      return {
+        ok: true as const,
+        bytes: opened.bytes,
+        permissions: opened.permissions,
+        neededPassword: opened.neededPassword,
+        unlockedAs: opened.unlockedAs,
+      }
+    } catch (err) {
+      if (err instanceof WrongPasswordError) return { ok: false as const, reason: 'wrong-password' }
+      if (err instanceof CertificateEncryptionError) {
+        return { ok: false as const, reason: 'certificate-encryption' }
+      }
+      return { ok: false as const, reason: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
+  ipcMain.handle(PDF_CHANNELS.decryptPdf, async (_e, bytes: unknown, password: unknown) => {
+    if (!(bytes instanceof Uint8Array) || typeof password !== 'string') {
+      return { ok: false as const, reason: 'pdf: malformed decrypt request' }
+    }
+    return decryptOutcome(bytes, password)
+  })
+
+  ipcMain.handle(PDF_CHANNELS.checkPdfPassword, async (e, path: unknown, password: unknown) => {
+    if (typeof path !== 'string' || !allowedByWc.get(e.sender.id)?.has(path)) {
+      throw new Error('pdf: path not granted to this view')
+    }
+    if (typeof password !== 'string') {
+      return { ok: false as const, reason: 'pdf: malformed decrypt request' }
+    }
+    const outcome = await decryptOutcome(new Uint8Array(await readFile(path)), password)
+    if (!outcome.ok) return outcome
+    const { bytes: _plain, ...rest } = outcome
+    return rest
+  })
+
+  ipcMain.handle(PDF_CHANNELS.fileHasXfaMarker, async (e, path: unknown) => {
+    if (typeof path !== 'string' || !allowedByWc.get(e.sender.id)?.has(path)) {
+      throw new Error('pdf: path not granted to this view')
+    }
+    return scanFile(path, 4, hasXfaMarker)
   })
 
   ipcMain.handle(
@@ -1302,6 +1634,53 @@ function registerPdfIpc(): void {
     }
   })
 
+  // An attachment to embed: the open dialog is main-side, the bytes travel base64
+  // over the same IPC the stamp images already use
+  ipcMain.handle(PDF_CHANNELS.pickAttachmentFile, async (e) => {
+    if (!allowedByWc.has(e.sender.id)) {
+      return { ok: false as const, reason: 'pdf: sender is not a registered PDF view' }
+    }
+    const win = BrowserWindow.fromWebContents(e.sender) ?? BrowserWindow.getFocusedWindow()
+    const picked = await showOpenDialogWithMemory(dialog, win ?? undefined, {
+      properties: ['openFile'],
+    })
+    const file = picked.filePaths[0]
+    if (picked.canceled || !file) return { ok: false as const, cancelled: true }
+    try {
+      const bytes = await readFile(file)
+      return {
+        ok: true as const,
+        name: basename(file),
+        bytesBase64: bytes.toString('base64'),
+      }
+    } catch (err) {
+      return { ok: false as const, reason: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  ipcMain.handle(
+    PDF_CHANNELS.exportAttachment,
+    async (e, path: unknown, name: unknown, bytesBase64: unknown) => {
+      if (typeof path !== 'string' || !allowedByWc.get(e.sender.id)?.has(path)) {
+        return { ok: false as const, reason: 'pdf: path not granted to this view' }
+      }
+      if (typeof name !== 'string' || typeof bytesBase64 !== 'string') {
+        return { ok: false as const, reason: 'pdf: malformed export request' }
+      }
+      const parent = BrowserWindow.fromWebContents(e.sender)
+      const picked = parent
+        ? await dialog.showSaveDialog(parent, { defaultPath: join(dirname(path), name) })
+        : await dialog.showSaveDialog({ defaultPath: join(dirname(path), name) })
+      if (picked.canceled || !picked.filePath) return { ok: false as const, cancelled: true }
+      try {
+        await writeFile(picked.filePath, Buffer.from(bytesBase64, 'base64'))
+        return { ok: true as const, targetPath: picked.filePath }
+      } catch (err) {
+        return { ok: false as const, reason: err instanceof Error ? err.message : String(err) }
+      }
+    },
+  )
+
   ipcMain.handle(PDF_CHANNELS.isUntitled, (e, path: unknown): boolean => {
     return (
       typeof path === 'string' &&
@@ -1369,7 +1748,40 @@ function registerPdfIpc(): void {
     if (typeof path !== 'string' || !allowedByWc.get(e.sender.id)?.has(path)) {
       throw new Error('pdf: path not granted to this view')
     }
-    return readStaticFormFills(new Uint8Array(await readFile(path)))
+    return readStaticFormFillsAt(path)
+  })
+
+  ipcMain.handle(PDF_CHANNELS.surveyPages, async (e, path: unknown) => {
+    if (typeof path !== 'string' || !allowedByWc.get(e.sender.id)?.has(path)) {
+      throw new Error('pdf: path not granted to this view')
+    }
+    const { surveyPages } = await import('./page-survey')
+    return surveyPages(path)
+  })
+
+  // A page of a million vector paths leaves gigabytes of path objects behind once
+  // drawn. They live outside the script heap, which is all the engine weighs when it
+  // decides to collect, so they sit there until something else triggers a collection.
+  ipcMain.handle(PDF_CHANNELS.collectGarbage, async (e) => {
+    const inspector = e.sender.debugger
+    // devtools (or the watchdog's profile) holds the one debugger slot: skip
+    if (inspector.isAttached()) return
+    try {
+      inspector.attach('1.3')
+    } catch {
+      return
+    }
+    try {
+      await inspector.sendCommand('HeapProfiler.collectGarbage')
+    } catch {
+      /* the view went away */
+    } finally {
+      try {
+        inspector.detach()
+      } catch {
+        /* already gone */
+      }
+    }
   })
 
   ipcMain.handle(PDF_CHANNELS.ocrPage, async (_e, png: unknown) => {
@@ -1400,9 +1812,11 @@ function registerPdfIpc(): void {
         throw new Error('pdf: path not granted to this view')
       }
       const { renderImagePng } = await import('./image-edit')
+      const { pageScopedSource } = await import('./page-extract')
+      const source = await pageScopedSource(path, pageIndex)
       return renderImagePng(
-        new Uint8Array(await readFile(path)),
-        pageIndex,
+        source.bytes,
+        source.pageIndex,
         rect,
         typeof scale === 'number' && Number.isFinite(scale) ? scale : 1,
       )
@@ -1426,8 +1840,10 @@ function registerPdfIpc(): void {
       throw new Error('pdf: path not granted to this view')
     }
     const { renderPagePreviewPng } = await import('./image-edit')
-    return renderPagePreviewPng(new Uint8Array(await readFile(path)), {
-      pageIndex,
+    const { pageScopedSource } = await import('./page-extract')
+    const source = await pageScopedSource(path, pageIndex)
+    return renderPagePreviewPng(source.bytes, {
+      pageIndex: source.pageIndex,
       excludeRects,
       excludeAnnots,
       excludeText,
@@ -1450,13 +1866,28 @@ function registerPdfIpc(): void {
       }
       // Same lazy import as the save path: the pdfium wasm only loads when text editing is used
       const { validateTextEdits } = await import('./text-edit')
-      return validateTextEdits(new Uint8Array(await readFile(path)), edits)
+      const pageIndex = edits[0]?.pageIndex
+      if (Number.isInteger(pageIndex) && edits.every((edit) => edit?.pageIndex === pageIndex)) {
+        const { pageScopedSource } = await import('./page-extract')
+        const source = await pageScopedSource(path, pageIndex!)
+        return validateTextEdits(
+          source.bytes,
+          edits.map((edit) => ({ ...edit, pageIndex: source.pageIndex })),
+          request.probe === true,
+        )
+      }
+      return validateTextEdits(new Uint8Array(await readFile(path)), edits, request.probe === true)
     },
   )
 
   ipcMain.handle(PDF_CHANNELS.listEditFonts, async (): Promise<string[]> => {
     const { listEditFonts } = await import('./text-edit')
     return listEditFonts()
+  })
+
+  ipcMain.handle(PDF_CHANNELS.listFontFamilies, async (): Promise<string[]> => {
+    const { listFontFamilies } = await import('./text-edit')
+    return listFontFamilies()
   })
 
   ipcMain.handle(
@@ -1516,18 +1947,112 @@ function registerPdfIpc(): void {
       const other = picked.filePaths[0]
       if (picked.canceled || !other) return { ok: true, canceled: true }
       try {
-        const { merged, count } = await insertPdfBytes(
-          new Uint8Array(await readFile(path)),
-          new Uint8Array(await readFile(other)),
-          typeof afterPageIndex === 'number' ? afterPageIndex : -1,
+        const src = await loadPdfFile(other)
+        const count = await editPdfFile(path, (doc) =>
+          insertPdfIn(doc, src, typeof afterPageIndex === 'number' ? afterPageIndex : -1),
         )
-        await writePdfAtomically(path, merged)
         return { ok: true, insertedCount: count }
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) }
       }
     },
-  )
+  ) // Compare: pick a second document and extract its per-page text main-side —
+  // the bytes and the path stay here, the renderer gets text only
+  ipcMain.handle(PDF_CHANNELS.compareReadPdf, async (e) => {
+    if (!allowedByWc.has(e.sender.id)) {
+      return { ok: false as const, reason: 'pdf: sender is not a registered PDF view' }
+    }
+    const win = BrowserWindow.fromWebContents(e.sender) ?? BrowserWindow.getFocusedWindow()
+    const picked = await showOpenDialogWithMemory(dialog, win ?? undefined, {
+      filters: [{ name: tm('filterPdf'), extensions: ['pdf'] }],
+      properties: ['openFile'],
+    })
+    const file = picked.filePaths[0]
+    if (picked.canceled || !file) return { ok: false as const, canceled: true }
+    try {
+      const text = await readPdfText(new Uint8Array(await readFile(file)))
+      return {
+        ok: true as const,
+        name: basename(file),
+        pageCount: text.pageCount,
+        pages: text.pages.map((page) => page.text),
+      }
+    } catch (err) {
+      return { ok: false as const, reason: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  // Compare: the open document's own text through the same pdfium engine as the
+  // picked side — pdf.js and pdfium break lines differently, and a diff across
+  // engines reports added and removed lines on files that are identical.
+  ipcMain.handle(PDF_CHANNELS.compareReadOpen, async (e, path: unknown, password: unknown) => {
+    if (typeof path !== 'string' || !allowedByWc.get(e.sender.id)?.has(path)) {
+      return { ok: false as const, reason: 'pdf: path not granted to this view' }
+    }
+    try {
+      const text = await readPdfText(new Uint8Array(await readFile(path)), {
+        password: typeof password === 'string' ? password : undefined,
+      })
+      return {
+        ok: true as const,
+        name: basename(path),
+        pageCount: text.pageCount,
+        pages: text.pages.map((page) => page.text),
+      }
+    } catch (err) {
+      return { ok: false as const, reason: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  // Reduce File Size: shrink a copy picked through the save dialog; the open
+  // document is untouched
+  ipcMain.handle(PDF_CHANNELS.reduceFileSize, async (e, path: unknown) => {
+    if (typeof path !== 'string' || !allowedByWc.get(e.sender.id)?.has(path)) {
+      return { ok: false as const, reason: 'pdf: path not granted to this view' }
+    }
+    const parent = BrowserWindow.fromWebContents(e.sender)
+    const base = basename(path).replace(/\.pdf$/i, '')
+    // the file name belongs in defaultPath: `title` only labels the dialog and
+    // leaves the name field empty with no directory
+    const filters = [{ name: tm('filterPdf'), extensions: ['pdf'] }]
+    const picked = parent
+      ? await dialog.showSaveDialog(parent, {
+          defaultPath: base + '-small.pdf',
+          filters,
+        })
+      : await dialog.showSaveDialog({ defaultPath: base + '-small.pdf', filters })
+    if (picked.canceled || !picked.filePath) return { ok: false as const, canceled: true }
+    try {
+      const source = new Uint8Array(await readFile(path))
+      const doc = await PDFDocument.load(source, { updateMetadata: false })
+      const result = shrinkDocument(doc)
+      // Object streams stay on: turning them off expands any file whose
+      // producer used them — bigger output that the toast reported as a
+      // reduction. A run that does not come out smaller writes nothing.
+      const after = await doc.save({ useObjectStreams: true })
+      if (after.length >= source.length) {
+        return {
+          ok: true as const,
+          targetPath: picked.filePath,
+          bytesBefore: source.length,
+          bytesAfter: after.length,
+          streamsRecompressed: result.streamsRecompressed,
+          imagesDownsampled: result.imagesDownsampled,
+        }
+      }
+      await writePdfAtomically(picked.filePath, after)
+      return {
+        ok: true as const,
+        targetPath: picked.filePath,
+        bytesBefore: source.length,
+        bytesAfter: after.length,
+        streamsRecompressed: result.streamsRecompressed,
+        imagesDownsampled: result.imagesDownsampled,
+      }
+    } catch (err) {
+      return { ok: false as const, reason: err instanceof Error ? err.message : String(err) }
+    }
+  })
 
   ipcMain.handle(
     PDF_CHANNELS.insertBlankPage,
@@ -1664,13 +2189,77 @@ function registerPdfIpc(): void {
       const other = picked.filePaths[0]
       if (picked.canceled || !other) return { ok: true, canceled: true }
       try {
-        const { merged, removed, inserted } = await replacePagesBytes(
-          new Uint8Array(await readFile(path)),
-          new Uint8Array(await readFile(other)),
-          pages,
+        const src = await loadPdfFile(other)
+        const { removed, inserted } = await editPdfFile(path, (doc) =>
+          replacePagesIn(doc, src, pages),
         )
-        await writePdfAtomically(path, merged)
         return { ok: true, removed, inserted }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    },
+  )
+
+  // The file as it was around a change written at once, kept for Undo and Redo as
+  // copies on disk (a clone where the file system has them) in a directory of the
+  // view's own, removed with the view: nothing of the file is held in memory
+  const snapshotsByWc = new Map<number, { dir: Promise<string>; files: Map<string, string> }>()
+  let snapshotSeq = 0
+  ipcMain.handle(
+    PDF_CHANNELS.snapshotFile,
+    async (e, path: unknown): Promise<SnapshotFileResult> => {
+      const id = e.sender.id
+      if (typeof path !== 'string' || !allowedByWc.get(id)?.has(path)) {
+        return { ok: false, error: 'pdf: path not granted to this view' }
+      }
+      let kept = snapshotsByWc.get(id)
+      if (!kept) {
+        const dir = mkdtemp(join(app.getPath('temp'), 'genoffice-undo-'))
+        kept = { dir, files: new Map() }
+        snapshotsByWc.set(id, kept)
+        dir.catch(() => snapshotsByWc.delete(id))
+        e.sender.once('destroyed', () => {
+          snapshotsByWc.delete(id)
+          void dir.then((d) => rm(d, { recursive: true, force: true })).catch(() => undefined)
+        })
+      }
+      try {
+        const snapshot = `${++snapshotSeq}`
+        const file = join(await kept.dir, `${snapshot}.pdf`)
+        await copyFile(path, file, fsConstants.COPYFILE_FICLONE)
+        kept.files.set(snapshot, file)
+        return { ok: true, snapshot }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    },
+  )
+
+  ipcMain.handle(PDF_CHANNELS.dropSnapshots, async (e, snapshots: unknown): Promise<void> => {
+    const files = snapshotsByWc.get(e.sender.id)?.files
+    if (!files || !Array.isArray(snapshots)) return
+    for (const snapshot of snapshots) {
+      const file = typeof snapshot === 'string' ? files.get(snapshot) : undefined
+      if (!file) continue
+      files.delete(snapshot as string)
+      await rm(file, { force: true }).catch(() => undefined)
+    }
+  })
+
+  ipcMain.handle(
+    PDF_CHANNELS.restoreFile,
+    async (e, request: RestoreFileRequest): Promise<RestoreFileResult> => {
+      const { path, snapshot } = request ?? {}
+      const file =
+        typeof snapshot === 'string'
+          ? snapshotsByWc.get(e.sender.id)?.files.get(snapshot)
+          : undefined
+      if (typeof path !== 'string' || !allowedByWc.get(e.sender.id)?.has(path) || !file) {
+        return { ok: false, error: 'pdf: path not granted to this view' }
+      }
+      try {
+        await atomicCopyFile(file, path)
+        return { ok: true }
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) }
       }
@@ -1688,8 +2277,7 @@ function registerPdfIpc(): void {
         return { ok: false, error: 'pdf: invalid page size' }
       }
       try {
-        const bytes = await setPageSizeBytes(new Uint8Array(await readFile(path)), width, height)
-        await writePdfAtomically(path, bytes)
+        await editPdfFile(path, (doc) => setPageSizeIn(doc, width, height))
         return { ok: true }
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) }
@@ -1736,8 +2324,7 @@ function registerPdfIpc(): void {
         return { ok: false, error: 'pdf: path not granted to this view' }
       }
       try {
-        const bytes = await cropPagesBytes(new Uint8Array(await readFile(path)), pages, rect)
-        await writePdfAtomically(path, bytes)
+        await editPdfFile(path, (doc) => cropPagesIn(doc, pages, rect))
         return { ok: true }
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) }
@@ -1753,6 +2340,7 @@ function registerPdfIpc(): void {
         return { ok: false, error: 'pdf: no images' }
       if (!hasValidExportPageNumbers(pageNumbers, images.length))
         return { ok: false, error: 'pdf: invalid page numbers' }
+      const ext = request?.format === 'jpg' ? 'jpg' : 'png'
       const win =
         BrowserWindow.fromWebContents(e.sender) ?? BrowserWindow.getFocusedWindow() ?? undefined
       const picked = await showOpenDialogWithMemory(dialog, win, {
@@ -1762,7 +2350,7 @@ function registerPdfIpc(): void {
       const dir = picked.filePaths[0]
       if (picked.canceled || !dir) return { ok: true, canceled: true }
       try {
-        const outputPaths = buildExportImagePaths(dir, baseName, pageNumbers)
+        const outputPaths = buildExportImagePaths(dir, baseName, pageNumbers, ext)
         for (const [i, b64] of images.entries()) {
           await writeFile(outputPaths[i]!, Buffer.from(b64, 'base64'))
         }
@@ -1801,7 +2389,7 @@ function registerPdfIpc(): void {
     async (e, path: unknown): Promise<PdfSignatureInfo[]> => {
       if (typeof path !== 'string' || !allowedByWc.get(e.sender.id)?.has(path)) return []
       try {
-        return await readPdfSignatures(new Uint8Array(await readFile(path)))
+        return await readPdfSignaturesAt(path)
       } catch {
         return []
       }
@@ -1851,7 +2439,15 @@ function registerPdfIpc(): void {
   )
 
   ipcMain.on(PDF_CHANNELS.releaseCertificate, (e, certId: unknown) => {
-    releaseCertEntry(certEntryOf(e.sender.id, certId))
+    if (typeof certId !== 'string') return
+    const entries = certEntriesByWc.get(e.sender.id)
+    const entry = entries?.get(certId)
+    if (!entry) return
+    releaseCertEntry(entry)
+    // The renderer releases when its dialog closes (genoffice#2927): the id stops
+    // resolving, so inspect and sign cannot start from it again
+    entries!.delete(certId)
+    if (entries!.size === 0) certEntriesByWc.delete(e.sender.id)
   })
 
   ipcMain.handle(
@@ -1870,7 +2466,10 @@ function registerPdfIpc(): void {
           password,
           typeof storePassword === 'string' && storePassword ? storePassword : undefined,
         )
-        return inspectCertificate(material.p12, material.password)
+        const opened = openMaterial(material)
+        return opened.ok
+          ? { ok: true, signer: opened.info[0]!, chain: opened.info }
+          : { ok: false, error: opened.error }
       } catch (err) {
         return { ok: false, error: err instanceof SystemStoreError ? err.code : 'cert-invalid' }
       }
@@ -1912,7 +2511,7 @@ function registerPdfIpc(): void {
             : undefined,
         )
         // Fail on a wrong password before asking where to save
-        const opened = openCertificate(material.p12, material.password)
+        const opened = openMaterial(material)
         if (!opened.ok) return { ok: false, error: opened.error }
 
         const parent = BrowserWindow.fromWebContents(e.sender)
@@ -1931,9 +2530,7 @@ function registerPdfIpc(): void {
         if (isSameRedactionCopyPath(path, target)) return { ok: false, cancelled: true }
 
         const signed = await signPdf(new Uint8Array(await readFile(path)), {
-          loaded: opened.loaded,
-          p12: material.p12,
-          password: material.password,
+          ...opened.sign,
           ...options,
         })
         await writePdfAtomically(target, signed)

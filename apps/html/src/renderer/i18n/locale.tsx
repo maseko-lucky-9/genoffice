@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createI18n, htmlDir, htmlLang, type Lang, type Params } from '@genoffice/i18n'
 import { strings } from './strings'
@@ -31,6 +31,8 @@ const AI_LANG_DIRECTIVES: Record<Lang, string> = {
   hi: '\n\nउपयोगकर्ता के संदेश की भाषा में ही उत्तर दें; यदि भाषा निर्धारित न हो सके, तो हिंदी में उत्तर दें।',
   'zh-TW': '\n\n用與使用者訊息相同的語言回覆；無法判斷使用者訊息的語言時，用繁體中文回覆。',
   vi: '\n\nTrả lời bằng ngôn ngữ của tin nhắn người dùng; nếu không xác định được, hãy trả lời bằng tiếng Việt.',
+  tr: '\n\nKullanıcı mesajıyla aynı dilde yanıt ver; dil belirlenemiyorsa Türkçe yanıt ver.',
+  hu: '\n\nVálaszolj ugyanazon a nyelven, amelyen a felhasználó üzenete szól; ha ez nem állapítható meg, válaszolj magyarul.',
 }
 
 export function aiLangDirective(lang: Lang): string {
@@ -61,7 +63,16 @@ export function LocaleProvider({ initial, children }: { initial: Lang; children:
   return <LocaleContext.Provider value={lang}>{children}</LocaleContext.Provider>
 }
 
+const tCache = new Map<Lang, TFunc>()
+
 export function useI18n(): { lang: Lang; t: TFunc } {
   const lang = useContext(LocaleContext)
-  return { lang, t: (key, params) => translate(lang, key, params) }
+  return useMemo(() => {
+    let cached = tCache.get(lang)
+    if (!cached) {
+      cached = (key, params) => translate(lang, key, params)
+      tCache.set(lang, cached)
+    }
+    return { lang, t: cached }
+  }, [lang])
 }

@@ -3,10 +3,13 @@ import { basename, extname, join, resolve } from 'node:path'
 import {
   auditDeck,
   buildDeckPptx,
+  expandDeckLayout,
+  parseDeckStyle,
   checkPageAgainstOutline,
   offPaletteColors,
   parseDeckSpec,
   parseOutline,
+  reviewBuiltPage,
   stylePalette,
   type BuildPageDeps,
   type DeckAuditPage,
@@ -22,22 +25,40 @@ import {
   promoteSlideBackground,
   type OpenedPptx,
 } from '@genoffice/pptx-engine'
-import { HeuristicMetrics } from '@genoffice/pptx-render'
 import { extract } from '@genoffice/pdf2docx'
 import { assertAllowed, type PathContext } from '../fs'
 import { CliError, EXIT, type ErrorHints } from '../result'
 
 const INVALID: ErrorHints = { reason: 'invalid_argument' }
 import { imageSize } from './image-size'
+import { InstalledFontMetrics } from './installed-font-metrics'
 import { readImageSource } from './image-source'
 import { loadPdfium } from './pdf'
 
+/** Installed families are measured in their own font, as in the app; the rest by heuristic glyph widths. */
+const metrics = new InstalledFontMetrics()
+
 /**
- * The app measures text with the system fonts it indexes at startup; the CLI
- * has no font index yet, so boxes grow and the audit measures with heuristic
- * glyph widths. Close for Latin and CJK body text, looser for display fonts.
+ * What the expansion before the parser works with: the metrics, and the deck
+ * style when a `style.json` sits beside the spec or one folder up, so pages can
+ * refer to its text styles, box styles and colors by name.
  */
-const metrics = new HeuristicMetrics()
+function layoutEnv(dir: string | undefined, ctx: PathContext) {
+  const file =
+    dir === undefined
+      ? undefined
+      : [join(dir, 'style.json'), join(dir, '..', 'style.json')].find(
+          (p) => existsSync(p) && statSync(p).isFile(),
+        )
+  if (!file) return { fontMetrics: metrics }
+  const parsed = parseDeckStyle(
+    readFileSync(assertAllowed(resolve(file), ctx.env, 'read'), 'utf-8'),
+  )
+  if (!parsed.ok) {
+    throw new CliError(EXIT.usage, `${basename(file)}: ${parsed.error}`, undefined, INVALID)
+  }
+  return { fontMetrics: metrics, style: parsed.style }
+}
 
 export interface BuiltDeck {
   bytes: Uint8Array
@@ -70,7 +91,9 @@ export async function buildDeckFromSpec(
   ctx: PathContext,
   specDir?: string,
 ): Promise<BuiltDeck> {
-  const parsed = parseDeckSpec(text, { localImages: true })
+  const parsed = parseDeckSpec(await expandDeckLayout(text, layoutEnv(specDir, ctx)), {
+    localImages: true,
+  })
   if (!parsed.ok) throw new CliError(EXIT.usage, `${source}: ${parsed.error}`, undefined, INVALID)
   const built = await buildDeckPptx(parsed.spec, specDeps(ctx, specDir))
   return {
@@ -118,7 +141,8 @@ export function listPageFiles(dir: string): string[] {
       (f) =>
         extname(f).toLowerCase() === '.json' &&
         !f.startsWith('.') &&
-        f.toLowerCase() !== 'outline.json',
+        f.toLowerCase() !== 'outline.json' &&
+        f.toLowerCase() !== 'style.json',
     )
     .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
     .map((f) => join(dir, f))
@@ -127,7 +151,7 @@ export function listPageFiles(dir: string): string[] {
 /**
  * The other files of the staged deck flow, looked up beside a page (or pages
  * folder) and one level up: `deck/pages/01.json` finds `deck/outline.json` and
- * `deck/style.md`.
+ * `deck/style.json`.
  */
 export interface StageFiles {
   outline?: string
@@ -140,7 +164,8 @@ export function findStageFiles(dir: string, ctx: PathContext): StageFiles {
   const out: StageFiles = {}
   const outline = find('outline.json')
   if (outline) out.outline = assertAllowed(resolve(outline), ctx.env, 'read')
-  const style = find('style.md')
+  // style.md: the sheet decks made before style.json were written from
+  const style = find('style.json') ?? find('style.md')
   if (style) out.style = assertAllowed(resolve(style), ctx.env, 'read')
   return out
 }
@@ -176,7 +201,7 @@ export function stageContext(
     }
   } else {
     out.notes.push(
-      'no style.md beside the page files or one folder up: write the style sheet (colors, fonts, layout library) before the pages',
+      'no style.json beside the page files or one folder up: write the deck style (genoffice guide slides design) before the pages',
     )
   }
   return out
@@ -254,7 +279,10 @@ export async function buildDeckFromDir(
       )
     }
   }
-  const parsed = parseDeckSpec(JSON.stringify({ pages }), { localImages: true })
+  const parsed = parseDeckSpec(
+    await expandDeckLayout(JSON.stringify({ pages }), layoutEnv(dir, ctx)),
+    { localImages: true },
+  )
   if (!parsed.ok) throw new CliError(EXIT.usage, `${dir}: ${parsed.error}`, undefined, INVALID)
   const named = (i: number) => ({ file: basename(files[i]!) })
 
@@ -308,7 +336,10 @@ export function readOutline(path: string): DeckOutline {
 export interface PageCheck {
   warnings: string[]
   imageFailures: string[]
+  /** Defects of the built page, elements named by their index in the page's own `elements` */
   audit: string[]
+  /** Text boxes the builder grew, with the height their text needs */
+  measured: string[]
   stage?: StageFindings
 }
 
@@ -316,7 +347,7 @@ function parseOnePage(
   text: string,
   source: string,
   what: string,
-): { raw: unknown; spec: PageSpec; warnings: string[] } {
+): { raw: unknown; spec: PageSpec; warnings: string[]; names: string[] } {
   const parsed = parseDeckSpec(text, { localImages: true })
   if (!parsed.ok) throw new CliError(EXIT.usage, `${source}: ${parsed.error}`, undefined, INVALID)
   if (parsed.spec.pages.length !== 1) {
@@ -329,13 +360,15 @@ function parseOnePage(
     raw: JSON.parse(text) as unknown,
     spec: parsed.spec.pages[0]!,
     warnings: parsed.issues.flatMap((i) => i.warnings ?? []),
+    names: parsed.names[0]!,
   }
 }
 
 /**
- * One page spec built on its own and audited, so a page is fixed before the
- * next one is written; with a stage context, also checked against its outline
- * entry (`page`) and the style sheet.
+ * One page spec built on its own and reviewed the way the app reviews a page
+ * it generated, so the defects read as the app's repair request states them;
+ * with a stage context, also checked against its outline entry (`page`) and
+ * the style sheet.
  */
 export async function checkPageSpec(
   text: string,
@@ -343,13 +376,18 @@ export async function checkPageSpec(
   ctx: PathContext,
   stage?: { context: StageContext; page: number },
 ): Promise<PageCheck> {
-  const one = parseOnePage(text, source, 'a page file holds exactly')
+  const one = parseOnePage(
+    await expandDeckLayout(text, layoutEnv(dirnameOf(source), ctx)),
+    source,
+    'a page file holds exactly',
+  )
   const built = await buildDeckPptx({ pages: [one.spec] }, specDeps(ctx, dirnameOf(source)))
-  const audit = await auditDeckBytes(built.bytes)
+  const review = await reviewBuiltPage(built.bytes, one.spec, { metrics, names: one.names })
   return {
     warnings: [...one.warnings, ...built.imageWarnings.map((w) => w.message)],
     imageFailures: built.imageFailures.map((f) => f.url),
-    audit: audit[0]?.issues ?? [],
+    audit: review.issues,
+    measured: review.notes,
     ...(stage ? { stage: stageFindings(one.raw, one.spec, stage.page, stage.context) } : {}),
   }
 }
@@ -367,7 +405,11 @@ export async function replaceSlideFromSpec(
   ctx: PathContext,
   stage?: StageContext,
 ): Promise<{ warnings: string[]; imageFailures: string[]; stage?: StageFindings }> {
-  const one = parseOnePage(text, source, 'replace takes')
+  const one = parseOnePage(
+    await expandDeckLayout(text, layoutEnv(dirnameOf(source), ctx)),
+    source,
+    'replace takes',
+  )
   const findings = stage ? stageFindings(one.raw, one.spec, index, stage) : undefined
   const errors = findings?.outline.filter((o) => o.level === 'error') ?? []
   if (errors.length) {
@@ -444,15 +486,20 @@ export interface RasterizedPage {
   height: number
 }
 
-/** Every page of a PDF as PNG at `scale` × 72 dpi (2 = 144 dpi). */
-export async function rasterizePdf(
+/**
+ * Each page of a PDF as PNG at `scale` × 72 dpi (2 = 144 dpi), handed to
+ * `onPage` as soon as it is rendered and not kept (genoffice#2788): a caller
+ * that writes the page out holds one page at a time, not the whole document.
+ */
+export async function forEachRasterizedPage(
   bytes: Uint8Array,
   scale: number,
+  onPage: (page: RasterizedPage) => void,
   only?: number,
   range: { flag: string; oneBased: boolean } = { flag: 'slide', oneBased: false },
-): Promise<RasterizedPage[]> {
+): Promise<void> {
   const m = await loadPdfium()
-  return extract.withPdfDocument(m, bytes, (doc) => {
+  extract.withPdfDocument(m, bytes, (doc) => {
     const count = m._FPDF_GetPageCount(doc)
     if (only !== undefined && (only < 0 || only >= count)) {
       const [lo, hi] = range.oneBased ? [1, count] : [0, count - 1]
@@ -463,13 +510,23 @@ export async function rasterizePdf(
         { reason: 'out_of_range', suggestion: `use a value between ${lo} and ${hi}` },
       )
     }
-    const out: RasterizedPage[] = []
     for (let i = 0; i < count; i++) {
       if (only !== undefined && i !== only) continue
       const r = extract.renderPageByIndexPng(m, doc, i, scale)
       if (!r) throw new CliError(EXIT.conversion, `could not render page ${i + 1}`)
-      out.push({ index: i, png: r.data, width: r.pixelWidth, height: r.pixelHeight })
+      onPage({ index: i, png: r.data, width: r.pixelWidth, height: r.pixelHeight })
     }
-    return out
   })
+}
+
+/** Every page of a PDF as PNG at `scale` × 72 dpi (2 = 144 dpi). */
+export async function rasterizePdf(
+  bytes: Uint8Array,
+  scale: number,
+  only?: number,
+  range: { flag: string; oneBased: boolean } = { flag: 'slide', oneBased: false },
+): Promise<RasterizedPage[]> {
+  const out: RasterizedPage[] = []
+  await forEachRasterizedPage(bytes, scale, (page) => out.push(page), only, range)
+  return out
 }

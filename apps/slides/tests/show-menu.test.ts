@@ -11,8 +11,13 @@ const actions = {
   next: vi.fn(),
   prev: vi.fn(),
   lastViewed: vi.fn(),
-  seeAll: vi.fn(),
+  goTo: vi.fn(),
+  playCustomShow: vi.fn(),
   setScreen: vi.fn(),
+  setPointer: vi.fn(),
+  setPenColor: vi.fn(),
+  setLaserColor: vi.fn(),
+  eraseInk: vi.fn(),
   end: vi.fn(),
 }
 
@@ -23,6 +28,12 @@ const base: ShowMenuState = {
   pending: false,
   hasLastViewed: true,
   screen: 'none',
+  pointer: 'arrow',
+  hasInk: false,
+  penColor: '#ff0000',
+  laserColor: '#ff0000',
+  titles: ['1 Intro', '2 Slide 2', '3 End'],
+  customShows: [],
 }
 
 const find = (s: Partial<ShowMenuState>, key: Parameters<typeof t>[0]) =>
@@ -35,12 +46,97 @@ describe('slide show context menu items', () => {
       t('paneShowMenuNext'),
       t('paneShowMenuPrev'),
       t('paneShowMenuLastViewed'),
-      t('paneShowMenuSeeAll'),
+      '-',
+      t('paneShowMenuByTitle'),
+      t('paneShowMenuCustomShow'),
       '-',
       t('paneShowMenuScreen'),
+      t('paneShowMenuPointer'),
+      '-',
+      t('paneShowMenuKeepUpdated'),
+      t('paneShowMenuUpdateSlides'),
       '-',
       t('paneShowMenuEnd'),
     ])
+  })
+
+  it('a recording shows Black Screen and White Screen off; Erase Pen still follows the ink', () => {
+    const screen = (s: Partial<ShowMenuState>) =>
+      find(s, 'paneShowMenuScreen')!.sub!.map((i) => [i!.label, !!i!.disabled])
+    expect(screen({ screenOff: true, hasInk: true })).toEqual([
+      [t('paneShowMenuBlack'), true],
+      [t('paneShowMenuWhite'), true],
+      [t('paneShowMenuErasePen'), false],
+    ])
+    expect(screen({})).toEqual([
+      [t('paneShowMenuBlack'), false],
+      [t('paneShowMenuWhite'), false],
+      [t('paneShowMenuErasePen'), true],
+    ])
+  })
+
+  it('Keep Slides Updated and Update Slides are shown off, as PowerPoint shows them', () => {
+    expect(find({}, 'paneShowMenuKeepUpdated')?.disabled).toBe(true)
+    expect(find({}, 'paneShowMenuUpdateSlides')?.disabled).toBe(true)
+  })
+
+  it('the full-screen show has Use Presenter View where the audience window has its two rows', () => {
+    const usePresenterView = vi.fn()
+    const items = buildShowMenu(t, base, { ...actions, usePresenterView })
+    const labels = items.map((i) => (i ? i.label : '-'))
+    const at = labels.indexOf(t('paneShowMenuUsePresenter'))
+    expect(labels.slice(at - 1, at + 2)).toEqual([
+      t('paneShowMenuPointer'),
+      t('paneShowMenuUsePresenter'),
+      '-',
+    ])
+    items[at]!.onClick!()
+    expect(usePresenterView).toHaveBeenCalledTimes(1)
+  })
+
+  // PowerPoint's menu on the audience window of Presenter View, less Start Subtitles
+  it('the audience window of Presenter View adds Swap Displays and Use Slide Show after Pointer Options', () => {
+    const swapDisplays = vi.fn()
+    const useSlideShow = vi.fn()
+    const menu = (ok: boolean) =>
+      buildShowMenu(
+        t,
+        { ...base, presenterView: { useSlideShow: ok } },
+        { ...actions, swapDisplays, useSlideShow },
+      )
+    expect(menu(true).map((i) => (i ? i.label : '-'))).toEqual([
+      t('paneShowMenuNext'),
+      t('paneShowMenuPrev'),
+      t('paneShowMenuLastViewed'),
+      '-',
+      t('paneShowMenuByTitle'),
+      t('paneShowMenuCustomShow'),
+      '-',
+      t('paneShowMenuScreen'),
+      t('paneShowMenuPointer'),
+      t('panePresenterSwap'),
+      t('panePresenterUseShow'),
+      '-',
+      t('paneShowMenuKeepUpdated'),
+      t('paneShowMenuUpdateSlides'),
+      '-',
+      t('paneShowMenuEnd'),
+    ])
+    const row = (ok: boolean, key: Parameters<typeof t>[0]) =>
+      menu(ok).find((i) => i?.label === t(key))!
+    row(true, 'panePresenterSwap').onClick!()
+    expect(swapDisplays).toHaveBeenCalledTimes(1)
+    row(true, 'panePresenterUseShow').onClick!()
+    expect(useSlideShow).toHaveBeenCalledTimes(1)
+    expect(row(false, 'panePresenterUseShow').disabled).toBe(true)
+    // Pointer Options is the show's own: Hidden, Visible and Laser Color are there too
+    const sub = (row(true, 'paneShowMenuPointer').sub ?? []).map((i) => (i ? i.label : '-'))
+    expect(sub).toEqual(
+      (find({}, 'paneShowMenuPointer')!.sub ?? []).map((i) => (i ? i.label : '-')),
+    )
+    expect(sub).toContain(t('paneShowMenuPointerHidden'))
+    expect(sub).toContain(t('paneShowMenuPointerVisible'))
+    expect(sub).toContain(t('paneShowMenuLaserColor'))
   })
 
   it('disables Previous on the first slide and Next on the last', () => {
@@ -65,9 +161,29 @@ describe('slide show context menu items', () => {
 
   it('checks the active screen in the Screen flyout', () => {
     const sub = find({ screen: 'white' }, 'paneShowMenuScreen')?.sub ?? []
-    expect(sub.map((i) => i?.checked)).toEqual([false, true])
+    expect(sub.map((i) => !!i?.checked)).toEqual([false, true, false])
     sub[1]?.onClick?.()
     expect(actions.setScreen).toHaveBeenCalledWith('white')
+  })
+
+  it('Erase Pen is available only with ink on the slide', () => {
+    const erase = (hasInk: boolean) =>
+      find({ hasInk }, 'paneShowMenuScreen')?.sub?.find(
+        (i) => i?.label === t('paneShowMenuErasePen'),
+      )
+    expect(erase(false)?.disabled).toBe(true)
+    expect(erase(true)?.disabled).toBe(false)
+    erase(true)?.onClick?.()
+    expect(actions.eraseInk).toHaveBeenCalled()
+  })
+
+  it('Pointer Options checks the pointer in use', () => {
+    const sub = find({ pointer: 'pen' }, 'paneShowMenuPointer')?.sub ?? []
+    expect(sub.filter((i) => i?.checked).map((i) => i!.label)).toEqual([
+      t('paneShowMenuPointerPen'),
+    ])
+    sub[1]?.onClick?.()
+    expect(actions.setPointer).toHaveBeenCalledWith('hidden')
   })
 })
 
@@ -112,6 +228,96 @@ describe('slide show context menu rendering', () => {
     })
     const sub = c.querySelector('.ctx-submenu') as HTMLElement
     expect(sub).not.toBeNull()
-    expect(sub.querySelectorAll('.ctx-item')).toHaveLength(2)
+    expect(sub.querySelectorAll('.ctx-item')).toHaveLength(3)
+  })
+
+  // PowerPoint's own menu, read in a windowed show
+  it("Pointer Options has PowerPoint's rows in its order, with Pen Color and Laser Color inside", () => {
+    const rows = find({ pointer: 'highlighter', hasInk: true }, 'paneShowMenuPointer')!.sub!
+    expect(rows.map((r) => (r ? r.label : '-'))).toEqual([
+      t('ribbonTdAutomatic'),
+      t('paneShowMenuPointerHidden'),
+      t('paneShowMenuPointerVisible'),
+      t('paneShowMenuPointerPen'),
+      t('paneShowMenuPointerLaser'),
+      '-',
+      t('paneShowMenuPointerHighlighter'),
+      t('paneShowMenuPointerEraser'),
+      t('paneShowMenuErasePen'),
+      '-',
+      t('paneShowMenuPenColor'),
+      '-',
+      t('paneShowMenuLaserColor'),
+    ])
+    expect(rows.filter((r) => r?.checked).map((r) => r!.label)).toEqual([
+      t('paneShowMenuPointerHighlighter'),
+    ])
+    const row = (key: Parameters<typeof t>[0], from = rows) =>
+      from.find((r) => r?.label === t(key))!
+    row('paneShowMenuPointerEraser').onClick!()
+    expect(actions.setPointer).toHaveBeenLastCalledWith('eraser')
+
+    expect(row('paneShowMenuPenColor').sub!.map((c) => (c ? c.label : '-'))).toEqual([
+      t('ribbonHueBlack'),
+      t('ribbonHueWhite'),
+      t('ribbonHueRed'),
+      t('ribbonHueGreen'),
+      t('ribbonHueBlue'),
+      t('paneShowColorCyan'),
+      t('paneShowColorMagenta'),
+      t('ribbonHueYellow'),
+      t('paneShowColorGrey'),
+      '-',
+      t('ribbonReset'),
+    ])
+    row('ribbonHueBlue', row('paneShowMenuPenColor').sub!).onClick!()
+    expect(actions.setPenColor).toHaveBeenLastCalledWith('#0000ff')
+    row('ribbonReset', row('paneShowMenuPenColor').sub!).onClick!()
+    expect(actions.setPenColor).toHaveBeenLastCalledWith(null)
+
+    const laser = row('paneShowMenuLaserColor').sub!
+    expect(laser.map((c) => (c ? c.label : '-'))).toEqual([
+      t('ribbonHueRed'),
+      t('ribbonHueGreen'),
+      t('ribbonHueBlue'),
+      '-',
+      t('ribbonReset'),
+    ])
+    expect(laser.filter((c) => c?.checked).map((c) => c!.label)).toEqual([t('ribbonHueRed')])
+  })
+
+  it('the Pen Color check is on the colour of the tool in hand: yellow with the highlighter', () => {
+    const checked = (s: Partial<ShowMenuState>) =>
+      find(s, 'paneShowMenuPointer')!
+        .sub!.find((r) => r?.label === t('paneShowMenuPenColor'))!
+        .sub!.filter((c) => c?.checked)
+        .map((c) => c!.label)
+    expect(checked({})).toEqual([t('ribbonHueRed')])
+    expect(checked({ pointer: 'highlighter', penColor: '#ffff00' })).toEqual([t('ribbonHueYellow')])
+  })
+
+  it('Eraser and Erase Pen are greyed until the slide has ink', () => {
+    const rows = (hasInk: boolean) => find({ hasInk }, 'paneShowMenuPointer')!.sub!
+    const off = (hasInk: boolean, key: Parameters<typeof t>[0]) =>
+      !!rows(hasInk).find((r) => r?.label === t(key))!.disabled
+    expect(off(false, 'paneShowMenuPointerEraser')).toBe(true)
+    expect(off(false, 'paneShowMenuErasePen')).toBe(true)
+    expect(off(true, 'paneShowMenuPointerEraser')).toBe(false)
+    expect(off(true, 'paneShowMenuErasePen')).toBe(false)
+    expect(off(false, 'paneShowMenuPointerPen')).toBe(false)
+  })
+
+  it("By Title lists the show's slides with the one on screen ticked; Custom show is greyed without shows", () => {
+    const titles = find({}, 'paneShowMenuByTitle')!.sub!
+    expect(titles.map((r) => r!.label)).toEqual(['1 Intro', '2 Slide 2', '3 End'])
+    expect(titles.map((r) => !!r!.checked)).toEqual([false, true, false])
+    titles[2]!.onClick!()
+    expect(actions.goTo).toHaveBeenLastCalledWith(2)
+
+    expect(find({}, 'paneShowMenuCustomShow')!.disabled).toBe(true)
+    const shows = find({ customShows: [{ id: '4', name: 'Short' }] }, 'paneShowMenuCustomShow')!
+    expect(shows.disabled).toBe(false)
+    shows.sub![0]!.onClick!()
+    expect(actions.playCustomShow).toHaveBeenLastCalledWith('4')
   })
 })

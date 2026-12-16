@@ -31,7 +31,7 @@ import {
   writeFileSync,
   readdirSync,
 } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, win32 } from 'node:path'
 import type {
   ChatMeta,
   ChatMessage,
@@ -138,6 +138,41 @@ function normalizeChatLimit(limit: number): number {
 }
 
 /**
+ * Windows network paths: `\\server\share\…` and the long-path form
+ * `\\?\UNC\server\share\…`. Everything else (`C:\…`, `\\.\COM1`) stays local.
+ *
+ * Only used to keep realpathSync off the network; see canonicalPathKey.
+ */
+function isNetworkPath(filePath: string): boolean {
+  if (process.platform !== 'win32') return false
+  const path = win32.normalize(filePath)
+  if (path.startsWith(LONG_PREFIX)) return path.slice(4).toUpperCase().startsWith('UNC\\')
+  // `\\.\` is the device namespace, not a share.
+  if (path.startsWith('\\\\.\\')) return false
+  return path.startsWith('\\\\')
+}
+
+const LONG_PREFIX = '\\\\?\\'
+
+/** A share path the way realpath spells it: backslashes, no dot segments, no long-path prefix. */
+function networkPathKey(filePath: string): string {
+  const path = win32.normalize(filePath)
+  return (path.startsWith(LONG_PREFIX) ? `\\\\${path.slice(8)}` : path).normalize('NFC')
+}
+
+/**
+ * What two canonical keys are compared by. An unresolved share path keeps the
+ * casing it was typed in, so shares compare without case.
+ */
+function identityOf(key: string): string {
+  return isNetworkPath(key) ? key.toLowerCase() : key
+}
+
+function fileIdentity(filePath: string): string {
+  return identityOf(canonicalPathKey(filePath))
+}
+
+/**
  * The one key a file path is stored and hashed under. The shell canonicalizes
  * open paths with realpathSync.native, so the store has to agree: a symlink, a
  * Windows case or 8.3 variant and a macOS Unicode-normalization variant of one
@@ -146,8 +181,16 @@ function normalizeChatLimit(limit: number): number {
  * A leaf that cannot be resolved (not written yet, or already renamed away) is
  * keyed under its resolved directory, and a path whose directory does not resolve
  * either is used as given.
+ *
+ * Network paths are keyed by their normalized spelling and never resolved:
+ * realpathSync on a share is a blocking round-trip, and an offline server parks
+ * the calling thread (the Electron main thread) until the SMB timeout expires —
+ * minutes for a path that only wants an identity. A share also has no local
+ * symlink or 8.3 aliasing to fold. What realpath did fold, the casing, is
+ * left to the comparison (identityOf).
  */
 export function canonicalPathKey(filePath: string): string {
+  if (isNetworkPath(filePath)) return networkPathKey(filePath)
   try {
     return realpathSync.native(filePath).normalize('NFC')
   } catch {
@@ -200,6 +243,35 @@ function readChatTail(filePath: string): string {
       )
       length = Math.min(size, length * 2, MAX_CHAT_FILE_HARD_CAP_BYTES)
     }
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/// The first user turn in a transcript, read from the file's head. A list of
+/// threads must not read every transcript in full to label them, and the
+/// first question sits on the first lines by construction; a window that ends
+/// mid-record just fails to parse and yields no label.
+function firstQuestionInFile(filePath: string): string | undefined {
+  const size = statSync(filePath).size
+  if (size === 0) return undefined
+  const fd = openSync(filePath, 'r')
+  try {
+    const buffer = Buffer.allocUnsafe(Math.min(size, 8192))
+    const bytesRead = readSync(fd, buffer, 0, buffer.length, 0)
+    for (const line of buffer.subarray(0, bytesRead).toString('utf8').split('\n')) {
+      try {
+        const record = JSON.parse(line) as { role?: string; text?: string }
+        if (record.role === 'user' && typeof record.text === 'string' && record.text.trim()) {
+          return record.text
+        }
+      } catch {
+        // a torn line at the window's edge, or a record we can't read: no label
+      }
+    }
+    return undefined
+  } catch {
+    return undefined
   } finally {
     closeSync(fd)
   }
@@ -358,6 +430,10 @@ export class ProjectStore {
     for (const alt of [filePath, unresolvedPathKey(filePath)]) {
       if (alt !== key && map[alt] !== undefined) return alt
     }
+    if (isNetworkPath(key)) {
+      const wanted = identityOf(key)
+      return Object.keys(map).find((k) => isNetworkPath(k) && fileIdentity(k) === wanted)
+    }
     return undefined
   }
 
@@ -366,15 +442,17 @@ export class ProjectStore {
    * so later lookups through any spelling hit the same single entry.
    */
   private static rekeyEntry(map: Record<string, string>, fromKey: string, toKey: string): void {
-    if (fromKey === toKey) return
+    // a share keeps the casing it was first stored under: realpath reported
+    // that one, and a chat without a mapping is found by its hash
+    if (identityOf(fromKey) === identityOf(toKey)) return
     map[toKey] = map[fromKey]!
     delete map[fromKey]
   }
 
   /** Same identity test for the raw path lists kept in project.json */
   private static ownsFile(files: readonly string[], filePath: string): boolean {
-    const key = canonicalPathKey(filePath)
-    return files.some((f) => canonicalPathKey(f) === key)
+    const wanted = fileIdentity(filePath)
+    return files.some((f) => fileIdentity(f) === wanted)
   }
 
   // ── seq counters (in-memory cache, initialized from JSONL line count on first read) ──
@@ -523,10 +601,26 @@ export class ProjectStore {
     const chatId = ProjectStore.chatIdForFile(filePath)
     if (!projectId) return chatId
     if (existsSync(this.chatPath(projectId, chatId))) return chatId
-    for (const legacy of ProjectStore.legacyChatIdsForFile(filePath)) {
-      if (legacy !== chatId && existsSync(this.chatPath(projectId, legacy))) return legacy
+    for (const spelling of [filePath, ...this.storedShareSpellings(projectId, filePath)]) {
+      for (const legacy of [
+        ProjectStore.chatIdForFile(spelling),
+        ...ProjectStore.legacyChatIdsForFile(spelling),
+      ]) {
+        if (legacy !== chatId && existsSync(this.chatPath(projectId, legacy))) return legacy
+      }
     }
     return chatId
+  }
+
+  /** The casings the index and the project list hold for a share path. */
+  private storedShareSpellings(projectId: string, filePath: string): string[] {
+    if (!isNetworkPath(filePath)) return []
+    const wanted = fileIdentity(filePath)
+    const stored = [
+      ...Object.keys(this.readIndex().fileMap),
+      ...(this.readProject(projectId)?.files ?? []),
+    ]
+    return stored.filter((f) => isNetworkPath(f) && fileIdentity(f) === wanted)
   }
 
   /** Gets the chatId from the mapping; falls back to the path hash without registering. */
@@ -587,6 +681,9 @@ export class ProjectStore {
     // The file at newPath (if any) was replaced by the renamed one, so the
     // source mappings win; the displaced file's entries are cleaned up instead
     // of lingering in project.files or as an unreachable transcript.
+    // Two casings of one share path are one file: a chat under the other
+    // casing is a duplicate mapping to drop, not the chat of a replaced file.
+    const caseOnly = identityOf(oldKey) === identityOf(newKey)
     const displacedPidKey = this.findMapKey(index.fileMap, newPath)
     const displacedPid =
       displacedPidKey !== undefined && displacedPidKey !== pidKey
@@ -594,7 +691,7 @@ export class ProjectStore {
         : undefined
     const displacedChatKey = this.findMapKey(index.chatIdByPath, newPath)
     const displacedChatId =
-      displacedChatKey !== undefined && displacedChatKey !== chatKey
+      displacedChatKey !== undefined && displacedChatKey !== chatKey && !caseOnly
         ? index.chatIdByPath![displacedChatKey]
         : undefined
     if (pidKey !== undefined && pid !== undefined) {
@@ -604,7 +701,7 @@ export class ProjectStore {
       if (displacedPid !== undefined && displacedPid !== pid) {
         const other = this.readProject(displacedPid)
         if (other) {
-          other.files = other.files.filter((f) => canonicalPathKey(f) !== newKey)
+          other.files = other.files.filter((f) => fileIdentity(f) !== identityOf(newKey))
           other.updatedAt = nowIso()
           this.writeProject(other)
         }
@@ -613,13 +710,15 @@ export class ProjectStore {
       if (proj) {
         const seen = new Set<string>()
         proj.files = proj.files
-          .map((f) => (canonicalPathKey(f) === oldKey ? newPath : f))
+          .map((f) => (fileIdentity(f) === identityOf(oldKey) ? newPath : f))
           .filter((f) => {
-            const k = canonicalPathKey(f)
+            const k = fileIdentity(f)
             if (seen.has(k)) return false
             seen.add(k)
             return true
           })
+        // the index names this project as the owner, so its list has to as well
+        if (!ProjectStore.ownsFile(proj.files, newPath)) proj.files.push(newPath)
         proj.updatedAt = nowIso()
         this.writeProject(proj)
       }
@@ -628,7 +727,8 @@ export class ProjectStore {
     const chatId =
       chatKey !== undefined ? index.chatIdByPath![chatKey]! : this.fallbackChatId(pid, oldPath)
     if (chatKey !== undefined) delete index.chatIdByPath![chatKey]
-    if (displacedChatId !== undefined) delete index.chatIdByPath![displacedChatKey!]
+    if (displacedChatId !== undefined || (caseOnly && displacedChatKey !== undefined))
+      delete index.chatIdByPath![displacedChatKey!]
     index.chatIdByPath = { ...(index.chatIdByPath ?? {}), [newKey]: chatId }
     if (displacedChatId !== undefined && displacedChatId !== chatId) {
       this.trashChat(displacedPid ?? pid ?? 'default', displacedChatId)
@@ -805,10 +905,49 @@ export class ProjectStore {
         } catch {
           // use defaults if stat fails
         }
-        return { chatId, updatedAt, approxCount }
+        const firstQuestion = firstQuestionInFile(fullPath)
+        return {
+          chatId,
+          updatedAt,
+          approxCount,
+          ...(firstQuestion === undefined ? {} : { firstQuestion }),
+        }
       })
     } catch {
       return []
+    }
+  }
+
+  /**
+   * Removes one chat's transcript. Unlike deleteProject this is not a soft
+   * delete: a conversation has no files to migrate out of it, and a reader who
+   * dismisses a thread means for it to be gone. The chatId is checked against
+   * the directory's own contents rather than trusted, so a crafted id cannot
+   * reach outside the project's chats directory.
+   */
+  deleteChat(projectId: string, chatId: string): void {
+    assertSafeId(projectId, 'projectId')
+    assertSafeId(chatId, 'chatId')
+    const path = this.chatPath(projectId, chatId)
+    // A user turn that has not been answered yet is still only in the pending
+    // buffer, so a conversation whose file was never written is the normal case
+    // for a question the reader has just asked and then dismissed. Dropping the
+    // queue is what deletes it; the file below may well not exist yet.
+    this.pendingFirstWrite.delete(this.seqKey(projectId, chatId))
+    // A transcript bound to a document leaves its path mapping behind; drop
+    // every entry that points at the deleted id so a future file at the same
+    // path is not handed the deleted conversation's identity.
+    const index = this.readIndex()
+    const bound = Object.entries(index.chatIdByPath ?? {}).filter(([, id]) => id === chatId)
+    if (bound.length > 0) {
+      for (const [key] of bound) delete index.chatIdByPath![key]
+      this.writeIndex(index)
+    }
+    if (!existsSync(path)) return
+    try {
+      unlinkSync(path)
+    } catch (err) {
+      throw new Error(`Could not delete the conversation: ${String(err)}`, { cause: err })
     }
   }
 
@@ -1048,7 +1187,7 @@ export class ProjectStore {
       const defaultProj = this.readProject('default')
       if (defaultProj) {
         for (const key of movedFiles) {
-          const f = proj.files.find((listed) => canonicalPathKey(listed) === key) ?? key
+          const f = proj.files.find((listed) => fileIdentity(listed) === identityOf(key)) ?? key
           if (!ProjectStore.ownsFile(defaultProj.files, f)) defaultProj.files.push(f)
         }
         defaultProj.updatedAt = nowIso()
@@ -1089,9 +1228,7 @@ export class ProjectStore {
     // 2. Update fromProject.files
     const fromProj = this.readProject(fromProjectId)
     if (fromProj) {
-      fromProj.files = fromProj.files.filter(
-        (f) => canonicalPathKey(f) !== canonicalPathKey(filePath),
-      )
+      fromProj.files = fromProj.files.filter((f) => fileIdentity(f) !== fileIdentity(filePath))
       fromProj.updatedAt = nowIso()
       this.writeProject(fromProj)
     }

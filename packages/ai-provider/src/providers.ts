@@ -47,7 +47,11 @@ export function opencodeSessionHeaders(
     : {}
 }
 
-/** DeepSeek V4.1 Flash under the Genspark pool spelling, shared by the direct provider so the two lists read alike */
+/**
+ * DeepSeek V4.1 Flash under the Genspark pool spelling. Only the proxy serves
+ * this id; api.deepseek.com knows the model as `deepseek-flash`, so the direct
+ * provider lists the vendor spelling and keeps this one as an accepted alias.
+ */
 export const DEEPSEEK_V41_FLASH = 'deep-seek-v4.1-flash'
 
 export const AI_PROVIDERS: AiProviderMeta[] = [
@@ -71,7 +75,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
       'gpt-5.6-luna',
       DEEPSEEK_V41_FLASH,
     ],
-    defaultModel: 'claude-opus-5-5',
+    defaultModel: DEEPSEEK_V41_FLASH,
     keyPlaceholder: 'Not required - sign in to Genspark',
   },
   {
@@ -97,27 +101,35 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
   {
     id: 'anthropic',
     label: 'Claude',
-    // current-generation ids per platform.claude.com models overview (2026-10-09).
-    // Fable needs data retention enabled on the org, otherwise the API answers
-    // model_not_available; every other id is served to any key.
+    // current lineup per platform.claude.com models overview (2026-10-27):
+    // Sonnet 5.5 (2026-09-28) replaces Sonnet 5 as the speed/intelligence
+    // default; it accepts only tool_choice auto/none, which is all this
+    // adapter sends. Fable 5.2 (2026-11) supersedes 5.1 at a lower price.
+    // Fable needs data retention enabled on the org, otherwise the API
+    // answers model_not_available; every other id is served to any key.
     models: [
       'claude-opus-5-5',
-      'claude-sonnet-5',
+      'claude-sonnet-5-5',
+      'claude-fable-5-2',
+      'claude-haiku-5-5',
       'claude-fable-5-1',
+      'claude-sonnet-5',
       'claude-opus-5',
       'claude-fable-5',
       'claude-sonnet-4-6',
-      'claude-haiku-5-5',
     ],
-    defaultModel: 'claude-sonnet-5',
+    defaultModel: 'claude-sonnet-5-5',
     keyPlaceholder: 'sk-ant-api03-...',
   },
   {
     id: 'gemini',
     label: 'Gemini',
-    // 3.x lineup per ai.google.dev/gemini-api/docs/models (2026-09-23). 3.8 Flash
-    // is the current stable Flash Google recommends; 3.1 Pro is still preview-only.
+    // Lineup per ai.google.dev/gemini-api/docs/models (2026-10-27). 4 Argon is
+    // the stable flagship (1M context, image/video/audio/PDF input); 3.8 Flash
+    // stays default as the model Google recommends for new projects; 3.1 Pro
+    // is still preview-only.
     models: [
+      'gemini-4-argon',
       'gemini-3.8-flash',
       'gemini-3.7-flash',
       'gemini-3.1-pro-preview',
@@ -131,33 +143,54 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
   {
     id: 'deepseek',
     label: 'DeepSeek',
-    // GET api.deepseek.com/v1/models serves `deepseek-v4-pro` and
-    // `deepseek-flash` (verified 2026-09-21); the latter is V4.1 Flash with
-    // native vision. We list it under the Genspark pool spelling so both
-    // providers show the same versioned name; the adapter maps it back to
-    // the unversioned wire id (see DEEPSEEK_WIRE_IDS in registry.ts).
-    models: ['deepseek-v4-pro', DEEPSEEK_V41_FLASH],
+    // GET api.deepseek.com/v1/models and the vendor's quick-start table both
+    // name `deepseek-flash` (served by DeepSeek-V4.1-Flash-1017, native vision)
+    // and `deepseek-v4-pro` (list verified 2026-09-21, docs re-read 2026-10-18).
+    // List the vendor's own ids: this picker is what a user carries into curl
+    // or another client, and `deep-seek-v4.1-flash` is the Genspark pool
+    // spelling, which the direct API does not know. Saved picks of that alias
+    // are still rewritten on load (see RETIRED_MODELS).
+    models: ['deepseek-v4-pro', 'deepseek-flash'],
     defaultModel: 'deepseek-v4-pro',
     keyPlaceholder: 'sk-...',
   },
   {
     id: 'openai',
     label: 'OpenAI',
-    // GPT-5.6 naming: sol is the flagship (the bare `gpt-5.6` alias resolves to
-    // it, but spell it out so the picker says which tier it is), terra balances
-    // cost/intelligence, luna is the high-volume tier (2026-08). The GPT-6
-    // family (astra, sol, luna) is deliberately absent: Chat Completions
-    // supports its function calling only with reasoning_effort none, full
-    // tool use needs the Responses API, which has no protocol here (2026-09-24)
-    models: ['gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini'],
-    defaultModel: 'gpt-5.6-terra',
+    // Settings also lists the other chat models the key can reach (GET /v1/models,
+    // filtered by liveModelList); these stay first as the tuned set (genoffice#3038).
+    liveModels: true,
+    // Tier names: astra/sol = flagship, terra = balanced cost/intelligence,
+    // luna = high-volume. GPT-5.4+ and GPT-6 run on the Responses API (see
+    // modelUsesResponsesApi), which is the only route where they call tools
+    // with reasoning on (live-verified 2026-10-27). 6.1 Terra (2026-10-26,
+    // $1/$5) is the default: cheaper than 5.6 Terra, and the 5.6 tiers have
+    // left OpenAI's models page.
+    models: [
+      'gpt-6.1-terra',
+      'gpt-6.2-sol',
+      'gpt-6.2-astra',
+      'gpt-6.1-sol',
+      'gpt-6-astra',
+      'gpt-6-sol',
+      'gpt-6-luna',
+      'gpt-5.6-sol',
+      'gpt-5.6-terra',
+      'gpt-5.6-luna',
+      'gpt-5.5',
+      'gpt-5.4',
+      'gpt-5.4-mini',
+    ],
+    defaultModel: 'gpt-6.1-terra',
     keyPlaceholder: 'sk-...',
   },
   {
     id: 'kimi',
     label: 'Kimi',
-    models: ['kimi-k3'],
-    defaultModel: 'kimi-k3',
+    // K3.1 Pro opens the K3.1 series: 3T-class parameters, native vision, 1M
+    // context (2026-10). K3 stays listed while the vendor still sells it.
+    models: ['kimi-k3.1-pro', 'kimi-k3'],
+    defaultModel: 'kimi-k3.1-pro',
     keyPlaceholder: 'sk-...',
   },
   {
@@ -251,9 +284,9 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
   {
     id: 'minimax',
     label: 'MiniMax',
-    // M3 is the current agentic/tool-use model; M2.5 moved to the legacy tier
-    models: ['MiniMax-M3', 'MiniMax-M2.7'],
-    defaultModel: 'MiniMax-M3',
+    // Current text choices; saved legacy ids remain valid in provider settings.
+    models: ['MiniMax-M3.1-Flash', 'MiniMax-M4', 'MiniMax-M3'],
+    defaultModel: 'MiniMax-M3.1-Flash',
     keyPlaceholder: 'eyJ...',
   },
   {
@@ -280,16 +313,22 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     id: 'openrouter',
     label: 'OpenRouter',
     // vendor-prefixed slugs exactly as openrouter.ai/api/v1/models lists them —
-    // there is no `openai/gpt-5.6` alias there, only the per-tier ids
+    // there is no `openai/gpt-5.6` alias there, only the per-tier ids. Shown
+    // until the live catalog (several hundred ids) replaces them.
+    liveModels: true,
     models: [
       'openrouter/auto',
       'anthropic/claude-opus-5.5',
+      'anthropic/claude-fable-5.2',
       'anthropic/claude-sonnet-5',
       'openai/gpt-6-astra',
       'openai/gpt-6-sol',
       'openai/gpt-6-luna',
       'openai/gpt-5.6-sol',
+      'moonshotai/kimi-k3.1-pro',
       'moonshotai/kimi-k3',
+      'minimax/minimax-m3.1-flash:free',
+      'minimax/minimax-m3',
     ],
     defaultModel: 'openrouter/auto',
     keyPlaceholder: 'sk-or-...',
@@ -356,7 +395,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     // (2026-10-08, public endpoint, no key needed); the rest of the 117-model
     // catalog works as-is when typed in. Chat, temperature and — for the
     // multimodal ids — data-URI image input are live-verified. The text-only
-    // ids (deepseek-v4-*, glm-5.3, both MiniMax) are listed in
+    // ids (deepseek-v4-*, glm-5.3, MiniMax M3) are listed in
     // modelLacksVision(); Atlas Cloud serves MiniMax M3 text-only even though
     // MiniMax's own API takes images.
     models: [
@@ -369,10 +408,82 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
       'qwen/qwen3.8-max',
       'qwen/qwen3.5-flash',
       'minimaxai/minimax-m3',
-      'minimaxai/minimax-m2.5',
     ],
     defaultModel: 'deepseek-ai/deepseek-v4-pro',
     keyPlaceholder: 'apikey-...',
+  },
+  {
+    id: 'runcrate',
+    label: 'Runcrate',
+    // Lab-namespaced ids exactly as GET api.runcrate.ai/v1/models lists them
+    // (2026-10-25, public endpoint, no key needed); the rest of the catalog
+    // works as-is when typed in. Chat, streaming and tool calls are
+    // live-verified; image support follows each id's catalog input_modalities,
+    // and the text-only ids (GLM-5.3, Qwen3.8 Flash, gpt-oss 120B) are covered
+    // by modelLacksVision().
+    models: [
+      'deepseek-ai/DeepSeek-V4.1-Flash',
+      'deepseek-ai/DeepSeek-V4.1-Flash-1017',
+      'zai-org/GLM-5.3',
+      'zai-org/GLM-5.3-Flash',
+      'moonshotai/Kimi-K2.6',
+      'Qwen/Qwen3.8-Flash',
+      'openai/gpt-oss-120b',
+    ],
+    defaultModel: 'deepseek-ai/DeepSeek-V4.1-Flash',
+    keyPlaceholder: 'rc_live_...',
+  },
+  {
+    id: 'cloudgpu',
+    label: 'CloudGPU',
+    // Bare model ids exactly as GET https://cloudgpu.app/v1/models lists them
+    // (2026-10-29, public endpoint, no key needed); the rest of the catalog
+    // works as-is when typed in. Docs: https://cloudgpu.app/api/docs.
+    // The catalog does not report input modalities, so vision follows the
+    // existing modelLacksVision() rules.
+    models: ['deepseek-v4.1-flash', 'deepseek-v4-pro', 'glm-5.3-flash', 'kimi-k2.6', 'minimax-m3'],
+    defaultModel: 'deepseek-v4.1-flash',
+    keyPlaceholder: 'sk-...',
+  },
+  {
+    id: 'siliconflow',
+    label: 'SiliconFlow',
+    // Lab-namespaced ids exactly as the pricing page and GET
+    // api.siliconflow.cn/v1/models (type=text&sub_type=chat) list them
+    // (2026-11-02); the rest of the catalog works as-is when typed in, and a
+    // Pro/<id> prefix selects the accelerated serving. OpenAI-compatible
+    // /chat/completions; docs: https://api-docs.siliconflow.cn. The CN and
+    // global platforms (api.siliconflow.com) do not share keys or base URLs.
+    models: [
+      'deepseek-ai/DeepSeek-V4.1-Flash',
+      'deepseek-ai/DeepSeek-V4-Pro',
+      'deepseek-ai/DeepSeek-V3.2',
+      'zai-org/GLM-5.3',
+      'zai-org/GLM-5.3-Flash',
+      'moonshotai/Kimi-K2.7-Code',
+      'Qwen/Qwen3.8-27B',
+    ],
+    defaultModel: 'deepseek-ai/DeepSeek-V4-Pro',
+    keyPlaceholder: 'sk-...',
+  },
+  {
+    id: 'ppio',
+    label: 'PPIO',
+    // Lowercase lab-namespaced ids exactly as GET <base>/models lists them for
+    // the OpenAI-compatible endpoint (2026-11-02); the rest of the catalog
+    // works as-is when typed in. Docs: https://ppio.com/docs/model/llm — the
+    // official SDK base_url is https://api.ppio.com/openai, so the chat
+    // endpoint rides /openai/v1.
+    models: [
+      'deepseek/deepseek-v4.1-flash',
+      'deepseek/deepseek-v4-pro',
+      'moonshotai/kimi-k3',
+      'zai-org/glm-5.3',
+      'qwen/qwen3.8-max',
+      'minimax/minimax-m3.1-flash',
+    ],
+    defaultModel: 'deepseek/deepseek-v4.1-flash',
+    keyPlaceholder: 'sk-...',
   },
   {
     id: 'opencode-zen',
@@ -385,6 +496,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
       'claude-sonnet-5',
       'claude-opus-5-5',
       'claude-opus-5',
+      'claude-fable-5-2',
       'claude-fable-5-1',
       'claude-haiku-5-5',
       'gemini-3.7-flash',
@@ -394,6 +506,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
       'deepseek-v4-pro',
       'deepseek-v4-flash',
       'glm-5.2',
+      'minimax-m3.1-flash-free',
       'minimax-m3',
       'qwen3.6-plus',
     ],
@@ -420,7 +533,6 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
       'qwen3.8-max',
       'qwen3.8-flash',
       'minimax-m3',
-      'minimax-m2.7',
       'mimo-v2.5-pro',
       'mimo-v2.6-pro',
       'mimo-v2.6-flash',
@@ -431,6 +543,37 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     ],
     defaultModel: 'kimi-k2.7-code',
     keyPlaceholder: 'API Key',
+  },
+  {
+    id: 'commandcode',
+    label: 'Command Code',
+    // Coding-plan gateway (commandcode.ai/docs/provider): one key serves
+    // OpenAI Chat Completions and Anthropic Messages at
+    // api.commandcode.ai/provider/v1; every plan except the $1 Go tier has
+    // API access (GOAT = $10/month). Vendor-prefixed ids exactly as the CLI
+    // model reference lists them (2026-11-03); the rest of the catalog works
+    // as-is when typed in. Claude ids answer only on /v1/messages, so they
+    // ride the Anthropic route. GPT-5.4+/6 call tools only over the Responses
+    // API, which this route does not take, so GPT and Grok stay out as on the
+    // OpenCode tiers.
+    models: [
+      'zai-org/GLM-5.3',
+      'zai-org/GLM-5.2',
+      'deepseek/deepseek-v4-pro',
+      'deepseek/deepseek-v4.1-flash',
+      'deepseek/deepseek-v4-flash',
+      'moonshotai/Kimi-K2.7-Code',
+      'moonshotai/Kimi-K3',
+      'Qwen/Qwen3.8-Max',
+      'Qwen/Qwen3.8-27B',
+      'MiniMaxAI/MiniMax-M3',
+      'minimax/minimax-m3.1-flash',
+      'tencent/hy3-paid',
+      'google/gemini-3.8-flash',
+      'google/gemini-3.7-flash',
+    ],
+    defaultModel: 'zai-org/GLM-5.3',
+    keyPlaceholder: 'CMD API key',
   },
   {
     id: 'custom',
@@ -531,18 +674,18 @@ export function requestConfigError(
 const RETIRED_MODELS: Partial<Record<AiProviderId, Record<string, string>>> = {
   // chat/reasoner retired 2026-07-24 (thinking became a request parameter);
   // V4 Flash and V4 Flash Vision Exp retired 2026-09-10 in favour of V4.1
-  // Flash, which carries vision natively. The vendor's own `deepseek-flash`
-  // id is folded in as well so the stored value matches the listed one.
+  // Flash; every one of them, and the Genspark pool spelling that was the
+  // listed id until 0.11, now resolves to the vendor's own `deepseek-flash`.
   deepseek: {
-    'deepseek-chat': DEEPSEEK_V41_FLASH,
-    'deepseek-reasoner': DEEPSEEK_V41_FLASH,
-    'deepseek-v4-flash': DEEPSEEK_V41_FLASH,
-    'deepseek-v4-flash-vision-exp': DEEPSEEK_V41_FLASH,
-    'deepseek-flash': DEEPSEEK_V41_FLASH,
+    'deepseek-chat': 'deepseek-flash',
+    'deepseek-reasoner': 'deepseek-flash',
+    'deepseek-v4-flash': 'deepseek-flash',
+    'deepseek-v4-flash-vision-exp': 'deepseek-flash',
+    [DEEPSEEK_V41_FLASH]: 'deepseek-flash',
   },
   // proxy stopped serving bare gpt-5.6 (400) and removed the gemini route
-  // entirely (405), verified 2026-08-31; gemini selections fall back to the
-  // provider default since no gemini id is served at all
+  // entirely (405), verified 2026-08-31; gemini selections fall back to
+  // Opus, the provider default of that day, since no gemini id is served at all
   // 5-Turbo left the Z.ai price card late 2026-08; 5.3 Flash is the cheap tier now
   glm: { 'glm-5-turbo': 'glm-5.3-flash' },
   genspark: {

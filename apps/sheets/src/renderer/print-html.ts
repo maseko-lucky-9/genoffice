@@ -119,7 +119,7 @@ export interface PrintWorksheet {
 interface PrintCellStyle {
   readonly bl?: number
   readonly it?: number
-  readonly ul?: { s?: number } | null
+  readonly ul?: { s?: number; t?: number } | null
   readonly st?: { s?: number } | null
   readonly fs?: number
   readonly ff?: string | null
@@ -137,6 +137,15 @@ interface PrintCellStyle {
 /// prints thin at 0.75pt (1px @ 96dpi), medium at 1.5pt and thick at
 /// 2.25pt — the same 1 : 2 : 3 ladder the grid draws. Dash patterns keep
 /// printing solid (unchanged); only the weight is mapped here.
+/// A NONE edge is the row/column-default blocker (NO_BORDER_STYLE), not a line.
+function borderEdge(
+  style: PrintCellStyle | null | undefined,
+  key: 't' | 'b' | 'l' | 'r',
+): NonNullable<NonNullable<PrintCellStyle['bd']>['t']> | undefined {
+  const edge = style?.bd?.[key]
+  return edge == null || edge.s === BorderStyleTypes.NONE ? undefined : edge
+}
+
 export function printBorderWidthPt(style: number | undefined): number {
   switch (style) {
     case BorderStyleTypes.MEDIUM:
@@ -336,14 +345,11 @@ export function layoutSheetPrint(
   }
   const pages = planPrintPages(plan)
 
+  // Cell values are read per page, when its body is built (genoffice#2788):
+  // printing one page of a long sheet no longer reads the whole print area.
   const areaData = areas.map((area) => {
-    const rows = area.endRow - area.startRow + 1
-    const columns = area.endColumn - area.startColumn + 1
-    const grid = worksheet.getRange(area.startRow, area.startColumn, rows, columns)
     return {
       area,
-      display: grid.getDisplayValues(),
-      raw: grid.getValues(),
       // Repeated titles print with their merges even when they sit outside
       // the print area.
       merges: mergeMaps(worksheet, {
@@ -357,29 +363,48 @@ export function layoutSheetPrint(
     }
   })
 
-  const displayAt = (data: (typeof areaData)[number], row: number, column: number): string => {
-    const { area } = data
-    if (
-      row >= area.startRow &&
-      row <= area.endRow &&
-      column >= area.startColumn &&
-      column <= area.endColumn
-    ) {
-      return data.display[row - area.startRow]?.[column - area.startColumn] ?? ''
-    }
-    return cellDisplay(worksheet, row, column)
+  /// The body cells of one page, read in one range: the page's rows and
+  /// columns of its print area. Repeated titles outside it are read per cell.
+  interface PageValues {
+    readonly page: PrintPage
+    readonly display: string[][]
+    readonly raw: unknown[][]
   }
-  const rawAt = (data: (typeof areaData)[number], row: number, column: number): unknown => {
-    const { area } = data
-    if (
-      row >= area.startRow &&
-      row <= area.endRow &&
-      column >= area.startColumn &&
-      column <= area.endColumn
-    ) {
-      return data.raw[row - area.startRow]?.[column - area.startColumn]
+  const pageValues = (page: PrintPage): PageValues => {
+    const grid = worksheet.getRange(
+      page.rowStart,
+      page.colStart,
+      page.rowEnd - page.rowStart + 1,
+      page.colEnd - page.colStart + 1,
+    )
+    return { page, display: grid.getDisplayValues(), raw: grid.getValues() }
+  }
+  const inPage = (values: PageValues, row: number, column: number): boolean =>
+    row >= values.page.rowStart &&
+    row <= values.page.rowEnd &&
+    column >= values.page.colStart &&
+    column <= values.page.colEnd
+  const inArea = (area: PrintArea, row: number, column: number): boolean =>
+    row >= area.startRow &&
+    row <= area.endRow &&
+    column >= area.startColumn &&
+    column <= area.endColumn
+  const displayAt = (values: PageValues, row: number, column: number): string =>
+    inPage(values, row, column)
+      ? (values.display[row - values.page.rowStart]?.[column - values.page.colStart] ?? '')
+      : cellDisplay(worksheet, row, column)
+  /// raw values drive number alignment inside the print area, titles there included
+  const rawAt = (
+    data: (typeof areaData)[number],
+    values: PageValues,
+    row: number,
+    column: number,
+  ): unknown => {
+    if (inPage(values, row, column)) {
+      return values.raw[row - values.page.rowStart]?.[column - values.page.colStart]
     }
-    return undefined
+    if (!inArea(data.area, row, column)) return undefined
+    return worksheet.getRange(row, column, 1, 1).getValues()[0]?.[0]
   }
 
   const styleAt = (row: number, column: number): PrintCellStyle | null =>
@@ -396,6 +421,7 @@ export function layoutSheetPrint(
   }
   const cell = (
     data: (typeof areaData)[number],
+    values: PageValues,
     row: number,
     column: number,
     span: string,
@@ -403,31 +429,36 @@ export function layoutSheetPrint(
     near: Neighbours,
   ): string => {
     const style = styleAt(row, column)
-    const text = displayAt(data, row, column)
+    const text = displayAt(values, row, column)
     const align = style?.vt === 1 ? 'flex-start' : style?.vt === 2 ? 'center' : 'flex-end'
     const custom = (r: number | null, c: number | null, edge: 't' | 'b' | 'l' | 'r'): boolean =>
-      r !== null && c !== null && styleAt(r, c)?.bd?.[edge] != null
+      r !== null && c !== null && borderEdge(styleAt(r, c), edge) !== undefined
     const edges = {
       top:
-        style?.bd?.t != null
+        borderEdge(style, 't') !== undefined
           ? near.above === null || !custom(near.above, column, 'b')
           : gridlines && near.above === null && !headings,
       left:
-        style?.bd?.l != null
+        borderEdge(style, 'l') !== undefined
           ? near.leftOf === null || !custom(row, near.leftOf, 'r')
           : gridlines && near.leftOf === null && !headings,
-      bottom: style?.bd?.b != null || (gridlines && !custom(near.below, column, 't')),
-      right: style?.bd?.r != null || (gridlines && !custom(row, near.rightOf, 'l')),
+      bottom:
+        borderEdge(style, 'b') !== undefined || (gridlines && !custom(near.below, column, 't')),
+      right: borderEdge(style, 'r') !== undefined || (gridlines && !custom(row, near.rightOf, 'l')),
     }
     return (
-      `<td${span} style="${cellCss(style, rawAt(data, row, column), gridlines, edges)}">` +
-      `<div class="c" style="height:${round(heightPt)}pt;align-items:${align}"><span>${escapeHtml(text)}</span></div></td>`
+      `<td${span} style="${cellCss(style, rawAt(data, values, row, column), gridlines, edges)}">` +
+      // data-rc names the cell for Page Layout's clicks; print and PDF ignore it
+      `<div class="c" data-rc="${row}:${column}" style="height:${round(heightPt)}pt;align-items:${align}"><span>${escapeHtml(text)}</span></div></td>`
     )
   }
 
-  const records: SheetPrintPageRecord[] = pages.map((page) => {
-    const data = areaData[page.area]
-    if (!data) throw new PrintError(t('appPrintNothing'))
+  if (pages.some((page) => !areaData[page.area])) throw new PrintError(t('appPrintNothing'))
+  /// One page's table and overlays, built only when the page is printed or
+  /// previewed: a selection of pages builds just those (genoffice#2788).
+  const pageBody = (page: PrintPage): string => {
+    const data = areaData[page.area]!
+    const values = pageValues(page)
     const pageRows = bodyRows({ ...data.area, startRow: page.rowStart, endRow: page.rowEnd }, plan)
     const pageColumns = bodyColumns(
       { ...data.area, startColumn: page.colStart, endColumn: page.colEnd },
@@ -470,7 +501,7 @@ export function layoutSheetPrint(
         if (coveredBy !== undefined) {
           const [anchorRow, anchorColumn] = coveredBy
           if (inSection.has(anchorRow) && printedColumns.has(anchorColumn)) return
-          cells.push(cell(data, row, column, '', heightPt, near))
+          cells.push(cell(data, values, row, column, '', heightPt, near))
           return
         }
         const anchor = data.merges.anchors.get(key)
@@ -485,6 +516,7 @@ export function layoutSheetPrint(
           cells.push(
             cell(
               data,
+              values,
               row,
               column,
               ` rowspan="${spannedRows.length}" colspan="${spannedColumns.length}"`,
@@ -494,7 +526,7 @@ export function layoutSheetPrint(
           )
           return
         }
-        cells.push(cell(data, row, column, '', heightPt, near))
+        cells.push(cell(data, values, row, column, '', heightPt, near))
       })
       return `<tr style="height:${round(heightPt)}pt">${cells.join('')}</tr>`
     }
@@ -546,7 +578,18 @@ export function layoutSheetPrint(
     // columns inflate, empty ones shrink). The width is the colgroup sum.
     const tableWidthPt = round(originLeft + bodyWidthPt)
     const table = `<table style="width:${tableWidthPt}pt">${colgroup}<thead>${head.join('')}</thead><tbody>${body.join('')}</tbody></table>`
-    return { body: table + overlayLayer, page }
+    return table + overlayLayer
+  }
+
+  const records: SheetPrintPageRecord[] = pages.map((page) => {
+    let body: string | undefined
+    return {
+      page,
+      get body() {
+        body ??= pageBody(page)
+        return body
+      },
+    }
   })
 
   return {
@@ -908,18 +951,26 @@ function offsets(
   return result
 }
 
-function mergeMaps(worksheet: PrintWorksheet, area: PrintArea) {
+/// Merge anchors, and the cells each merge covers. Only covered cells inside
+/// `area` are recorded: the layout looks cells up within it alone, so a
+/// one-cell print inside a 400 x 400 merge stays one entry instead of 159,999
+/// (genoffice#2788).
+export function mergeMaps(worksheet: PrintWorksheet, area: PrintArea) {
   const anchors = new Map<string, { rows: number; columns: number }>()
   const covered = new Map<string, readonly [number, number]>()
   for (const merge of worksheet.getMergedRanges()) {
     const row = merge.getRow()
     const column = merge.getColumn()
+    const lastRow = row + merge.getHeight() - 1
+    const lastColumn = column + merge.getWidth() - 1
     if (row > area.endRow || column > area.endColumn) continue
-    if (row + merge.getHeight() - 1 < area.startRow) continue
-    if (column + merge.getWidth() - 1 < area.startColumn) continue
+    if (lastRow < area.startRow) continue
+    if (lastColumn < area.startColumn) continue
     anchors.set(`${row}:${column}`, { rows: merge.getHeight(), columns: merge.getWidth() })
-    for (let r = row; r < row + merge.getHeight(); r += 1) {
-      for (let c = column; c < column + merge.getWidth(); c += 1) {
+    const toRow = Math.min(lastRow, area.endRow)
+    const toColumn = Math.min(lastColumn, area.endColumn)
+    for (let r = Math.max(row, area.startRow); r <= toRow; r += 1) {
+      for (let c = Math.max(column, area.startColumn); c <= toColumn; c += 1) {
         if (r !== row || c !== column) covered.set(`${r}:${c}`, [row, column])
       }
     }
@@ -948,6 +999,8 @@ function cellCss(
     style?.st?.s === 1 ? 'line-through' : '',
   ].filter(Boolean)
   if (decorations.length > 0) rules.push(`text-decoration:${decorations.join(' ')}`)
+  // Univer TextDecoration.DOUBLE = 10
+  if (style?.ul?.s === 1 && style?.ul?.t === 10) rules.push('text-decoration-style:double')
   if (style?.fs) rules.push(`font-size:${round(style.fs)}pt`)
   // a font name comes straight from styles.xml; anything outside the whitelist could
   // close the style attribute and inject markup into the exported page
@@ -980,7 +1033,7 @@ function cellCss(
     draw: boolean,
     offset: (width: number) => string,
   ): void => {
-    const border = style?.bd?.[key]
+    const border = borderEdge(style, key)
     if (border && draw) {
       shadows.push(
         `inset ${offset(printBorderWidthPt(border.s))} 0 ${cssColor(border.cl?.rgb ?? '#000000')}`,

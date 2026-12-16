@@ -1,8 +1,10 @@
 // Section geometry: page box, margins, columns, doc-grid pitch and the
 // per-block column / width / vertical-alignment specs derived from sections.
+import { CHAR_GRIDS, charPitchPt, gridRightIndentPt, LINE_GRIDS } from './char-grid'
 import type { SectionInfo, SectionSettings, TextFlowDirection } from '@genoffice/docx-engine'
 
 import { mirrorShiftPx } from './page-margins'
+import { hfHasVariant, hfVariantReservedPx, type HfVariant } from './pagination-hf'
 import { columnLineSplits } from './pagination-slices'
 import type {
   BlockBox,
@@ -10,6 +12,8 @@ import type {
   PageSlice,
   SectionGeom,
   SectionHfHeights,
+  ColumnCutShape,
+  ColumnTurnShape,
   ColumnSplitShape,
 } from './pagination-types'
 
@@ -73,10 +77,43 @@ export function effectiveBottomPx(set: SectionSettings, footerPx: number): numbe
   return Math.max(twipsToPx(set.marginBottom), footerPx > 0 ? dist + footerPx : 0)
 }
 
-/** Typed line-grid pitch (pt) of one section (w:docGrid lines/linesAndChars), else null */
+/** Single-section slicing geometry of the first-page / even-page variants: the
+ *  page renders the variant's strips (pageHfOf), so its capacity must follow
+ *  their push-down. An even capacity equal to the default one is omitted. */
+export function singleVariantGeomOf(
+  set: SectionSettings,
+  hf: SectionHfHeights,
+): Pick<
+  SectionGeom,
+  | 'firstContentHeight'
+  | 'evenContentHeight'
+  | 'marginBottomPx'
+  | 'firstMarginBottomPx'
+  | 'evenMarginBottomPx'
+> {
+  const bottom = (variant: HfVariant) =>
+    effectiveBottomPx(set, hfVariantReservedPx(hf, variant).footerPx)
+  const capacity = (variant: HfVariant) =>
+    twipsToPx(set.pageHeight) -
+    effectiveTopPx(set, hfVariantReservedPx(hf, variant).headerPx) -
+    bottom(variant)
+  const base = capacity('default')
+  const even = hfHasVariant(hf, 'even') ? capacity('even') : undefined
+  return {
+    marginBottomPx: bottom('default'),
+    ...(hfHasVariant(hf, 'first')
+      ? { firstContentHeight: capacity('first'), firstMarginBottomPx: bottom('first') }
+      : {}),
+    ...(even !== undefined && Math.abs(even - base) > 0.01
+      ? { evenContentHeight: even, evenMarginBottomPx: bottom('even') }
+      : {}),
+  }
+}
+
+/** Typed line-grid pitch (pt) of one section (w:docGrid lines/linesAndChars/snapToChars), else null */
 export function sectionGridPitchPt(s: SectionInfo): number | null {
   const g = s.settings.docGrid
-  if (!g || (g.type !== 'lines' && g.type !== 'linesAndChars') || !g.linePitch) return null
+  if (!g || !LINE_GRIDS.includes(g.type) || !g.linePitch) return null
   return g.linePitch / 20
 }
 
@@ -101,18 +138,106 @@ export function docGridPitchPt(sections: SectionInfo[]): number | null {
 
 /**
  * Character-grid letter-spacing delta (pt) of one section. Word probes
- * (2026-09-02, MS Mincho/Arial, sizes 10.5/12pt): with w:docGrid
- * type="linesAndChars" and w:charSpace=N, EVERY character in the section
- * (east-asian, latin, halfwidth) advances by its natural width + N/4096 pt —
- * a uniform letter-spacing, positive or negative. Types lines/default ignore
- * charSpace; snapToChars snaps to a Normal-style-based pitch instead (not
- * modeled). Table cells and snapToGrid=0 paragraphs are spaced too; headers
- * and footers are not.
+ * (2026-09-02 and 2026-10-22, MS Mincho/Times New Roman/Arial, 10.5/12pt):
+ * with w:docGrid type="linesAndChars" and w:charSpace=N, every character in
+ * the section advances by its natural width + N/4096 pt, positive or negative.
+ * Under settings.xml <w:balanceSingleByteDoubleByteWidth/> single-byte
+ * characters (Latin, digits, spaces, halfwidth kana, any font or size) get
+ * half of it (N/8192) while full-width ones keep N/4096
+ * (singleByteCharSpacePt). Types lines/default ignore charSpace; snapToChars
+ * snaps to cells instead (sectionCharCellPt). Table cells and
+ * snapToGrid=0 paragraphs are spaced too; headers and footers are not.
  */
 export function sectionCharSpacePt(s: SectionInfo): number {
   const g = s.settings.docGrid
   if (!g || g.type !== 'linesAndChars' || !g.charSpace) return 0
   return g.charSpace / 4096
+}
+
+/**
+ * Character-cell pitch (pt) of a snapToChars section, else 0. Word probe
+ * 2026-10-22 (MS Mincho 10.5pt, Arial 12pt, charSpace -820, cells of 11.8pt):
+ * a full-width character takes whole cells and sits centred in them; Latin
+ * text keeps its natural advances. `basePt` is the default paragraph style's
+ * size (gridBaseSizePt).
+ */
+export function sectionCharCellPt(s: SectionInfo, basePt: number): number {
+  const g = s.settings.docGrid
+  if (g?.type !== 'snapToChars') return 0
+  return Math.max(1, charPitchPt(basePt, g.charSpace))
+}
+
+/** the cell pitch every section snaps to, else null (per block through sectionCharCellSpecs) */
+export function docCharCellPt(sections: SectionInfo[], basePt: number): number | null {
+  if (sections.length === 0) return null
+  const v = sectionCharCellPt(sections[0], basePt)
+  for (const s of sections) if (sectionCharCellPt(s, basePt) !== v) return null
+  return v !== 0 ? v : null
+}
+
+/** per-block cell pitch for documents whose sections disagree on it */
+export function sectionCharCellSpecs(
+  blocks: BlockBox[],
+  sections: SectionInfo[],
+  basePt: number,
+): ColumnBlockPlacement[] {
+  const cells = sections.map((s) => sectionCharCellPt(s, basePt))
+  if (!cells.some((c) => c !== 0) || cells.every((c) => c === cells[0])) return []
+  const specs: ColumnBlockPlacement[] = []
+  for (const b of blocks) {
+    if (!b.el) continue
+    const c = cells[Math.max(0, Math.min(b.section ?? 0, cells.length - 1))] ?? 0
+    if (c !== 0) specs.push({ el: b.el, dx: 0, dy: 0, charCellPt: c })
+  }
+  return specs
+}
+
+/**
+ * Right indent (pt) the section's character grid adds to paragraphs with
+ * w:adjustRightInd on, else 0. Only `legacy` documents (compatibilityMode
+ * below 15) adjust; unequal columns were not probed and stay as they are.
+ */
+export function sectionRightIndentPt(s: SectionInfo, basePt: number, legacy: boolean): number {
+  const g = s.settings.docGrid
+  if (!legacy || !g || !CHAR_GRIDS.includes(g.type)) return 0
+  const col = sectionColGeom(s)
+  if (!col.equalWidth) return 0
+  return gridRightIndentPt((col.colWidthPx * 72) / 96, charPitchPt(basePt, g.charSpace))
+}
+
+/** the adjustment every section shares, else null (per block through sectionRightIndentSpecs) */
+export function docRightIndentPt(
+  sections: SectionInfo[],
+  basePt: number,
+  legacy: boolean,
+): number | null {
+  if (sections.length === 0) return null
+  const v = sectionRightIndentPt(sections[0], basePt, legacy)
+  for (const s of sections) if (sectionRightIndentPt(s, basePt, legacy) !== v) return null
+  return v !== 0 ? v : null
+}
+
+/** per-block adjustment for documents whose sections disagree on it */
+export function sectionRightIndentSpecs(
+  blocks: BlockBox[],
+  sections: SectionInfo[],
+  basePt: number,
+  legacy: boolean,
+): ColumnBlockPlacement[] {
+  const adjusts = sections.map((s) => sectionRightIndentPt(s, basePt, legacy))
+  if (!adjusts.some((a) => a !== 0) || adjusts.every((a) => a === adjusts[0])) return []
+  const specs: ColumnBlockPlacement[] = []
+  for (const b of blocks) {
+    if (!b.el) continue
+    const a = adjusts[Math.max(0, Math.min(b.section ?? 0, adjusts.length - 1))] ?? 0
+    if (a !== 0) specs.push({ el: b.el, dx: 0, dy: 0, rightIndentPt: a })
+  }
+  return specs
+}
+
+/** letter-spacing of single-byte characters for a full-width delta of `pt` */
+export function singleByteCharSpacePt(pt: number, balanced: boolean): number {
+  return balanced ? pt / 2 : pt
 }
 
 /**
@@ -176,7 +301,35 @@ export function sectionColGeom(s: SectionInfo): {
   let equalWidth = true
   let widths = Array.from({ length: cols }, () => even)
   let gaps = Array.from({ length: Math.max(cols - 1, 0) }, () => gapPx)
-  if (cols > 1 && /<w:cols[^>]*w:equalWidth="0"/.test(s.sectPrXml ?? '')) {
+  const fileCols = (attr: 'w' | 'space'): number[] => {
+    const colsXml = /<w:cols\b[^>]*>([\s\S]*?)<\/w:cols>/.exec(s.sectPrXml ?? '')?.[1] ?? ''
+    return Array.from(colsXml.matchAll(/<w:col\b([^>]*w:w="[\d.]+"[^>]*)>/g), (m) =>
+      Math.round(parseFloat(new RegExp(`w:${attr}="([\\d.]+)"`).exec(m[1])?.[1] ?? '0')),
+    )
+  }
+  const own = set.colWidths
+  const ownSpaces = set.colSpaces
+  const sameAsFile = (): boolean =>
+    fileCols('w').length === cols &&
+    fileCols('w').every((w, i) => w === own![i]) &&
+    (ownSpaces === undefined ||
+      fileCols('space')
+        .slice(0, -1)
+        .every((sp, i) => sp === ownSpaces[i]))
+  if (cols > 1 && set.colEqualWidth === true) {
+    // equal columns asked for in this session: the file's width list no longer applies
+  } else if (
+    cols > 1 &&
+    set.colEqualWidth === false &&
+    own?.length === cols &&
+    own.every((w) => twipsToPx(w) >= MIN_USABLE_COL_PX) &&
+    !sameAsFile()
+  ) {
+    // widths set in this session, not yet in the file's sectPr
+    equalWidth = false
+    widths = own.map(twipsToPx)
+    gaps = gaps.map((gap, i) => (ownSpaces?.[i] !== undefined ? twipsToPx(ownSpaces[i]) : gap))
+  } else if (cols > 1 && /<w:cols[^>]*w:equalWidth="0"/.test(s.sectPrXml ?? '')) {
     const colsXml = /<w:cols\b[^>]*>([\s\S]*?)<\/w:cols>/.exec(s.sectPrXml ?? '')?.[1] ?? ''
     const list = Array.from(colsXml.matchAll(/<w:col\b([^>]*)\/?>/g), (m) => ({
       w: twipsToPx(parseFloat(/w:w="([\d.]+)"/.exec(m[1])?.[1] ?? '0')),
@@ -211,12 +364,18 @@ export function sectionBidi(s: SectionInfo): boolean {
  * the head or the tail at the narrower one (columnLineSplits); any other
  * block whose lines run on into narrower columns takes the narrowest of them
  * (a narrow-wrapped head beats a tail clipped by its column).
+ * A paragraph whose lines run on into the next equal-width columns of the same
+ * region takes a cut shape instead (columnCutShape): the painter shows it as
+ * one multicol box, head lines at the column bottom, tail lines at the next
+ * column tops. `anchorOf` resolves where each tail starts in the DOM (call it
+ * in the unsplit measuring state); without it the shape carries no anchors.
  * Floated/eless blocks are skipped.
  */
 export function columnLayoutSpecs(
   blocks: BlockBox[],
   slices: PageSlice[],
   sections: SectionInfo[],
+  anchorOf?: (el: HTMLElement, offsetPx: number) => { node: Node; charOffset: number } | null,
 ): ColumnBlockPlacement[] {
   const specs: ColumnBlockPlacement[] = []
   if (blocks.length === 0) return specs
@@ -255,9 +414,12 @@ export function columnLayoutSpecs(
     dx: number
     dy: number
     natural: boolean
+    /** owning page and region (column runs a cut may cross) */
+    page: number
+    region: number
   }
   const cols: Col[] = []
-  for (const slice of slices) {
+  slices.forEach((slice, page) => {
     if (!slice.regions) {
       cols.push({
         start: slice.start,
@@ -268,12 +430,14 @@ export function columnLayoutSpecs(
         dx: 0,
         dy: 0,
         natural: true,
+        page,
+        region: -1,
       })
-      continue
+      return
     }
-    for (const region of slice.regions) {
+    slice.regions.forEach((region, ri) => {
       const sec = sections[Math.max(0, Math.min(region.section, sections.length - 1))]
-      if (!sec) continue
+      if (!sec) return
       const geom = sectionColGeom(sec)
       const rtl = geom.cols > 1 && sectionBidi(sec)
       // left edge of each column (LTR): cumulative widths + gaps
@@ -301,10 +465,12 @@ export function columnLayoutSpecs(
           dy,
           // untouched single-column region at its natural place: no decorations
           natural: widthPx === undefined && Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01,
+          page,
+          region: ri,
         })
       }
-    }
-  }
+    })
+  })
   let bi = 0
   cols.forEach((col, k) => {
     while (bi < blocks.length && blocks[bi].top < col.end - 0.5) {
@@ -334,11 +500,22 @@ export function columnLayoutSpecs(
           widthPx = Math.min(widthPx, next.widthPx)
         }
       }
+      const cut =
+        widthPx !== undefined && widthPx === col.widthPx
+          ? columnCutShape(b, cols, k, anchorOf)
+          : undefined
+      const turn =
+        !cut && widthPx !== undefined && widthPx === col.widthPx
+          ? columnTurnShape(b, cols, k, nextFlowBlock(blocks, bi, slices[col.page + 1]), anchorOf)
+          : undefined
       specs.push({
         el: b.el,
         ...(widthPx !== undefined ? { widthPx: blockColumnWidth(b.el, widthPx) } : {}),
-        dx: col.dx,
+        // a turned paragraph's box sits in the tail's column, lifted with the head's
+        dx: turn ? cols[k + 1].dx : col.dx,
         dy: col.dy,
+        ...(cut ? { cut } : {}),
+        ...(turn ? { turn } : {}),
       })
     }
   })
@@ -429,6 +606,39 @@ export function widthPassGate(
   return true
 }
 
+/** what decides a block's line breaks among the widths a pass applies, by block */
+export function wrapKeys(
+  widthSpecs: ColumnBlockPlacement[],
+  charSpecs: ColumnBlockPlacement[],
+): Map<HTMLElement, string> {
+  const keys = new Map<HTMLElement, string>()
+  const add = (el: HTMLElement, key: string) => keys.set(el, `${keys.get(el) ?? ''};${key}`)
+  for (const s of widthSpecs)
+    add(
+      s.el,
+      s.sectionPageStart
+        ? 'clear'
+        : `${Math.round(s.widthPx ?? -1)}:${Math.round(s.contentWPx ?? -1)}${s.split ? `|${Math.round(s.split.heightPx)}/${Math.round(s.split.insetPx)}` : ''}`,
+    )
+  for (const s of charSpecs)
+    add(
+      s.el,
+      `c${s.charSpacePt ?? ''}/${s.charSpaceSbPt ?? ''}/${s.charCellPt ?? ''}/${s.rightIndentPt ?? ''}`,
+    )
+  return keys
+}
+
+/** the blocks that wrap at other widths than the pass before gave them, or lost theirs */
+export function changedWrapBlocks(
+  before: ReadonlyMap<HTMLElement, string>,
+  now: ReadonlyMap<HTMLElement, string>,
+): HTMLElement[] {
+  const changed: HTMLElement[] = []
+  for (const [el, key] of now) if (before.get(el) !== key) changed.push(el)
+  for (const el of before.keys()) if (!now.has(el) && el.isConnected) changed.push(el)
+  return changed
+}
+
 const isTableBlock = (el: HTMLElement) =>
   el.tagName === 'TABLE' || el.getAttribute('data-doc-protected') === 'table'
 
@@ -436,6 +646,209 @@ const isTableBlock = (el: HTMLElement) =>
  *  content-box blocks, padding/borders: the CSS width is the box, so a block
  *  sized to the full column overflows its window by its indent and the
  *  preview clips the last glyphs of every line */
+/** Columns a cut may run through: same page, same region, a real column width
+ *  (a turn: the next page's first column of the same section). */
+interface CutCol {
+  start: number
+  end: number
+  section: number
+  widthPx: number | undefined
+  dx: number
+  dy: number
+  page: number
+  region: number
+}
+
+/**
+ * Cut shape of a paragraph whose lines run past its column's end into the next
+ * columns of the same region (the engine cut it at those column starts), or
+ * undefined: the block ends in its column, its tail turns a page (no paint
+ * realization: the multicol fragments cannot jump back to the left column of
+ * the next page), or it is not a plain left-to-right paragraph (a shaded or
+ * bordered box would paint across the whole multicol width).
+ */
+function columnCutShape(
+  b: BlockBox,
+  cols: CutCol[],
+  k: number,
+  anchorOf?: (el: HTMLElement, offsetPx: number) => { node: Node; charOffset: number } | null,
+): ColumnCutShape | undefined {
+  const el = b.el
+  const col = cols[k]
+  if (!el || col.widthPx === undefined) return undefined
+  const bottom = b.top + b.height - (b.footnoteExtraPx ?? 0) - (b.spaceAfterPx ?? 0)
+  if (bottom <= col.end + 0.5) return undefined
+  const cuts: number[] = []
+  let last = k
+  for (let j = k + 1; j < cols.length && cols[j].start < bottom - 0.5; j++) {
+    const next = cols[j]
+    if (next.page !== col.page || next.region !== col.region || next.widthPx !== col.widthPx)
+      return undefined
+    cuts.push(next.start)
+    last = j
+  }
+  // the tail runs past the region's last column (page turn): not realizable
+  if (cuts.length === 0 || bottom > cols[last].end + 0.5) return undefined
+  const pitch = cols[k + 1].dx - col.dx
+  for (let j = k + 1; j <= last; j++)
+    if (Math.abs(cols[j].dx - cols[j - 1].dx - pitch) > 0.5) return undefined
+  const box = plainParagraphBox(b, col.widthPx)
+  if (!box) return undefined
+  const { padTop, lineWidthPx, heightPx } = box
+  const elTop = b.top + (b.spaceBeforePx ?? 0)
+  if (pitch <= lineWidthPx) return undefined
+  // each fragment starts at the box's content top; the line after a cut
+  // belongs at its column's start (same page: page-gap offsets cancel out)
+  const contentTop = elTop + padTop + col.dy
+  const offsetsPx = cuts.map((y) => y - elTop)
+  const liftsPx = cuts.map((y, i) => y + cols[k + 1 + i].dy - contentTop)
+  const anchors = anchorOf ? offsetsPx.map((off) => anchorOf(el, off)) : undefined
+  return {
+    count: cuts.length + 1,
+    lineWidthPx,
+    gapPx: pitch - lineWidthPx,
+    heightPx,
+    offsetsPx,
+    liftsPx,
+    ...(anchors ? { anchors } : {}),
+  }
+}
+
+/**
+ * Computed style of a block the mixed-column painter can show cut at a seam
+ * or page turn (a plain left-to-right paragraph), or undefined: a heading or
+ * list item, a node view's own DOM (contenteditable=false), a shaded or
+ * bordered box (it would paint across the widened multicol/turn box) or an
+ * RTL paragraph. The engine reads the same answer (markSeamCutBlocks), so a
+ * block the painter cannot cut is never cut by the engine either.
+ */
+function seamCutStyle(el: HTMLElement): CSSStyleDeclaration | undefined {
+  if (el.tagName !== 'P' || el.getAttribute('contenteditable') === 'false') return undefined
+  const cs = getComputedStyle(el)
+  const px = (v: string) => parseFloat(v) || 0
+  const painted =
+    (cs.backgroundColor !== '' && !/^(transparent|rgba\(0, 0, 0, 0\))$/.test(cs.backgroundColor)) ||
+    (cs.backgroundImage !== '' && cs.backgroundImage !== 'none') ||
+    px(cs.borderTopWidth) +
+      px(cs.borderBottomWidth) +
+      px(cs.borderLeftWidth) +
+      px(cs.borderRightWidth) >
+      0
+  return cs.direction === 'rtl' || painted ? undefined : cs
+}
+
+/**
+ * Flags the blocks the mixed-column painter has no cut shape for
+ * (BlockBox.noSeamCut, by seamCutStyle): the engine moves those whole at a seamCuts section's
+ * column seams and page turns instead of reserving a tail the painter would
+ * leave in the head column. Synthetic blocks (no element) keep the cut.
+ */
+export function markSeamCutBlocks(blocks: BlockBox[]): void {
+  for (const b of blocks) {
+    if (!b.el || b.floated) continue
+    if (seamCutStyle(b.el)) delete b.noSeamCut
+    else b.noSeamCut = true
+  }
+}
+
+/**
+ * Box facts of a plain left-to-right paragraph a cut or turn shape can paint,
+ * or undefined (see seamCutStyle).
+ */
+function plainParagraphBox(
+  b: BlockBox,
+  colWidthPx: number,
+): { cs: CSSStyleDeclaration; padTop: number; lineWidthPx: number; heightPx: number } | undefined {
+  const el = b.el
+  const cs = el && seamCutStyle(el)
+  if (!el || !cs) return undefined
+  const px = (v: string) => parseFloat(v) || 0
+  const padTop = px(cs.paddingTop) + px(cs.borderTopWidth)
+  const padV = padTop + px(cs.paddingBottom) + px(cs.borderBottomWidth)
+  const padH =
+    px(cs.paddingLeft) + px(cs.paddingRight) + px(cs.borderLeftWidth) + px(cs.borderRightWidth)
+  const borderBox = cs.boxSizing === 'border-box'
+  const lineWidthPx = blockColumnWidth(el, colWidthPx) - (borderBox ? padH : 0)
+  const heightPx =
+    (b.domHeight ??
+      b.height - (b.spaceBeforePx ?? 0) - (b.spaceAfterPx ?? 0) - (b.footnoteExtraPx ?? 0)) - padV
+  if (lineWidthPx <= 0 || heightPx <= 0) return undefined
+  return { cs, padTop, lineWidthPx, heightPx }
+}
+
+/** the first in-flow block after blocks[from - 1], when it starts on `page`
+ *  (null: none follows; undefined: it starts on a later page, past a page gap) */
+function nextFlowBlock(
+  blocks: BlockBox[],
+  from: number,
+  page: PageSlice | undefined,
+): BlockBox | null | undefined {
+  for (let i = from; i < blocks.length; i++) {
+    const nb = blocks[i]
+    if (!nb.el || nb.floated) continue
+    return page && nb.top < page.end - 0.5 ? nb : undefined
+  }
+  return null
+}
+
+/**
+ * Turn shape of a paragraph whose head ends its page's last column and whose
+ * tail opens the first column of the next page (the engine cut it at that
+ * page turn), or undefined: the paragraph does not turn there, its tail runs
+ * past that column or into another section's geometry, the next block starts
+ * past another page turn (its page gap's margin would collapse with the
+ * returned lift), or it is not a plain left-to-right paragraph.
+ * `next` is the block after it (null: none).
+ */
+function columnTurnShape(
+  b: BlockBox,
+  cols: CutCol[],
+  k: number,
+  next: BlockBox | null | undefined,
+  anchorOf?: (el: HTMLElement, offsetPx: number) => { node: Node; charOffset: number } | null,
+): ColumnTurnShape | undefined {
+  const el = b.el
+  const col = cols[k]
+  const tail = cols[k + 1]
+  if (!el || !tail || col.widthPx === undefined || next === undefined) return undefined
+  const bottom = b.top + b.height - (b.footnoteExtraPx ?? 0) - (b.spaceAfterPx ?? 0)
+  if (bottom <= col.end + 0.5 || bottom > tail.end + 0.5) return undefined
+  // the next page's first column, of the same section (same column geometry),
+  // at the page's own top
+  if (
+    tail.page !== col.page + 1 ||
+    tail.region !== 0 ||
+    tail.section !== col.section ||
+    tail.widthPx !== col.widthPx ||
+    Math.abs(tail.dy) > 0.5
+  )
+    return undefined
+  const shiftPx = col.dx - tail.dx
+  const liftPx = -col.dy
+  const box = plainParagraphBox(b, col.widthPx)
+  if (!box || shiftPx <= box.lineWidthPx || liftPx <= 0.5) return undefined
+  const { cs, padTop, heightPx } = box
+  const offsetPx = tail.start - (b.top + (b.spaceBeforePx ?? 0))
+  const headPx = offsetPx - padTop
+  const tailPx = heightPx - headPx
+  if (headPx <= 1 || tailPx <= 1) return undefined
+  // collapsing margins: the measured gap to the next block was the larger of
+  // the two; a negative margin-bottom adds to the next block's margin-top
+  const mb = parseFloat(cs.marginBottom) || 0
+  const mt = next?.el ? parseFloat(getComputedStyle(next.el).marginTop) || 0 : 0
+  if (mb < 0 || mt < 0) return undefined
+  const anchor = anchorOf ? anchorOf(el, offsetPx) : undefined
+  return {
+    shiftPx,
+    headPx,
+    tailPx,
+    liftPx,
+    marginBottomPx: (next ? Math.max(mb - mt, 0) : mb) - liftPx,
+    offsetPx,
+    ...(anchor !== undefined ? { anchor } : {}),
+  }
+}
+
 function blockColumnWidth(el: HTMLElement, colW: number): number {
   return Math.max(0, colW - blockInlineExtraPx(el))
 }
@@ -548,6 +961,50 @@ export function sectionTopMarginSpecs(
 }
 
 /**
+ * Blocks that open a new page by instruction: the first block of every section
+ * that starts one (nextPage/evenPage/oddPage) and the block after an explicit
+ * page break (a trailing w:br page or the block's own pageBreakBefore / leading
+ * w:br). A w:tblpPr table floated at the bottom of the closing page is a CSS
+ * float whose box reaches past the break in the DOM: a table opening the next
+ * section was pushed below it and the band charged to the new page; a heading
+ * after a break-only paragraph sat inside the band and the page turn, clamped
+ * below the float, left it on the closing page above the table (prod holdout
+ * 040). Word never carries a float across a page, so the opener clears it (the
+ * cleared position is the page boundary).
+ */
+export function sectionPageStartSpecs(
+  blocks: BlockBox[],
+  sections: SectionInfo[],
+): ColumnBlockPlacement[] {
+  const openers = new Set<HTMLElement>()
+  for (let i = 1; i < sections.length; i++) {
+    const s = sections[i]
+    if (s.startType === 'continuous' || s.startType === 'nextColumn') continue
+    const first = blocks.find((b) => b.docxIndex === s.firstBlockIndex && b.el)
+    if (first?.el) openers.add(first.el)
+  }
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i]
+    if (!b.el || b.floated) continue
+    const prev = i > 0 ? blocks[i - 1] : undefined
+    if (b.breakBefore || prev?.breakAfter) openers.add(b.el)
+  }
+  return [...openers].map((el) => ({ el, dx: 0, dy: 0, sectionPageStart: true }))
+}
+
+/** edge-triggered: the pass whose wrap widths or section-start clears differ
+ *  from the last pass's follows up once with them in the DOM */
+export function wrapWidthSig(specs: ColumnBlockPlacement[]): string {
+  return specs
+    .map((s) =>
+      s.sectionPageStart
+        ? `clear:${s.el.dataset.idx ?? '?'}`
+        : `${Math.round(s.widthPx ?? -1)}:${Math.round(s.contentWPx ?? -1)}`,
+    )
+    .join(',')
+}
+
+/**
  * Per-block docGrid pitch for documents whose sections disagree on the typed
  * line grid (mixed pitches, or typed + untyped): each block carries its own
  * section's pitch through the layout decoration channel. Uniform docs get no
@@ -589,6 +1046,7 @@ export function sectionGridPitchSpecs(
 export function sectionCharSpaceSpecs(
   blocks: BlockBox[],
   sections: SectionInfo[],
+  balanced = false,
 ): ColumnBlockPlacement[] {
   const deltas = sections.map(sectionCharSpacePt)
   if (!deltas.some((d) => d !== 0) || deltas.every((d) => d === deltas[0])) return []
@@ -597,7 +1055,14 @@ export function sectionCharSpaceSpecs(
     if (!b.el) continue
     const si = Math.max(0, Math.min(b.section ?? 0, deltas.length - 1))
     const d = deltas[si] ?? 0
-    if (d !== 0) specs.push({ el: b.el, dx: 0, dy: 0, charSpacePt: d })
+    if (d !== 0)
+      specs.push({
+        el: b.el,
+        dx: 0,
+        dy: 0,
+        charSpacePt: d,
+        ...(balanced ? { charSpaceSbPt: singleByteCharSpacePt(d, true) } : {}),
+      })
   }
   return specs
 }
@@ -674,6 +1139,43 @@ export function mirrorMarginSpecs(
   return specs
 }
 
+function sideIndentsPx(el: HTMLElement): { left: number; right: number } {
+  const cs = getComputedStyle(el)
+  const px = (v: string) => parseFloat(v) || 0
+  return {
+    left: px(cs.marginLeft) + px(cs.paddingLeft),
+    right: px(cs.marginRight) + px(cs.paddingRight),
+  }
+}
+
+/**
+ * w:mirrorIndents: the left and right indents are inside and outside, so a
+ * paragraph on an even-numbered page trades them. Both keep their size, which
+ * leaves the line width alone: the block translates by right − left. Placed by
+ * the page holding its top, like mirrorMarginSpecs.
+ */
+export function mirrorIndentSpecs(
+  blocks: BlockBox[],
+  slices: PageSlice[],
+  nums: number[],
+  indentsOf: (el: HTMLElement) => { left: number; right: number } = sideIndentsPx,
+): ColumnBlockPlacement[] {
+  const specs: ColumnBlockPlacement[] = []
+  let bi = 0
+  slices.forEach((slice, i) => {
+    const even = (nums[i] ?? i + 1) % 2 === 0
+    while (bi < blocks.length && blocks[bi].top < slice.end - 0.5) {
+      const b = blocks[bi++]
+      if (!even || !b.el || b.floated || b.top < slice.start - 0.5) continue
+      if (!b.el.classList.contains('doc-mirror-ind')) continue
+      const { left, right } = indentsOf(b.el)
+      if (Math.abs(right - left) >= 0.01)
+        specs.push({ el: b.el, dx: right - left, dy: 0, mirrorDx: right - left })
+    }
+  })
+  return specs
+}
+
 /** sectPr w:textDirection modes the renderer lays out sideways (lrTbV and unknown values stay horizontal) */
 export function sectionVertical(set: SectionSettings | undefined): TextFlowDirection | undefined {
   const d = set?.textDirection
@@ -695,6 +1197,21 @@ export function verticalBlockShift(
   return { dx: mode === 'btLr' ? off : fillWidthPx - off - extentPx, dy: 0 - off }
 }
 
+/** a table's own box on a horizontal line: its width and where its left edge sits from the content edge */
+export interface TableBoxPx {
+  widthPx: number
+  leftPx: number
+}
+
+function domTableBox(el: HTMLElement): TableBoxPx {
+  const leftPx = parseFloat(getComputedStyle(el).marginLeft) || 0
+  // a read-only table sits inside its block: the table's own box is the one to place
+  const inner = el.tagName === 'TABLE' ? null : el.querySelector<HTMLElement>('table')
+  if (!inner) return { widthPx: el.offsetWidth, leftPx }
+  const within = inner.offsetLeft - (inner.offsetParent === el ? 0 : el.offsetLeft)
+  return { widthPx: inner.offsetWidth, leftPx: leftPx + within }
+}
+
 /**
  * Per-block placement for pages of vertical-text sections. Blocks are measured
  * horizontally at the line length (contentWidth) and paginated against the
@@ -703,12 +1220,17 @@ export function verticalBlockShift(
  * flow footprint is trimmed back to the measured one via margin-bottom so the
  * page gap math stays that of a horizontal page (the last block also absorbs
  * the flow beyond the physical body height).
+ *
+ * A table is not turned (Word draws it upright): it hangs from the line start
+ * with its far edge at the flow position and takes no room in the flow, and the
+ * blocks that start beside it begin their lines past it.
  */
 export function verticalTextSpecs(
   blocks: BlockBox[],
   slices: PageSlice[],
   sections: SectionInfo[],
   geoms: SectionGeom[],
+  tableBox: (el: HTMLElement) => TableBoxPx = domTableBox,
 ): ColumnBlockPlacement[] {
   const specs: ColumnBlockPlacement[] = []
   if (!sections.some((s) => sectionVertical(s.settings))) return specs
@@ -728,9 +1250,31 @@ export function verticalTextSpecs(
       if (b.el && !b.floated && b.top >= slice.start - 0.5) page.push(b)
     }
     const used = slice.end - slice.start
+    // the tables still beside the flow position: where each ends and how far lines start past it
+    let beside: { endOff: number; insetPx: number }[] = []
     page.forEach((b, i) => {
       const off = b.top - slice.start
       const next = page[i + 1]
+      beside = beside.filter((t) => off < t.endOff - 0.5)
+      const insetPx = beside.reduce((m, t) => Math.max(m, t.insetPx), 0)
+      const firstOnPage = i === 0
+      if (isTableBlock(b.el!)) {
+        const box = tableBox(b.el!)
+        const shift = verticalBlockShift(mode, g.contentHeight, off, box.widthPx)
+        specs.push({
+          el: b.el!,
+          dx: shift.dx - box.leftPx,
+          dy: shift.dy + insetPx,
+          vertical: {
+            mode,
+            marginBottomPx: (next ? next.top - b.top : 0) - b.height,
+            firstOnPage,
+            table: { heightPx: b.height },
+          },
+        })
+        beside.push({ endOff: off + box.widthPx, insetPx: insetPx + b.height })
+        return
+      }
       const marginBottomPx = next
         ? next.top - b.top - lineLen
         : Math.min(used, lineLen) - off - lineLen
@@ -740,7 +1284,7 @@ export function verticalTextSpecs(
         // applied, the physical margins no longer hold the indents
         widthPx: Math.max(0, lineLen - (b.inlineExtraPx ?? blockInlineExtraPx(b.el!))),
         ...verticalBlockShift(mode, g.contentHeight, off, b.height),
-        vertical: { mode, marginBottomPx, firstOnPage: i === 0 },
+        vertical: { mode, marginBottomPx, firstOnPage, ...(insetPx > 0 ? { insetPx } : {}) },
       })
     })
   }
@@ -756,11 +1300,18 @@ export function verticalTextSpecs(
 export function sectionGeoms(
   sections: SectionInfo[],
   hfHeights?: SectionHfHeights[],
+  evenOddHf = false,
 ): SectionGeom[] {
   return sections.map((s, i) => {
     const cols = sectionColumns(s)
     let forceBreak = false
     let colBreakStart = false
+    const numberingParity =
+      evenOddHf && i > 0 && s.startType === 'nextPage' && s.pageNumberStart !== undefined
+        ? s.pageNumberStart % 2 === 0
+          ? 'evenPage'
+          : 'oddPage'
+        : undefined
     if (i > 0) {
       // nextColumn with the same multi-column count advances one column (Word,
       // tdf#135343 c14/c15); a changed count or a single-column layout acts like a
@@ -782,27 +1333,43 @@ export function sectionGeoms(
     const set = s.settings
     const hf = hfHeights?.[i]
     const vertical = sectionVertical(set)
-    const firstContentHeight =
-      !vertical && (hf?.firstHeaderPx !== undefined || hf?.firstFooterPx !== undefined)
-        ? twipsToPx(set.pageHeight) -
-          effectiveTopPx(set, hf.firstHeaderPx ?? 0) -
-          effectiveBottomPx(set, hf.firstFooterPx ?? 0)
-        : undefined
-    const bodyH =
-      twipsToPx(set.pageHeight) -
-      effectiveTopPx(set, hf?.headerPx ?? 0) -
-      effectiveBottomPx(set, hf?.footerPx ?? 0)
+    const hfOf = (variant: HfVariant) =>
+      hf ? hfVariantReservedPx(hf, variant) : { headerPx: 0, footerPx: 0 }
+    const bodyHOf = (variant: HfVariant) => {
+      const { headerPx, footerPx } = hfOf(variant)
+      return (
+        twipsToPx(set.pageHeight) - effectiveTopPx(set, headerPx) - effectiveBottomPx(set, footerPx)
+      )
+    }
+    const firstBodyH = hf && hfHasVariant(hf, 'first') ? bodyHOf('first') : undefined
+    const firstContentHeight = vertical ? undefined : firstBodyH
+    const bodyH = bodyHOf('default')
+    const evenBodyH = hf && hfHasVariant(hf, 'even') ? bodyHOf('even') : undefined
     const bodyW = twipsToPx(set.pageWidth - set.marginLeft - set.marginRight)
     return {
       // vertical text fills the page sideways: lines are bodyH long and stack across bodyW
       contentHeight: vertical ? bodyW : bodyH,
       ...(firstContentHeight !== undefined ? { firstContentHeight } : {}),
+      ...(!vertical && evenBodyH !== undefined && Math.abs(evenBodyH - bodyH) > 0.01
+        ? { evenContentHeight: evenBodyH }
+        : {}),
+      ...(vertical && firstBodyH !== undefined ? { firstBodyHeight: firstBodyH } : {}),
+      ...(vertical && evenBodyH !== undefined ? { evenBodyHeight: evenBodyH } : {}),
+      ...(s.pageNumberStart !== undefined ? { pageNumberStart: s.pageNumberStart } : {}),
       contentWidth: vertical ? bodyH : bodyW,
       ...(vertical ? { vertical } : {}),
-      topPx: effectiveTopPx(set, hf?.headerPx ?? 0),
+      topPx: effectiveTopPx(set, hfOf('default').headerPx),
       pageHeightPx: twipsToPx(set.pageHeight),
+      marginBottomPx: effectiveBottomPx(set, hfOf('default').footerPx),
+      ...(hf && hfHasVariant(hf, 'first')
+        ? { firstMarginBottomPx: effectiveBottomPx(set, hfOf('first').footerPx) }
+        : {}),
+      ...(hf && hfHasVariant(hf, 'even')
+        ? { evenMarginBottomPx: effectiveBottomPx(set, hfOf('even').footerPx) }
+        : {}),
       forceBreak,
       startType: s.startType,
+      ...(numberingParity ? { numberingParity } : {}),
       // colWidths only for explicit-width columns: the narrower-column gate is
       // meaningless when every column is the same width
       ...(cols > 1
@@ -874,11 +1441,16 @@ export function sameSectionInfos(a: readonly SectionInfo[], b: readonly SectionI
 export function assignSections(blocks: BlockBox[], sections: SectionInfo[]): void {
   const ends = sections.map((s) => s.lastBlockIndex)
   let prev = 0
+  let floor = 0
   for (const block of blocks) {
     let s = prev
+    // an unsaved break closed its section, for what was typed after it and for the
+    // half of a split paragraph after it, which has the docxIndex of the half before
+    for (let n = block.unsavedSectBreaksBefore ?? 0; n > 0 && sections[s]?.pendingBreak; n--)
+      floor = s = Math.min(s + 1, sections.length - 1)
     if (block.docxIndex !== undefined) {
       const i = ends.findIndex((end) => block.docxIndex! <= end)
-      s = i >= 0 ? i : ends.length - 1
+      s = Math.max(i >= 0 ? i : ends.length - 1, floor)
     }
     block.section = s
     prev = s
@@ -889,7 +1461,9 @@ export function assignSections(blocks: BlockBox[], sections: SectionInfo[]): voi
 /**
  * Word keeps a paragraph's space-before when it opens a forced section start
  * (unlike a paragraph that merely flowed to a page top, where the margin is
- * folded into the previous block's space-after and dropped with it).
+ * folded into the previous block's space-after and dropped with it). Planned
+ * blocks keep only the excess over the previous paragraph's space after
+ * (sectionLeadSpacePx); the DOM margin is trimmed to it below the gap (leadMtPx).
  */
 export function foldSectionStartSpaceBefore(blocks: BlockBox[], geoms: SectionGeom[]): void {
   for (let i = 1; i < blocks.length; i++) {
@@ -897,8 +1471,12 @@ export function foldSectionStartSpaceBefore(blocks: BlockBox[], geoms: SectionGe
     const prev = blocks[i - 1]
     const sec = block.section ?? 0
     if (!block.el || sec === (prev.section ?? sec) || !geoms[sec]?.forceBreak) continue
+    if (block.leadMtPx !== undefined) continue
     const after = prev.spaceAfterPx ?? 0
-    const sb = Math.min(parseFloat(getComputedStyle(block.el).marginTop) || 0, after)
+    const margin = block.marginBeforePx ?? (parseFloat(getComputedStyle(block.el).marginTop) || 0)
+    const cap = block.sectionLeadSpacePx
+    const sb = Math.min(margin, after, cap ?? Infinity)
+    if (cap !== undefined && sb < margin - 0.5) block.leadMtPx = Math.max(0, sb)
     if (sb <= 0.5) continue
     prev.spaceAfterPx = after - sb
     prev.height -= sb

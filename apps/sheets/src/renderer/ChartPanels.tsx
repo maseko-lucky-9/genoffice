@@ -3,12 +3,24 @@ import { useState } from 'react'
 import { Dropdown } from '@genoffice/ui'
 
 import {
+  comboSeriesSetDefaults,
   transposeChartSeries,
   type ChartVisualState,
 } from '@genoffice/xlsx-gateway/domain/chart-visual'
+import {
+  editedSeriesRef,
+  readSeriesRef,
+  SeriesRefError,
+  type SeriesRefField,
+} from './chart-series-fields'
 import { ColorDropdown } from './ColorDropdown'
 import { useI18n, type StringKey, type TFunc } from './i18n/locale'
-import type { ChartEditData, ChartElementRef, ChartVectorRead } from './WorkbookVisuals'
+import {
+  comboLineIndices,
+  type ChartEditData,
+  type ChartElementRef,
+  type ChartVectorRead,
+} from './WorkbookVisuals'
 import { useModalDialog } from './modal-dialog'
 
 const LEGEND_OPTIONS: readonly (readonly [string, StringKey])[] = [
@@ -363,10 +375,16 @@ interface SeriesRow {
   categoriesRange: string
   /// Index into the chart's current series; null for a freshly added row.
   source: number | null
+  /// Combo rows: plot group the series joins (column = barChart family).
+  plot: 'column' | 'line'
+  /// Combo rows: the series rides the secondary value axis.
+  secondary: boolean
 }
 
 /// Excel's Select Data Source: rename / repoint / add / remove / reorder
 /// series, plus switch row-column. Applies as one full series replacement.
+/// On a combo chart every row also picks its plot group and axis set, so the
+/// dialog doubles as Excel's per-series Change Chart Type.
 export function SelectDataDialog({
   chart,
   supported,
@@ -375,19 +393,31 @@ export function SelectDataDialog({
   onClose,
 }: {
   readonly chart: ChartVisualState
-  /// Single-plot chart families only; scatter/combos fail closed at save.
+  /// Fail-closed families only (exotic multi-plot charts, 3D); the save
+  /// pipeline rebuilds single-plot charts and bar+line combos.
   readonly supported: boolean
   readonly readVector?: ((range: string) => Promise<ChartVectorRead>) | undefined
   readonly onApply: (edit: ChartEditData) => void
   readonly onClose: () => void
 }): React.JSX.Element {
   const { t } = useI18n()
+  const isCombo = chart.chartTypes.includes('barChart') && chart.chartTypes.includes('lineChart')
+  // Combo series carry their group in series.plot; a session-added combo has
+  // no tags and renders its last series as a line — start the dropdowns from
+  // what the canvas shows.
+  const lineIndices = isCombo ? comboLineIndices(chart.series) : new Set<number>()
   const [rows, setRows] = useState<SeriesRow[]>(
     chart.series.map((series, index) => ({
       name: series.name,
-      valuesRange: '',
-      categoriesRange: '',
+      valuesRange: series.valuesRef ?? '',
+      categoriesRange: series.categoriesRef ?? '',
       source: index,
+      plot: isCombo && (series.plot === 'lineChart' || lineIndices.has(index)) ? 'line' : 'column',
+      secondary:
+        isCombo &&
+        (series.secondaryAxis ??
+          (chart.secondaryYAxis !== undefined &&
+            (series.plot === 'lineChart' || lineIndices.has(index)))),
     })),
   )
   const [error, setError] = useState<string | null>(null)
@@ -407,13 +437,31 @@ export function SelectDataDialog({
       return next
     })
 
+  const restoreRef = (
+    isTarget: (row: SeriesRow, at: number) => boolean,
+    field: SeriesRefField,
+    onlyBlank: boolean,
+  ): void =>
+    setRows((previous) =>
+      previous.map((row, at) => {
+        const key = field === 'values' ? 'valuesRange' : 'categoriesRange'
+        if (!isTarget(row, at) || (onlyBlank && row[key].trim() !== '')) return row
+        const original = row.source === null ? undefined : chart.series[row.source]
+        const ref = field === 'values' ? original?.valuesRef : original?.categoriesRef
+        return { ...row, [key]: ref ?? '' }
+      }),
+    )
+  const restoreBlankRef = (index: number, field: SeriesRefField): void =>
+    restoreRef((_, at) => at === index, field, true)
+
   async function buildSeriesSet(): Promise<NonNullable<ChartEditData['seriesSet']>> {
     const entries: NonNullable<ChartEditData['seriesSet']> = []
     for (const [at, row] of rows.entries()) {
       const original = row.source === null ? undefined : chart.series[row.source]
       const name = row.name.trim() || original?.name || t('appSeriesN', { n: at + 1 })
-      const valuesRange = row.valuesRange.trim()
-      const categoriesRange = row.categoriesRange.trim()
+      const valuesRange = editedSeriesRef(row.valuesRange, original?.valuesRef)
+      const categoriesRange = editedSeriesRef(row.categoriesRange, original?.categoriesRef)
+      const failed = t('appCannotReadDataRange')
       if (!original && !valuesRange) {
         throw new Error(t('appSeriesNeedsValues', { name }))
       }
@@ -423,7 +471,7 @@ export function SelectDataDialog({
       let values = original?.values ?? []
       let valuesRef = original?.valuesRef
       if (valuesRange && readVector) {
-        const read = await readVector(valuesRange)
+        const read = await readSeriesRef(() => readVector(valuesRange), at, 'values', failed)
         values = read.vector.map((value) => {
           const numeric = typeof value === 'number' ? value : Number(String(value ?? '').trim())
           return Number.isFinite(numeric) ? numeric : 0
@@ -433,7 +481,12 @@ export function SelectDataDialog({
       let categories = original?.categories
       let categoriesRef = original?.categoriesRef
       if (categoriesRange && readVector) {
-        const read = await readVector(categoriesRange)
+        const read = await readSeriesRef(
+          () => readVector(categoriesRange),
+          at,
+          'categories',
+          failed,
+        )
         categories = read.vector.map((value) => String(value ?? '').slice(0, 255))
         categoriesRef = read.ref
       }
@@ -444,6 +497,13 @@ export function SelectDataDialog({
         ...(valuesRef === undefined ? {} : { valuesRef }),
         ...(categoriesRef === undefined ? {} : { categoriesRef }),
         ...(original?.color === undefined ? {} : { color: original.color }),
+        // Combo tags: a fully-tagged set re-derives the chart's plot groups.
+        ...(isCombo
+          ? {
+              plot: (row.plot === 'line' ? 'lineChart' : 'barChart') as 'lineChart' | 'barChart',
+              secondaryAxis: row.secondary,
+            }
+          : {}),
       })
     }
     if (entries.length === 0) throw new Error(t('appKeepOneSeries'))
@@ -456,7 +516,9 @@ export function SelectDataDialog({
       setError(t('appNoCategoriesToSwitch'))
       return
     }
-    onApply({ seriesSet })
+    // A transposed combo keeps Insert Chart's shape; an untagged set would
+    // collapse it into plain bars.
+    onApply({ seriesSet: isCombo ? comboSeriesSetDefaults(seriesSet) : seriesSet })
     onClose()
   }
 
@@ -464,7 +526,11 @@ export function SelectDataDialog({
   return (
     <div className="dialog-backdrop" onClick={onClose}>
       <div
-        className="format-cells-dialog select-data-dialog"
+        className={
+          isCombo
+            ? 'format-cells-dialog select-data-dialog combo'
+            : 'format-cells-dialog select-data-dialog'
+        }
         role="dialog"
         {...modal}
         aria-label={t('appSelectDataSource')}
@@ -472,18 +538,29 @@ export function SelectDataDialog({
       >
         <header>{t('appSelectDataSource')}</header>
         <div className="dialog-body">
-          {!supported && <p>{t('appComboNoSelectData')}</p>}
+          {!supported && <p>{t('appSelectDataUnsupported')}</p>}
           {supported && (
             <>
-              <div className="select-data-row select-data-head">
+              <div
+                className={
+                  isCombo
+                    ? 'select-data-row select-data-head combo'
+                    : 'select-data-row select-data-head'
+                }
+              >
                 <span>{t('appSeriesName')}</span>
                 <span>{t('appValuesRange')}</span>
                 <span>{t('appCategoriesRange')}</span>
+                {isCombo && <span>{t('appSeriesType')}</span>}
+                {isCombo && <span>{t('appSecondaryAxis')}</span>}
                 <span />
               </div>
               <div className="select-data-rows">
                 {rows.map((row, index) => (
-                  <div className="select-data-row" key={index}>
+                  <div
+                    className={isCombo ? 'select-data-row combo' : 'select-data-row'}
+                    key={index}
+                  >
                     <input
                       value={row.name}
                       placeholder={t('appSeriesN', { n: index + 1 })}
@@ -492,21 +569,39 @@ export function SelectDataDialog({
                     <input
                       value={row.valuesRange}
                       placeholder={
-                        row.source !== null
-                          ? (chart.series[row.source]?.valuesRef ?? t('appKeepUnchanged'))
-                          : t('appValuesRangeExample')
+                        row.source !== null ? t('appKeepUnchanged') : t('appValuesRangeExample')
                       }
+                      onBlur={() => restoreBlankRef(index, 'values')}
                       onChange={(event) => patchRow(index, { valuesRange: event.target.value })}
                     />
                     <input
                       value={row.categoriesRange}
                       placeholder={
-                        row.source !== null
-                          ? (chart.series[row.source]?.categoriesRef ?? t('appKeepUnchanged'))
-                          : t('appCategoriesRangeExample')
+                        row.source !== null ? t('appKeepUnchanged') : t('appCategoriesRangeExample')
                       }
+                      onBlur={() => restoreBlankRef(index, 'categories')}
                       onChange={(event) => patchRow(index, { categoriesRange: event.target.value })}
                     />
+                    {isCombo && (
+                      <select
+                        aria-label={t('appSeriesType')}
+                        value={row.plot}
+                        onChange={(event) =>
+                          patchRow(index, { plot: event.target.value as SeriesRow['plot'] })
+                        }
+                      >
+                        <option value="column">{t('appChartColumn')}</option>
+                        <option value="line">{t('appChartLine')}</option>
+                      </select>
+                    )}
+                    {isCombo && (
+                      <input
+                        type="checkbox"
+                        aria-label={t('appSecondaryAxis')}
+                        checked={row.secondary}
+                        onChange={(event) => patchRow(index, { secondary: event.target.checked })}
+                      />
+                    )}
                     <span>
                       <button
                         data-tip={t('appMoveUp')}
@@ -543,7 +638,14 @@ export function SelectDataDialog({
                   onClick={() =>
                     setRows((previous) => [
                       ...previous,
-                      { name: '', valuesRange: '', categoriesRange: '', source: null },
+                      {
+                        name: '',
+                        valuesRange: '',
+                        categoriesRange: '',
+                        source: null,
+                        plot: 'column',
+                        secondary: false,
+                      },
                     ])
                   }
                 >
@@ -563,6 +665,8 @@ export function SelectDataDialog({
             className="primary"
             disabled={!supported || isBusy || rows.length === 0}
             onClick={() => {
+              // Rows can be moved or removed while the ranges are read.
+              const submitted = rows
               setIsBusy(true)
               setError(null)
               buildSeriesSet()
@@ -571,6 +675,10 @@ export function SelectDataDialog({
                   onClose()
                 })
                 .catch((reason: unknown) => {
+                  if (reason instanceof SeriesRefError) {
+                    const failed = submitted[reason.row]
+                    restoreRef((row) => row === failed, reason.field, false)
+                  }
                   setError(reason instanceof Error ? reason.message : t('appCannotReadDataRange'))
                 })
                 .finally(() => setIsBusy(false))

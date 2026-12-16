@@ -1,6 +1,12 @@
 // Records shared by the pagination modules: measured blocks, page slices,
 // section geometry and the patch outputs of a slicing pass.
-import type { SectionInfo, TextFlowDirection, TextOutline } from '@genoffice/docx-engine'
+import type {
+  RevisionInfo,
+  SectionInfo,
+  TextFlowDirection,
+  TextOutline,
+} from '@genoffice/docx-engine'
+import type { NoteColumns } from './note-columns'
 
 /** one placeable line of a block; `lead` marks ink-less space a float pushed the
  *  sole line past: the page bottom swallows it without a fit check */
@@ -8,6 +14,9 @@ export interface LineBox {
   offsetInBlock: number
   height: number
   lead?: boolean
+  /** the line ends in an automatic hyphen and the document keeps such a line off
+   *  the bottom of a page (useWord2013TrackBottomHyphenation) */
+  hyphenEnd?: boolean
 }
 export interface BlockBox {
   top: number
@@ -28,6 +37,9 @@ export interface BlockBox {
    *  lineBoxes offsets); the engine turns the page there and the text before
    *  stays on the current page like Word */
   innerBreaks?: number[]
+  /** the first inner break leads the paragraph (w:br page before any text): its
+   *  break line needs no room on the page it ends, the text opens the next page */
+  leadingBreakCut?: boolean
   /** a page-break-before paragraph lives inside a cell: the row data must exist
    *  even when the table fits its page, or the instruction is invisible */
   hasCellBreak?: boolean
@@ -46,6 +58,8 @@ export interface BlockBox {
   docxIndex?: number
   /** owning section index (filled by assignSections) */
   section?: number
+  /** section-break paragraphs inserted this session (no docxIndex yet) right before this block */
+  unsavedSectBreaksBefore?: number
   /** horizontal margin/padding/border total read while measuring (vertical-text
    *  blocks: their writing-mode decoration would remap those margins later) */
   inlineExtraPx?: number
@@ -72,6 +86,8 @@ export interface BlockBox {
    *  top + height by border/rounding): the closing page must reach it or the
    *  preview treats the box as spilling and re-pins it */
   floatBottom?: number
+  /** flow-coord bottom of the paragraph's own side-wrapped picture where it hangs below the text */
+  sideFloatBottom?: number
   /** floated w:tblpPr table with vertAnchor page/margin: target Y on the landing
    *  page (px from the page top for 'page', from the content top for 'margin');
    *  the engine resolves it into a --tblp-dy shift (SliceOutputs.floatVShifts) */
@@ -80,6 +96,10 @@ export interface BlockBox {
   /** w:tblpYSpec keyword: the target is the anchor box edge/centre minus the
    *  block's own height instead of a fixed Y */
   pageRelVSpec?: 'top' | 'center' | 'bottom'
+  /** in-flow band (wrapTopAndBottom): the --tblp-dy already in the measured flow, px */
+  pageRelVApplied?: number
+  /** the engine's applied float shift (--tblp-dy) already subtracted from `top`, px */
+  floatShiftPx?: number
   /** inline-flowed w:tblpPr table with a negative text-relative w:tblpY: the
    *  block starts this many px above its flow position (Word hangs it above
    *  the anchor paragraph, into the top margin on a page start) */
@@ -94,6 +114,18 @@ export interface BlockBox {
    *  lowest drawing bottom, floatMaxH the tallest drawing */
   floatKeepWhole?: true
   floatMaxH?: number
+  /** compatibilityMode >= 15: the page turn applies and the pull-up stops at the
+   *  body bottom; legacy layout overflows the bottom margin (probe 2026-11-03) */
+  modernFloatTurn?: true
+  /** side-wrapped block picture (picture-only anchor paragraph, CSS float) */
+  floatPicture?: true
+  /** painted offset of a floatPicture's box below its measured slot (px) */
+  anchorDyPx?: number
+  /** the block paints off its flow slot (data-anchor-dy): the preview keeps
+   *  its boxes on the page its slot lands on (PageCut.anchored) */
+  anchorShifted?: true
+  /** applied page-relative shift taken out of `top` (the DOM box sits at top + shiftAppliedPx) */
+  shiftAppliedPx?: number
   /** in-block line boundaries (relative to block top, ascending, each = a line's starting Y): used to split page-crossing blocks by line */
   lineOffsets?: number[]
   /** min lines kept on each side of a split (widow/orphan control): paragraphs 2, table rows 1 (default) */
@@ -114,6 +146,12 @@ export interface BlockBox {
    *  of the remaining text rewrapped at tailWidthPx; k runs 0..n (n = line
    *  count at the head width). Same coordinate space as lineBoxes offsets. */
   colWraps?: ColWrapTable[]
+  /** the mixed-column painter has no cut or turn shape for this block's kind
+   *  (markSeamCutBlocks: a heading, list item, shaded/bordered or RTL paragraph,
+   *  a node view): a seamCuts/seamTurns section moves it whole at a column
+   *  seam or page turn like a uniform-multicol one, so the engine never
+   *  reserves a tail the painter would paint in the head column */
+  noSeamCut?: true
 
   // ── F2 line-level page-split extensions ─────────────────────────────────
   /**
@@ -125,6 +163,28 @@ export interface BlockBox {
   spaceBeforePx?: number
   /** leading space-before folded into height (top moved up by it) */
   leadFoldPx?: number
+  /** space-before laid out as padding inside the box (additive paragraph spacing);
+   *  Word drops it when the paragraph opens a page by a natural break */
+  padBeforePx?: number
+  /** the BlockPlan's space before laid out as a block margin (px; 0 under
+   *  additive spacing, where padBeforePx carries it): folded into spaceBeforePx
+   *  at the page lead / a forced section start. Plan-less blocks read the
+   *  computed margin there instead. */
+  marginBeforePx?: number
+  /** BlockPlan.dropAtPageTop of a planned block: a natural page lead drops its
+   *  space before (absent for plan-less blocks: the section rule decides) */
+  dropAtPageTop?: boolean
+  /** BlockPlan.forcedLeadSpacePt (px): the space before an explicit break of
+   *  this block keeps at the page top */
+  forcedLeadSpacePx?: number
+  /** BlockPlan.breakLeadSpacePt (px) */
+  breakLeadSpacePx?: number
+  /** BlockPlan.sectionLeadSpacePt (px): what the first paragraph of a forced
+   *  section start keeps of its collapsed margin at the page top */
+  sectionLeadSpacePx?: number
+  /** forcedLeadSpacePx folded into spaceBeforePx (foldForcedLeadSpaceBefore):
+   *  the margin the lead's DOM shows below the gap */
+  leadMtPx?: number
   /** space after (px), from line-metrics output */
   spaceAfterPx?: number
   /** auto-multiple extra leading of one line (px): a page's last line needs only
@@ -134,10 +194,11 @@ export interface BlockBox {
    *  applyBlockMeta (never into spaceAfterPx: page-bottom exemptions must not
    *  hand it back) */
   footnoteExtraPx?: number
+  metaApplied?: boolean
   /** per-reference reservations at their marker offsets (same in-block space
    *  as lineBoxes): a split paragraph charges each note on the page holding
    *  its reference line. Absent = the whole reservation rides the last line. */
-  noteBands?: Array<{ offset: number; height: number }>
+  noteBands?: NoteBand[]
   /** break-only paragraph (page-break field, no other content): single line's height, drives absorb-vs-blank-page placement */
   breakOnlyLineH?: number
   /** ink height of the block's sole line when it exceeds the column capacity
@@ -161,16 +222,35 @@ export interface BlockBox {
    */
   tableRows?: TableRowBox[]
 
-  /** virtual endnotes-area block (appended by appendEndnotesBlock; no DOM/docxIndex) */
+  /** endnotes: the virtual end-of-document area (appendEndnotesBlock; no DOM/docxIndex), or one row at a section's end */
   isEndnotes?: boolean
 
   /** virtual trailing block reserving pages for overflowing floating boxes (appendFloatSpillBlock) */
   isFloatSpill?: boolean
 
+  /** I9 shadow: the break flags the DOM scrape produced for a plan-driven block */
+  shadowScrape?: Record<string, unknown>
+  /** row keep policy from the BlockPlan; when present the sampler takes the
+   *  flags from here instead of the tr attributes and the table XML */
+  rowPlan?: RowPlan[]
   /** table block under Word 2013+ layout rules (see BlockMeta.modernTableHeaders) */
   modernTableHeaders?: boolean
   /** table block whose cell paragraphs run without widow/orphan control */
   cellWidowOff?: true
+}
+
+/** Model-side keep policy of one table row (pagination-plan.ts) */
+export interface RowPlan {
+  isHeader: boolean
+  cantSplit: boolean
+  /** first paragraph of the first cell keeps with next (Word probes 2026-09-17 / 2026-10-13) */
+  keepNext?: true
+  /** atLeast w:trHeight (pt) */
+  minHPt?: number
+  /** every cell continues a vertical merge */
+  vMergeContinue?: true
+  /** a cell paragraph carries pageBreakBefore: the row turns the page there */
+  hasForcedBreak?: true
 }
 
 /**
@@ -221,10 +301,19 @@ export interface RowCellBox {
   /** border-box [top, bottom] of each direct child of the cell (clip-path insets
    *  are box-relative; a line's ink sits half a leading inside its box) */
   childBox?: Array<[number, number]>
+  /** per direct child: space-after that must fit below its last line when the
+   *  cell goes on (px); absent = none */
+  childAfter?: number[]
+  /** per direct child: space-before a fragment opening at the child keeps (px);
+   *  0 when the previous sibling's auto space-after already collapsed it */
+  childBefore?: number[]
   /** offset the canvas' vertical-align (middle/bottom) already applied to the content; 0 for top */
   alignDy: number
   /** 0 top, 0.5 middle, 1 bottom */
   alignFrac: number
+  /** per line: it ends in an automatic hyphen and the document keeps such a
+   *  line off a page bottom (useWord2013TrackBottomHyphenation); absent = none */
+  hyphenEnd?: boolean[]
 }
 
 /** One column of a multi-column page: a content range in the continuous flow (in-column break semantics match pages) */
@@ -303,23 +392,51 @@ export interface SectionGeom {
    *  header/footer variant push-down); pages render per-variant margins, so
    *  slicing with the default capacity clips/underfills the first page */
   firstContentHeight?: number
+  /** content height of the section's even-numbered pages when the even
+   *  header/footer variant pushes differently (w:evenAndOddHeaders) */
+  evenContentHeight?: number
+  /** w:pgNumType w:start: the slicer tracks displayed numbers for the even capacity */
+  pageNumberStart?: number
   /** content width (px, page width minus side margins); optional so height-only callers/tests can omit it */
   contentWidth?: number
+  /** vertical text only: body height under the first-page / even header
+   *  variants (the fill extent contentHeight is sideways and variant-free) */
+  firstBodyHeight?: number
+  evenBodyHeight?: number
   /** content-area top offset from the page edge (px, header-expanded top margin);
    *  resolves page-anchored w:tblpY targets into content coordinates */
   topPx?: number
   /** full page height (px): page-anchored bottom/center keyword targets */
   pageHeightPx?: number
+  /** body bottom to paper edge (px, the larger of pgMar bottom and the footer
+   *  extent): how far a legacy-layout anchored drawing may overflow the body;
+   *  first/even variants like the content heights */
+  marginBottomPx?: number
+  firstMarginBottomPx?: number
+  evenMarginBottomPx?: number
   /** section start forces a page break (nextPage/evenPage/oddPage, or continuous with different page geometry) */
   forceBreak: boolean
   /** section break type: evenPage/oddPage need physical blank pages inserted to align parity */
   startType?: SectionInfo['startType']
+  /** a nextPage section restarting page numbers under w:evenAndOddHeaders: Word
+   *  inserts a blank page when the restart number's parity does not match the
+   *  physical page, exactly like an evenPage/oddPage break */
+  numberingParity?: 'evenPage' | 'oddPage'
   /** equal-width column count (w:cols w:num, default 1): page capacity = columns × column height */
   cols?: number
   /** per-column widths (px, length cols) — differ under w:equalWidth="0" */
   colWidths?: number[]
   /** nextColumn start with the same column count as the previous section: advance one column at the boundary */
   colBreakStart?: boolean
+  /** the canvas paints this section's equal-width columns through the
+   *  mixed-column painter, which realizes a paragraph cut at a column seam
+   *  inside a page (editor/column-layout.ts): paragraphs split line by line
+   *  there like Word */
+  seamCuts?: true
+  /** with seamCuts: the painter also realizes a cut at the page turn from the
+   *  section's last column to the first column of its next page (ColumnTurnShape),
+   *  so paragraphs split line by line there too instead of moving whole */
+  seamTurns?: true
   /** sectPr w:textDirection vertical flow: the flow axis is horizontal, so
    *  contentHeight is the page's side-margin width (fill extent) and
    *  contentWidth the body height (line length) */
@@ -364,6 +481,13 @@ export interface FloatSplitPatch {
   carryPx: number
 }
 
+export interface FloatCarryPatch {
+  /** carried block's own virtual top (without the spacer already applied) */
+  blockTop: number
+  /** total spacer height before the block (px) */
+  carryPx: number
+}
+
 /** Single line taller than its column (oversized inline picture): renderer-baked page-bottom clip */
 export interface OversizeClipPatch {
   /** owning block's virtual top (block identity within one layout pass) */
@@ -397,19 +521,51 @@ export interface RowSplitPatch {
 export interface SliceOutputs {
   /** slicer runs the fixed-point loop took, and where its time went (diagnostics) */
   iterations?: number
+  /** the fixed-point loop hit its pass bound without settling */
+  iterationsCapped?: boolean
+  /** the column-turn safety net fired (content placed without page breaks) */
+  runaway?: boolean
+  /** row splits that ran out of fragments and fell back to the legacy cut path */
+  rowSplitOverflows?: number
   fillMs?: number
   sliceRunMs?: number
   rowFills?: RowFillPatch[]
   rowSplits?: RowSplitPatch[]
   floatVShifts?: FloatVShiftPatch[]
+  /** side-wrapped drawings pulled up (dyPx < 0) to the body bottom / paper edge */
+  floatPullUps?: FloatVShiftPatch[]
+  /** blocks turning the page under an overflowing drawing: a flow spacer carries them past it */
+  floatCarries?: FloatCarryPatch[]
   floatFlows?: FloatFlowPatch[]
   floatSplits?: FloatSplitPatch[]
   oversizeClips?: OversizeClipPatch[]
   /** paragraphs the unequal-column balance wants to cut mid-paragraph but has no
    *  ColWrapTable for yet (fillColWraps measures them, then the slicer reruns) */
   colWrapRequests?: ColWrapRequest[]
+  /** chain blocks the keepNext walk wants line data for although they lie on
+   *  no page edge (fillLineBoxes samples them, then the slicer reruns) */
+  lineRequests?: Set<BlockBox>
   /** the slicing before parity blanks were inserted (what a resumed pass builds on) */
   preParity?: PageSlice[]
+  /**
+   * input: height a column gives up to its page's footnote area beyond the notes
+   * charged in the column itself, by page start and column (noteReserveKey). Set
+   * on pages of text columns under a footnote area in columns (pagination-note-columns).
+   */
+  noteReserve?: Map<number, number>
+  /**
+   * input: called as a page opens at `y` of the flow, in front of `block` (the
+   * block being placed; `first`: the run's first page). Footnote areas in columns
+   * charge the notes after it as continuing this page. `shiftPx`: what the notes the
+   * page opens with cost beyond what their lines already carry; `withNotes`: it
+   * opens with notes, so it has a separator whatever their lines carry.
+   */
+  notePage?: (
+    block: BlockBox | undefined,
+    y: number,
+    section: number,
+    first: boolean,
+  ) => { shiftPx: number; withNotes: boolean }
 }
 
 export interface ColWrapTable {
@@ -458,6 +614,10 @@ export interface SectionHfHeights {
    *  the section's first page renders these strips, so its capacity differs */
   firstHeaderPx?: number
   firstFooterPx?: number
+  /** evenAndOddHeaders even-page variant heights (only set under the flag):
+   *  even pages render these strips, so their capacity differs too */
+  evenHeaderPx?: number
+  evenFooterPx?: number
 }
 
 /** One block's mixed-column canvas placement (consumed by editor/column-layout.ts) */
@@ -477,8 +637,16 @@ export interface ColumnBlockPlacement {
   gridPitchPt?: number
   /** owning section's character-grid letter-spacing delta (pt, docGrid charSpace/4096) */
   charSpacePt?: number
+  /** single-byte half of charSpacePt under balanceSingleByteDoubleByteWidth */
+  charSpaceSbPt?: number
+  /** owning section's character-cell pitch (pt, snapToChars) */
+  charCellPt?: number
+  /** owning section's w:adjustRightInd share (pt, sectionRightIndentPt) */
+  rightIndentPt?: number
   dx: number
   dy: number
+  /** the part of dx owed to w:mirrorIndents: the export sheets, which place pages themselves, apply it alone */
+  mirrorDx?: number
   /** left edge of the block's page on the shared paper (--page-cx): pages narrower
    *  than the paper are centered; separate from dx so page-relative anchors can
    *  undo the column shift alone */
@@ -489,6 +657,77 @@ export interface ColumnBlockPlacement {
   /** paragraph straddling two columns of different widths: widthPx is the wider
    *  one and a leading float shape narrows the head or the tail lines */
   split?: ColumnSplitShape
+  /** paragraph the engine cut line by line across consecutive equal-width
+   *  columns of one region: painted as one multicol box (see ColumnCutShape) */
+  cut?: ColumnCutShape
+  /** paragraph the engine cut at a page turn, from its section's last column
+   *  to the first column of the next page: dx is the tail's column, dy the
+   *  head's (see ColumnTurnShape) */
+  turn?: ColumnTurnShape
+  /** first block of a section that opens a new page: clears the previous
+   *  section's CSS floats so a page-bottom floating table cannot push it */
+  sectionPageStart?: true
+}
+
+/**
+ * Paint geometry of a paragraph cut at the seams of consecutive equal-width
+ * columns (px). The element becomes a CSS multicol box of `count` fragments,
+ * one per column: the fragment pitch (lineWidthPx + gapPx) is the column
+ * pitch, and the box keeps its measured content height, so the flow below it
+ * stays where the engine measured it. Each cut is a forced column break that
+ * lifts the line after it onto its column's top.
+ */
+export interface ColumnCutShape {
+  /** column fragments (cuts + 1) */
+  count: number
+  /** the paragraph's line width (content box) in one column */
+  lineWidthPx: number
+  /** fragment gap: column pitch minus the line width */
+  gapPx: number
+  /** measured content-box height: the multicol height */
+  heightPx: number
+  /** per cut: element-relative Y of the first line after it (lineBoxes space) */
+  offsetsPx: number[]
+  /** per cut: margin-top of the forced break (negative: up to the column top) */
+  liftsPx: number[]
+  /** per cut: DOM position where that line starts, resolved in the unsplit
+   *  (measuring) state; the painter turns these into editor positions */
+  anchors?: Array<{ node: Node; charOffset: number } | null>
+}
+
+/**
+ * Paint geometry of a paragraph cut at a page turn of equal-width columns
+ * (px): head lines at the bottom of the page's last column, tail lines at the
+ * top of the next page's first column, the page gap between them inside the
+ * paragraph. The element spans from the tail's column to the head's
+ * (shiftPx wider) and is translated by the tail's column dx and the head's
+ * column dy. A left float as tall as the head pushes the head lines over
+ * into their column; a right float as tall as the tail, placed after the gap,
+ * keeps the tail lines in theirs. The page gap inside takes liftPx less pull
+ * (the tail lays out that much lower, so it paints at its own page top, the
+ * gap where a block gap would be), and the element's bottom margin gives the
+ * same distance back, so the next block stays where the engine measured it.
+ */
+export interface ColumnTurnShape {
+  /** head column's left minus the tail column's left (a paragraph split off
+   *  the turned one goes back to the head's column: dx + shiftPx) */
+  shiftPx: number
+  /** content-box heights of the head lines and of the tail lines */
+  headPx: number
+  tailPx: number
+  /** how far the head's column paints above its stacked flow place (−dy) */
+  liftPx: number
+  /** margin-bottom that returns liftPx to the flow (collapsing with the next
+   *  block's margin-top as the measured margins did) */
+  marginBottomPx: number
+  /** element-relative Y of the first tail line (lineBoxes space) */
+  offsetPx: number
+  /** DOM position where the first tail line starts, resolved in the unsplit
+   *  (measuring) state */
+  anchor?: { node: Node; charOffset: number } | null
+  /** editor position of the tail start, when resolved before the page gaps
+   *  change the paragraph's DOM (the gap at the turn sits there) */
+  pos?: number
 }
 
 /** Geometry of the float that rewraps part of a straddling paragraph (px,
@@ -509,6 +748,10 @@ export interface VerticalBlockSpec {
   marginBottomPx: number
   /** page-leading block keeps its space-before (it sets the flow start like a horizontal page) */
   firstOnPage: boolean
+  /** an upright table: its measured height, which it gives back to the flow */
+  table?: { heightPx: number }
+  /** the block starts beside an upright table: its lines begin this far in */
+  insetPx?: number
 }
 
 export interface MeasuredContent {
@@ -538,14 +781,35 @@ export interface FloatBox {
   noSpill?: boolean
 }
 
+/** one footnote reference's reservation inside its block */
+export interface NoteBand {
+  offset: number
+  /** px charged with the reference's line: the note's own height, or what it adds
+   *  to a footnote area laid out in columns (pagination-note-columns) */
+  height: number
+  /** the note's line boxes, on pages whose footnote area can have columns */
+  lines?: readonly number[]
+  /** table blocks: the row holding the reference */
+  row?: number
+}
+
 /** Page-bottom footnote entry (number/text/estimated height): shared by canvas page gaps and the pagination preview */
+/** class of an endnote row drawn in the flow at a section's end (editor/section-endnotes.ts) */
+export const SECT_NOTE_CLASS = 'page-sect-note'
+
 export interface PageNoteItem {
   no: number
+  /** w:numFmt of the note's section; absent = the kind's document format */
+  fmt?: string
   id: string
   text: string
   /** note body has no self-reference mark run: Word draws the entry without a numeral */
   noRefMark?: true
+  /** the note's first paragraph is right-to-left in the file */
+  bidi?: true
   height: number
+  /** the columns the note's section lays a footnote area out in; a page takes its first note's */
+  cols?: NoteColumns
   /** resolved note-style line height (px): the renderers set it inline so the entry's line boxes match the reservation model */
   lineHeightPx?: number
   /** resolved note-style base font size (pt) */
@@ -565,6 +829,10 @@ export interface PageNoteItem {
       fontAscii?: string
       caps?: 'all' | 'small' | 'none'
       textOutline?: TextOutline
+      ins?: RevisionInfo
+      del?: RevisionInfo
+      vertAlign?: 'superscript' | 'subscript'
+      refMark?: true
     }>
   >
 }
@@ -601,13 +869,15 @@ export interface BlockMeta {
    *  remaining space (or would stay alone at the page bottom) pushes the table to a fresh page, and
    *  widow/orphan control applies inside split cells */
   modernTableHeaders?: boolean
+  /** Word 2013+ anchored-drawing page turn (see BlockBox.modernFloatTurn) */
+  modernAnchorFloats?: boolean
   /** table block: the document default turns widow/orphan control off and no cell paragraph turns it back on */
   cellWidowOff?: true
   /** page-bottom height reserved for footnote refs inside the block (px): merged into the block height (consumes page capacity like Word's note area) */
   footnoteExtraPx?: number
   /** per-reference reservation heights in run order (matched to the block's
    *  marker elements so a split paragraph charges each note at its line) */
-  footnoteBands?: Array<{ heightPx: number }>
+  footnoteBands?: Array<{ heightPx: number; lines?: readonly number[] }>
 }
 
 export type BlockMetaOf = (docxIndex: number) => BlockMeta | undefined

@@ -325,6 +325,75 @@ describe('genoffice sheet apply --ops: gateway-written features', () => {
     expect(names).toEqual(['Sales', 'Table1'])
   })
 
+  it.skipIf(!sidecar)(
+    'charts a formula column: the sidecar fills the snapshot before the numeric check',
+    async () => {
+      const dir = tempDir()
+      const out = await book(dir)
+      expect(
+        (
+          await apply(out, [
+            {
+              op: 'set_range',
+              range: 'D1:D4',
+              values: [['total'], ['=B2*C2'], ['=B3*C3'], ['=B4*C4']],
+            },
+          ])
+        ).code,
+      ).toBe(0)
+      const r = await apply(out, [
+        { op: 'add_chart', chartType: 'column', dataRange: 'D1:D4', anchorCell: 'F2' },
+      ])
+      expect(r.code).toBe(0)
+      const chart = (await parts(out)).get('xl/charts/chart1.xml')!
+      expect(chart).toMatch(/<c:f>'sales'!\$D\$2:\$D\$4<\/c:f>/)
+
+      // formulas written in the same batch stay rejected: the sidecar reads the
+      // file on disk, which does not hold the batch's own writes yet
+      const sameBatch = await apply(out, [
+        { op: 'set_range', range: 'E1:E4', values: [['x'], ['=B2*2'], ['=B3*2'], ['=B4*2']] },
+        { op: 'add_chart', chartType: 'column', dataRange: 'E1:E4' },
+      ])
+      expect(sameBatch.code).toBe(1)
+      expect(sameBatch.json().message).toContain('numeric column')
+    },
+  )
+
+  it('places a picture in a cell as an Excel rich value instead of a drawing', async () => {
+    const dir = tempDir()
+    const out = await book(dir)
+    const png = join(dir, 'logo.png')
+    writeFileSync(png, PNG_1PX)
+    const r = await apply(out, [
+      { op: 'add_image', path: png, anchorCell: 'B2', placement: 'inCell' },
+      { op: 'add_image', path: png, anchorCell: 'E6', placement: 'inCell' },
+    ])
+    expect(r.code).toBe(0)
+    expect(r.json().detail.features).toMatchObject({ images: 2 })
+    const p = await parts(out)
+    const sheet = p.get('xl/worksheets/sheet1.xml')!
+    expect(sheet).toMatch(/<c r="B2"[^>]* t="e" vm="1"><v>#VALUE!<\/v><\/c>/)
+    expect(sheet).toMatch(/<c r="E6"[^>]* t="e" vm="2"><v>#VALUE!<\/v><\/c>/)
+    expect(p.has('xl/metadata.xml')).toBe(true)
+    expect(p.has('xl/richData/rdrichvalue.xml')).toBe(true)
+    expect(p.has('xl/richData/richValueRel.xml')).toBe(true)
+    expect([...p.keys()].some((k) => k.startsWith('xl/drawings/'))).toBe(false)
+    const zip = await JSZip.loadAsync(readFileSync(out))
+    expect(Object.keys(zip.files).filter((k) => /^xl\/media\/image\d+\.png$/.test(k))).toHaveLength(
+      2,
+    )
+
+    const both = await apply(out, [
+      { op: 'set_cell', address: 'G3', value: 'caption' },
+      { op: 'add_image', path: png, anchorCell: 'G3', placement: 'inCell' },
+    ])
+    expect(both.code).toBe(0)
+    expect(JSON.stringify(both.json())).toContain('cell_value_replaced_by_picture')
+    expect((await parts(out)).get('xl/worksheets/sheet1.xml')!).toMatch(
+      /<c r="G3"[^>]* t="e" vm="3"><v>#VALUE!<\/v><\/c>/,
+    )
+  })
+
   it('manages defined names, protection and sheet tabs', async () => {
     const dir = tempDir()
     const out = await book(dir)

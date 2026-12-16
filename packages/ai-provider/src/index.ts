@@ -105,10 +105,19 @@ export type {
   ResolvedEndpoint,
 } from './registry'
 export { sanitizeAiSettings, sanitizeCliPath, validCliPath } from './ai-settings-guard'
+export {
+  isThinkingEffort,
+  resolveThinkingEffort,
+  thinkingShapeFor,
+  THINKING_LEVELS,
+  type ThinkingEffort,
+  type ThinkingShape,
+} from './thinking-effort'
 export { chatForProvider } from './chat'
-export { setAiUserAgent, setRescueFetch } from './fetch'
+export { setAiUserAgent, setGskAppId, setRescueFetch } from './fetch'
 export { isAiNetworkError } from './network-error'
 export { isAiOverloadedError } from './overload-error'
+export { isAiRegionBlockedError } from './region-error'
 export { parseOutputCapRejection } from './output-cap'
 export { AiCreditsError, sseLines, streamForProvider } from './stream'
 export type { StreamCallbacks } from './stream'

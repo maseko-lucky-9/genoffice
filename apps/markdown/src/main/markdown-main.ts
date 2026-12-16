@@ -36,6 +36,10 @@ import { ImageExportSessions } from './image-export'
 import { printMarkdownPdf } from './print-pdf'
 import { atomicWriteFile } from './atomic-write'
 import {
+  createDocumentDiskWatcher,
+  type DocumentDiskWatcher,
+} from '@genoffice/electron-utils/disk-watch'
+import {
   copyImageIntoOwnedAssets,
   discardPendingOwnedAssets,
   extractMarkdownImageSources,
@@ -45,28 +49,44 @@ import {
   reconcileOwnedAssets,
   renameOwnedAssetDocument,
   resolveSafeRelativeImagePath,
+  resolveSafeVaultImagePath,
   resolveSourcePendingAfterSaveAs,
   rollbackPreparedSaveAsAssets,
   writeImageIntoOwnedAssets,
 } from './asset-lifecycle'
 import { createMarkdownConversionSession, writeMarkdownConversion } from './conversion-lifecycle'
 import { normalizeMarkdownTheme, type MarkdownTheme } from '../shared/markdown-theme'
+import {
+  normalizeMarkdownPageSize,
+  sheetFromRequest,
+  type MarkdownPageSize,
+} from '../shared/markdown-page'
 import { MARKDOWN_CHANNELS, MAX_PASTED_IMAGE_BYTES } from '../shared/ipc'
+import { fromRemoteImageUrl } from '../shared/remote-image-url'
 import type {
   ImageHostConfig,
   WikiBacklink,
+  WikiCreateNoteRequest,
+  WikiCreateNoteResult,
   WikiGraph,
+  WikiHeadEntry,
+  WikiHeadsRequest,
   WikiLinkResolveRequest,
   WikiLinkResolved,
+  WikiNoteEntry,
 } from '../shared/ipc'
 import { nodeFs, resolveWikiLinks } from './wiki-resolve'
-import { nodeVaultFs, warmWikiIndex, wikiBacklinks, wikiGraph } from './wiki-index'
+import { listWikiNotes } from './wiki-notes'
+import { createWikiNote } from './wiki-create'
+import { wikiHeads } from './wiki-heads'
+import { nodeVaultFs, warmWikiIndex, wikiBacklinks, wikiGraph, wikiTags } from './wiki-index'
 import { rememberWikiFragment, takeWikiFragment } from './wiki-fragment'
 import { isImageHostUsable, normalizeImageHostConfig, uploadImageToHost } from './image-host'
 import {
   EXPORT_IMAGE_EXTS,
   EXPORT_IMAGE_MIME_BY_EXT,
   remoteExportImageMime,
+  type ExportImageMime,
 } from '../shared/export-image-mime'
 import type {
   ExportDocxRequest,
@@ -119,6 +139,32 @@ const tDlg = createI18n({
     btnSave: 'Lưu',
     btnDontSave: 'Không lưu',
     btnCancel: 'Hủy',
+  },
+  tr: {
+    dlgSaveTitle: 'Markdown belgesini kaydet',
+    filterMarkdown: 'Metin dosyaları (Markdown, TXT, JSON)',
+    dlgPickImage: 'Bir görsel seçin',
+    dlgSaveImage: 'Görseli kaydet',
+    filterImages: 'Görseller',
+    untitledFile: 'Adsız',
+    closeUnsavedMsg: 'Bu belge kaydedilmemiş değişiklikler içeriyor.',
+    closeUnsavedDetail: 'Kapatmadan önce değişiklikleri kaydetmek istiyor musunuz?',
+    btnSave: 'Kaydet',
+    btnDontSave: 'Kaydetme',
+    btnCancel: 'İptal',
+  },
+  hu: {
+    dlgSaveTitle: 'Markdown-dokumentum mentése',
+    filterMarkdown: 'Szövegfájlok (Markdown, TXT, JSON)',
+    dlgPickImage: 'Kép kiválasztása',
+    dlgSaveImage: 'Kép mentése',
+    filterImages: 'Képek',
+    untitledFile: 'Névtelen',
+    closeUnsavedMsg: 'A dokumentum mentetlen módosításokat tartalmaz.',
+    closeUnsavedDetail: 'Mented a módosításokat bezárás előtt?',
+    btnSave: 'Mentés',
+    btnDontSave: 'Ne mentsd',
+    btnCancel: 'Mégse',
   },
   ja: {
     dlgSaveTitle: 'Markdown ドキュメントを保存',
@@ -404,6 +450,7 @@ const openPathByWc = new Map<number, string>()
 const allowedByWc = new Map<number, Set<string>>()
 /** Current save target per view; absent = untitled document */
 const savePathByWc = new Map<number, string>()
+const diskWatcherByWc = new Map<number, DocumentDiskWatcher>()
 /** Unsaved-changes flags mirrored from the renderer; drives the save prompt before closing a tab/window */
 const dirtyByWc = new Set<number>()
 const closeSaveWaiters = new Map<number, (ok: boolean) => void>()
@@ -463,6 +510,7 @@ export function markdownFileRenamed(contents: WebContents, oldPath: string, newP
   if (openPathByWc.get(wcId) === oldPath) openPathByWc.set(wcId, newPath)
   const allowed = allowedByWc.get(wcId)
   if (allowed?.has(oldPath)) allowed.add(newPath)
+  if (savePathByWc.get(wcId) === newPath) void diskWatcherByWc.get(wcId)?.watch(newPath)
   void renameOwnedAssetDocument(oldPath, newPath).catch((error) => {
     console.warn('[markdown] asset manifest rename sync failed:', error)
   })
@@ -646,19 +694,32 @@ async function writeTextAtomic(path: string, text: string): Promise<void> {
   await atomicWriteFile(path, Buffer.from(text, 'utf8'))
 }
 
+/**
+ * A file-name stem from an untrusted source (a model's answer, or a heading).
+ *
+ * The answer is a bare string from outside the app, so it goes through the same
+ * filter whichever name it is destined for: a stem carrying a separator, a
+ * control character, or a trailing dot would otherwise become a path the save
+ * refuses, or worse, writes somewhere else. Empty when nothing usable is left.
+ */
+function fileNameStem(raw: string | undefined): string {
+  return (raw ?? '')
+    .replace(/[/\\:*?"<>|]/g, '_')
+    .slice(0, 80)
+    .trim()
+}
+
 async function resolveSaveTarget(
   e: Electron.IpcMainInvokeEvent,
   mode: SaveMode,
   suggestedName?: string,
+  defaultName?: string,
 ): Promise<string | null | 'canceled'> {
   const current = savePathByWc.get(e.sender.id)
   if (mode === 'save' && current) return current
   // AI auto-naming: silent first save of an untitled document
   if (mode === 'save' && !current && suggestedName) {
-    const base = suggestedName
-      .replace(/[/\\:*?"<>|]/g, '_')
-      .slice(0, 80)
-      .trim()
+    const base = fileNameStem(suggestedName)
     if (base) {
       const dir = configuredDefaultSaveDir(app)
       let target = join(dir, `${base}.md`)
@@ -668,9 +729,21 @@ async function resolveSaveTarget(
   }
   const win =
     BrowserWindow.fromWebContents(e.sender) ?? BrowserWindow.getFocusedWindow() ?? undefined
-  const defaultPath = current
-    ? join(dirname(current), basename(current))
-    : join(configuredDefaultSaveDir(app), `${tm('untitledFile')}.md`)
+  // A name proposed by the model (or the document's first heading) prefills the
+  // dialog rather than replacing it: the reader still chooses the location, and
+  // cancelling still cancels. Without one, the dialog opens on the file's own
+  // name, or on the untitled default for a document that has never been saved.
+  const proposed = fileNameStem(defaultName)
+  const defaultPath = proposed
+    ? // keep the open file's extension: a .md proposal must not offer to
+      // rewrite an opened .markdown (or .txt) file as a different format
+      join(
+        current ? dirname(current) : configuredDefaultSaveDir(app),
+        `${proposed}${current ? extname(current) : '.md'}`,
+      )
+    : current
+      ? join(dirname(current), basename(current))
+      : join(configuredDefaultSaveDir(app), `${tm('untitledFile')}.md`)
   const picked = await showSaveDialogWithMemory(dialog, win, {
     title: tm('dlgSaveTitle'),
     defaultPath,
@@ -683,21 +756,27 @@ async function resolveSaveTarget(
 const DISPLAY_IMAGE_EXTS = new Set(Object.keys(EXPORT_IMAGE_MIME_BY_EXT))
 
 /**
- * `![x](https://…)` for the DOCX export: downloaded here so the renderer's
- * origin restrictions do not apply; the SSRF guard keeps the model-writable
- * URL off private hosts.
+ * `![x](https://…)` for the editor canvas and the DOCX export: downloaded here
+ * so the renderer never requests a remote host; the SSRF guard keeps the
+ * model-writable URL off private hosts.
  */
-async function readRemoteImage(url: string): Promise<ImageData | null> {
+async function downloadRemoteImage(
+  url: string,
+): Promise<{ bytes: Uint8Array; mime: ExportImageMime } | null> {
   try {
     const resp = await fetchRemoteImage(url)
     if (!resp?.ok) return null
     const bytes = await readBodyCapped(resp, MAX_REMOTE_IMAGE_BYTES)
     const mime = remoteExportImageMime(bytes, resp.headers.get('content-type'), url)
-    if (!mime) return null
-    return { base64: Buffer.from(bytes).toString('base64'), mime }
+    return mime ? { bytes, mime } : null
   } catch {
     return null
   }
+}
+
+async function readRemoteImage(url: string): Promise<ImageData | null> {
+  const image = await downloadRemoteImage(url)
+  return image && { base64: Buffer.from(image.bytes).toString('base64'), mime: image.mime }
 }
 
 /**
@@ -719,19 +798,37 @@ function registerImageProtocol(): void {
     if (!DISPLAY_IMAGE_EXTS.has(extname(target).toLowerCase()) || !existsSync(target)) {
       return new Response(null, { status: 404 })
     }
-    let inDocDir = false
+    let served: string | null = null
     for (const doc of new Set([...openPathByWc.values(), ...savePathByWc.values()])) {
       const dir = resolve(dirname(doc))
       // isInDocDir handles filesystem-root docs ("/", "C:\") whose dir
       // already ends in a separator — dir + sep would 403 every sibling.
       if (!isInDocDir(target, dir)) continue
-      if (await resolveSafeRelativeImagePath(doc, relative(dir, target))) {
-        inDocDir = true
+      const safe = await resolveSafeRelativeImagePath(doc, relative(dir, target))
+      if (safe) {
+        served = safe
         break
       }
     }
-    if (!inDocDir) return new Response(null, { status: 403 })
-    return net.fetch(pathToFileURL(target).toString())
+    if (!served) {
+      // a cross-folder embed resolves through the vault root the wiki resolver
+      // walks, so the picture next to the note (vault attachments/ from a
+      // nested note, the Obsidian layout) renders too: the same root decides,
+      // realpath-resolved so a symlink escape is refused
+      served = await resolveSafeVaultImagePath(configuredDefaultSaveDir(app), target)
+    }
+    if (!served) return new Response(null, { status: 403 })
+    return net.fetch(pathToFileURL(served).toString())
+  })
+
+  protocol.handle('md-remote', async (request) => {
+    const url = fromRemoteImageUrl(request.url)
+    if (!url) return new Response(null, { status: 400 })
+    const image = await downloadRemoteImage(url)
+    if (!image) return new Response(null, { status: 404 })
+    return new Response(Buffer.from(image.bytes), {
+      headers: { 'content-type': image.mime, 'x-content-type-options': 'nosniff' },
+    })
   })
 }
 
@@ -772,6 +869,10 @@ function registerMarkdownIpc(): void {
     })
   })
 
+  ipcMain.on(MARKDOWN_CHANNELS.ackFileChangedOnDisk, (e) => {
+    void diskWatcherByWc.get(e.sender.id)?.acknowledge()
+  })
+
   ipcMain.handle(MARKDOWN_CHANNELS.readFile, async (e, path: unknown) => {
     if (typeof path !== 'string' || !allowedByWc.get(e.sender.id)?.has(path)) {
       throw new Error('markdown: path not granted to this view')
@@ -806,6 +907,35 @@ function registerMarkdownIpc(): void {
     typeof path === 'string' ? takeWikiFragment(path) : '',
   )
 
+  ipcMain.handle(MARKDOWN_CHANNELS.listWikiNotes, async (): Promise<WikiNoteEntry[]> =>
+    listWikiNotes(configuredDefaultSaveDir(app), nodeFs()),
+  )
+
+  ipcMain.handle(
+    MARKDOWN_CHANNELS.wikiHeads,
+    async (_e, request: WikiHeadsRequest): Promise<WikiHeadEntry[]> => {
+      const target = typeof request?.target === 'string' ? request.target : ''
+      const fromPath = typeof request?.fromPath === 'string' ? request.fromPath : ''
+      return wikiHeads(target, fromPath, configuredDefaultSaveDir(app))
+    },
+  )
+
+  ipcMain.handle(
+    MARKDOWN_CHANNELS.createWikiNote,
+    async (e, request: WikiCreateNoteRequest): Promise<WikiCreateNoteResult> => {
+      const target = typeof request?.target === 'string' ? request.target : ''
+      if (!target) return { ok: false }
+      // where a bare name lands follows the document this view holds: the
+      // saved path wins (Save As moved it), the opened path is the fallback
+      const fromPath = savePathByWc.get(e.sender.id) ?? openPathByWc.get(e.sender.id) ?? ''
+      const made = await createWikiNote(target, {
+        root: configuredDefaultSaveDir(app),
+        fromDir: fromPath ? dirname(fromPath) : '',
+      }).catch(() => null)
+      return made ? { ok: true, ...made } : { ok: false }
+    },
+  )
+
   ipcMain.handle(MARKDOWN_CHANNELS.wikiBacklinks, (_e, path: unknown): Promise<WikiBacklink[]> =>
     typeof path === 'string'
       ? wikiBacklinks(configuredDefaultSaveDir(app), path, nodeVaultFs())
@@ -814,6 +944,10 @@ function registerMarkdownIpc(): void {
 
   ipcMain.handle(MARKDOWN_CHANNELS.wikiGraph, (): Promise<WikiGraph> =>
     wikiGraph(configuredDefaultSaveDir(app), nodeVaultFs()),
+  )
+
+  ipcMain.handle(MARKDOWN_CHANNELS.wikiTags, (): Promise<{ tag: string; files: string[] }[]> =>
+    wikiTags(configuredDefaultSaveDir(app), nodeVaultFs()),
   )
 
   ipcMain.handle(
@@ -843,7 +977,9 @@ function registerMarkdownIpc(): void {
       try {
         const suggestedName =
           typeof request.suggestedName === 'string' ? request.suggestedName : undefined
-        const target = await resolveSaveTarget(e, mode, suggestedName)
+        const defaultName =
+          typeof request.defaultName === 'string' ? request.defaultName : undefined
+        const target = await resolveSaveTarget(e, mode, suggestedName, defaultName)
         if (target === 'canceled') return done({ ok: true, canceled: true })
         if (!target) return done({ ok: false, error: 'markdown: no save target' })
         const currentPath = pathAtRequest
@@ -861,11 +997,19 @@ function registerMarkdownIpc(): void {
             : null
         const textToWrite = prepared?.text ?? request.text
         const savedImageSources = prepared?.imageSources ?? imageSources
+        const watcher = diskWatcherByWc.get(e.sender.id)
+        if (watcher && !isNewPath && request.overwrite !== true && !(await watcher.isCurrent())) {
+          if (prepared) await rollbackPreparedSaveAsAssets(prepared).catch(() => {})
+          return done({ ok: false, error: 'markdown: file changed on disk', conflict: true })
+        }
+        watcher?.beginOwnWrite()
         try {
           await writeTextAtomic(target, textToWrite)
         } catch (error) {
           if (prepared) await rollbackPreparedSaveAsAssets(prepared).catch(() => {})
           throw error
+        } finally {
+          await watcher?.endOwnWrite(target)
         }
         savePathByWc.set(e.sender.id, target)
         // keep the reload path in sync — a stale openPathByWc would make a
@@ -1016,6 +1160,32 @@ function registerMarkdownIpc(): void {
     },
   )
 
+  // ---- page geometry (view width + PDF export sheet, genoffice#2950) ----
+  ipcMain.handle(MARKDOWN_CHANNELS.getMarkdownPageSize, async (): Promise<MarkdownPageSize> => {
+    try {
+      const raw = JSON.parse(await readFile(imageHostConfigPath(), 'utf8'))
+      return normalizeMarkdownPageSize(raw?.markdownPageSize)
+    } catch {
+      return 'auto'
+    }
+  })
+
+  ipcMain.handle(
+    MARKDOWN_CHANNELS.setMarkdownPageSize,
+    async (_e, size: unknown): Promise<MarkdownPageSize> => {
+      const normalized = normalizeMarkdownPageSize(size)
+      let file: Record<string, unknown>
+      try {
+        file = JSON.parse(await readFile(imageHostConfigPath(), 'utf8'))
+      } catch {
+        file = {}
+      }
+      file.markdownPageSize = normalized
+      await atomicWriteFile(imageHostConfigPath(), Buffer.from(JSON.stringify(file, null, 2)))
+      return normalized
+    },
+  )
+
   ipcMain.handle(
     MARKDOWN_CHANNELS.uploadImage,
     async (
@@ -1138,7 +1308,7 @@ function registerMarkdownIpc(): void {
             )
       if (picked.canceled || !picked.filePath) return { ok: true, canceled: true }
       try {
-        const pdf = await printMarkdownPdf(request.html)
+        const pdf = await printMarkdownPdf(request.html, sheetFromRequest(request.pageSize))
         await writeFile(picked.filePath, pdf)
         openExportedPdf(picked.filePath)
         return { ok: true, path: picked.filePath }
@@ -1241,10 +1411,15 @@ function registerMarkdownIpc(): void {
 
 function grantAndTrack(wc: WebContents, openPath?: string | null): void {
   const wcId = wc.id
+  const watcher = createDocumentDiskWatcher((path) => {
+    if (!wc.isDestroyed()) wc.send(MARKDOWN_CHANNELS.fileChangedOnDisk, path)
+  })
+  diskWatcherByWc.set(wcId, watcher)
   if (openPath && existsSync(openPath)) {
     openPathByWc.set(wcId, openPath)
     savePathByWc.set(wcId, openPath)
     allowedByWc.set(wcId, new Set([openPath]))
+    void watcher.watch(openPath)
   }
   wc.setWindowOpenHandler(({ url }) => {
     const target = safeExternalUrl(url, { allowedProtocols: ['http:', 'https:', 'mailto:'] })
@@ -1255,6 +1430,8 @@ function grantAndTrack(wc: WebContents, openPath?: string | null): void {
     void imageExports
       .dispose(wcId)
       .catch((err) => console.warn('[markdown] image export cleanup:', err))
+    diskWatcherByWc.get(wcId)?.dispose()
+    diskWatcherByWc.delete(wcId)
     openPathByWc.delete(wcId)
     allowedByWc.delete(wcId)
     savePathByWc.delete(wcId)

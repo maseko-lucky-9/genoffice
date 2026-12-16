@@ -9,6 +9,7 @@ export const ko = {
   aiStarterContinue: '지금 내용에 이어서 계속 써 줘',
   aiStarterFillTemplate: '문서의 자리 표시자를 찾아 채워 줘',
   aiGskLoginBtn: 'Genspark 로그인',
+  aiGskLoginOk: 'Genspark에 로그인했습니다',
   aiPanelTitle: 'Genspark',
   aiOpenAssistant: 'AI 도우미 열기',
   aiSummarizeBtn: 'AI 요약',
@@ -19,6 +20,12 @@ export const ko = {
   aiScopeSelection: '선택됨: {words}자',
   aiScopeSelectionTip: '다시 쓰기류 지시는 기본적으로 선택 영역에만 적용됩니다. 클릭하여 미리 보기',
   aiScopeClearTitle: '선택 범위 해제',
+  aiScopeOnly: '선택 영역만',
+  aiScopeOnlyOnTitle:
+    '선택 영역만 켜짐: 선택한 내용만 보내며 문서의 나머지 부분과 이전 메시지는 보내지 않고, 선택한 부분만 변경할 수 있습니다',
+  aiScopeOnlyOffTitle:
+    '선택한 내용만 보내기: 문서의 나머지 부분과 이전 메시지는 제외하고, 변경은 선택 영역 안에서만 합니다',
+  aiScopeOnlyQuote: '선택 영역만: {words}단어',
   aiAskBtn: 'AI 수정 요청',
   aiAskTitle: '선택 영역에 대한 수정 요청',
   aiAskEditTitle: '이 수정 지시 편집',
@@ -98,6 +105,11 @@ export const ko = {
   aiTrackOnTitle:
     '변경 내용 추적 켜짐: AI의 내용 변경은 변경 내용으로 표시됩니다(삽입은 밑줄, 삭제는 취소선). 검토에서 적용하거나 거부하세요',
   aiTrackOffTitle: '변경 내용 추적 꺼짐: AI 변경 사항이 바로 적용됩니다(버전 스냅샷으로 롤백 가능)',
+  aiRevisionBarTitle: '변경 내용',
+  aiRevisionCount: '변경 {count}건',
+  aiRevisionRejectAll: '모두 거부',
+  aiRevisionAcceptAll: '모두 적용',
+  aiRevisionPara: '{n}번째 단락',
   aiTurnLimit:
     '(요청당 도구 호출 한도에 도달하여, 지금까지 완료한 내용을 기반으로 한 답변입니다. 불완전할 수 있습니다.)',
   aiStopped: '(중지됨)',
@@ -109,6 +121,8 @@ export const ko = {
   aiUnknownError: '알 수 없는 오류',
   aiTimeoutError:
     'AI 요청 시간 초과: 네트워크 응답이 없어 중단되었습니다. 연결을 확인한 후 다시 시도해 주세요',
+  aiRegionError:
+    '이 모델의 제공업체는 현재 지역에서 서비스를 제공하지 않습니다. 다른 모델을 선택하거나 네트워크를 변경하세요',
   aiOverloadedError: 'AI 서비스가 혼잡합니다. 잠시 후 다시 시도해 주세요',
   aiNetworkError:
     '네트워크에 문제가 있어 AI 서비스에 연결할 수 없습니다. 연결을 확인한 후 다시 시도해 주세요',
@@ -118,6 +132,9 @@ export const ko = {
   aiSumImageAttachment: '이미지 첨부 {name}',
   aiSumRead: '{name} 읽기',
   aiSumReadAttachmentName: '첨부 파일 {name} 읽기',
+  aiSumSkillsList: '설치된 스킬 목록 조회',
+  aiSumSkillRead: '스킬 {name} 읽기',
+  aiSumRunCli: '{args} 실행',
   aiSumWebSearch: '웹 검색',
   aiSumWebSearchDone: '"{query}" 검색({count}건)',
   aiSumImageSearch: '이미지 검색',
@@ -141,6 +158,8 @@ export const ko = {
   aiPartialBody: '{blocks}개 블록을 받은 뒤 작성이 중단되었습니다. 이 부분을 사용할까요, 버릴까요?',
   aiPartialAdopt: '사용',
   aiPartialDiscard: '버리기',
+  aiSumProtectedBlocked: '적용되지 않음: 편집 가능한 영역 외에는 문서가 보호되어 있습니다',
+  aiSumScopeBlocked: '적용 안 됨: 선택 영역 밖',
   aiSumInsertedBlocks: '블록 {count}개 삽입',
   aiSumCreateDocument: '새 문서 만들기',
   aiSumCreatedDocument: '{name} 생성됨',
@@ -189,7 +208,12 @@ export const ko = {
   aiMindMapAskPrompt: '이 문서에서 「{label}」에 대해 설명해 주세요',
   aiMindMapJump: '해당 단락으로 이동',
   aiMindMapExport: 'PNG 내보내기',
+  aiMindMapExportSvg: 'SVG 내보내기',
+  aiMindMapInsert: '문서에 삽입',
   aiMindMapReset: '보기 초기화',
   aiMindMapExpand: '가지 펼치기',
   aiMindMapCollapse: '가지 접기',
+  aiMindMapToggleLayout: '레이아웃 전환',
+  aiMindMapLayoutTopDown: '위에서 아래로 레이아웃으로 전환',
+  aiMindMapLayoutLeftRight: '왼쪽에서 오른쪽 레이아웃으로 전환',
 } satisfies Record<keyof typeof zh, string>

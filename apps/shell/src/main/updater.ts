@@ -33,11 +33,13 @@ import {
  *
  * UX is the strong-guidance modal card (update-window.ts), not a native
  * dialog. Windows updates through the NSIS installer (latest.yml); macOS
- * through the zip target (latest-mac.yml); Linux through the AppImage
- * target (latest-linux.yml) — all published by the internal release
- * pipeline. On Linux only AppImage runs self-update (electron-updater
- * replaces the .AppImage file in place, no root needed); deb installs have
- * no updater — users upgrade via `apt install ./<new>.deb`.
+ * through the zip target (latest-mac.yml); Linux through latest-linux.yml,
+ * which carries the AppImage and the deb. On Linux, AppImage runs self-update
+ * in place (electron-updater replaces the .AppImage file, no root needed) and
+ * deb installs self-update through electron-updater's DebUpdater, which reads
+ * the baked resources/package-type file and installs the package behind a
+ * pkexec prompt. That install is offered on the card's explicit "Restart to
+ * install" button only — see `autoInstallOnAppQuit` below.
  *
  * Dev preview: GENOFFICE_FAKE_UPDATE=<version> in an unpacked run opens the
  * window with a simulated download so the UI can be exercised end to end.
@@ -92,6 +94,41 @@ const tUpd = createI18n({
     updUpToDate: 'Bạn đang sử dụng phiên bản mới nhất (phiên bản {version}).',
     updCheckFailed: 'Không thể kiểm tra bản cập nhật. Kiểm tra mạng của bạn và thử lại.',
     updOpenDownload: 'Mở trang tải xuống',
+  },
+  tr: {
+    updTitle: 'Yazılım Güncellemesi',
+    updHeadline: 'Yeni bir sürüm mevcut',
+    updDesc:
+      'Bu güncelleme performans iyileştirmeleri ve hata düzeltmeleri içerir. Şimdi güncellemenizi öneririz.',
+    updDownload: 'Şimdi Güncelle',
+    updLater: 'Simge Durumuna Küçült',
+    updInstall: 'Yeniden Başlat ve Yükle',
+    updDownloading: 'Güncelleme indiriliyor…',
+    updFailed: 'Güncelleme indirilemedi. Ağ bağlantınızı kontrol edip yeniden deneyin.',
+    updRetry: 'Yeniden Dene',
+    updManual:
+      'Otomatik güncelleme başarısız oldu. Lütfen en son sürümü indirme sayfasından alıp elle yükleyin.',
+    updUpToDate: 'Güncel sürümü kullanıyorsunuz (sürüm {version}).',
+    updCheckFailed: 'Güncellemeler denetlenemedi. Ağ bağlantınızı kontrol edip yeniden deneyin.',
+    updOpenDownload: 'İndirme Sayfasını Aç',
+  },
+  hu: {
+    updTitle: 'Szoftverfrissítés',
+    updHeadline: 'Új verzió érhető el',
+    updDesc:
+      'Ez a frissítés teljesítményjavításokat és hibajavításokat tartalmaz. Javasoljuk, hogy most frissíts.',
+    updDownload: 'Frissítés most',
+    updLater: 'Minimalizálás',
+    updInstall: 'Újraindítás és telepítés',
+    updDownloading: 'Frissítés letöltése…',
+    updFailed: 'Nem sikerült letölteni a frissítést. Ellenőrizd a hálózatot, és próbáld újra.',
+    updRetry: 'Újra',
+    updManual:
+      'Az automatikus frissítés nem sikerült. Töltsd le a legújabb verziót a letöltési oldalról, és telepítsd kézzel.',
+    updUpToDate: 'Naprakész vagy (verzió: {version}).',
+    updCheckFailed:
+      'Nem sikerült ellenőrizni a frissítéseket. Ellenőrizd a hálózatot, és próbáld újra.',
+    updOpenDownload: 'Letöltési oldal megnyitása',
   },
   ja: {
     updTitle: 'ソフトウェアアップデート',
@@ -432,12 +469,36 @@ function updateFeedBaseUrl(): string | null {
   }
 }
 
+/// electron-builder's FpmTarget writes a `package-type` file ("deb") next to
+/// app-update.yml for the deb build, and electron-updater reads that same file
+/// to pick its DebUpdater — the mechanism that lets a deb install self-update
+/// (the install runs dpkg behind a pkexec prompt). AppImage runs carry no
+/// package-type; their updater keys off the APPIMAGE env var instead. Anything
+/// else is not an install this updater can replace, so it answers null.
+///
+/// Only deb is claimed here: rpm keeps `rpm.publish: null` in
+/// electron-builder.cjs, so an rpm bake carries neither app-update.yml nor
+/// package-type and the feed has no .rpm entry, which means RpmUpdater can
+/// never be selected. Widening this to 'rpm' without publishing that target
+/// would advertise an upgrade path that does not exist.
+function linuxPackageType(): 'deb' | null {
+  try {
+    const value = readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf8').trim()
+    return value === 'deb' ? 'deb' : null
+  } catch {
+    return null
+  }
+}
+
 /// Picks the manual-install artifact for this platform/arch from the update
 /// feed's file list: macOS wants the dmg matching process.arch (the zip is
 /// Squirrel-only), Windows the NSIS exe matching process.arch (the arm64 one
-/// carries an -arm64 suffix, the x64 one no arch), Linux the AppImage. Served feeds may
-/// carry either feed-relative names or absolute CDN URLs (mac-release-upload
-/// rewrites every url: entry to absolute), but only their basename is used.
+/// carries an -arm64 suffix, the x64 one no arch), Linux the package the
+/// running install self-updates to — the AppImage for AppImage runs, the deb
+/// for a deb install (the AppImage is a different install lineage and cannot
+/// upgrade a deb). Served feeds may carry either feed-relative names or
+/// absolute CDN URLs (mac-release-upload rewrites every url: entry to
+/// absolute), but only their basename is used.
 /// The final URL is always rebuilt against the trusted baked feed base.
 function manualDownloadUrlFor(info: UpdateInfo): string | null {
   const basenames = (info.files ?? []).flatMap((file) => {
@@ -462,7 +523,9 @@ function manualDownloadUrlFor(info: UpdateInfo): string | null {
     const x64 = pick((name) => name.endsWith('.exe') && !name.endsWith('-arm64.exe'))
     chosen = process.arch === 'arm64' ? (arm ?? x64) : (x64 ?? arm)
   } else {
-    chosen = pick((name) => name.endsWith('.AppImage'))
+    // a deb install must be offered the deb, not the AppImage
+    const extension = !process.env.APPIMAGE && linuxPackageType() === 'deb' ? '.deb' : '.AppImage'
+    chosen = pick((name) => name.endsWith(extension))
   }
   if (chosen === null) return null
   const base = updateFeedBaseUrl()
@@ -487,6 +550,12 @@ const CHANNEL_FEED: Record<UpdateChannel, string> = { stable: 'latest', beta: 'b
 // true once the packaged-run updater is configured; channel switches before
 // that (or in dev runs) must not touch electron-updater
 let updaterActive = false
+
+// The check in flight is quiet when a background timer started it: the package
+// then downloads in the background and the app installs it when it quits
+// (genoffice#2389). A check the user asked for — the Help entry, the About
+// dialog button, a channel switch — opens the update card instead.
+let quietCheck = false
 
 function log(...args: unknown[]): void {
   console.log('[updater]', ...args)
@@ -523,6 +592,8 @@ function initialState(version: string): UpdateUiState {
 export function applyUpdateChannel(channel: UpdateChannel): void {
   if (!updaterActive) return
   resetDownloadFlow?.()
+  // the user asked for this channel: it gets the card, not a quiet download
+  quietCheck = false
   autoUpdater.channel = CHANNEL_FEED[channel]
   // the channel setter unconditionally flips allowDowngrade to true; force it
   // back off since a beta user switching to stable must not downgrade
@@ -536,8 +607,8 @@ export function applyUpdateChannel(channel: UpdateChannel): void {
  * feedback: an available update opens the standard update window (even a
  * version dismissed with "later" this session — the user just asked for it),
  * up-to-date and failure each get a dialog, and installs with no self-update
- * mechanism (dev runs, Linux .deb) are pointed at the download page instead
- * of being told they're current. */
+ * mechanism (dev runs, an unpacked or rpm/flatpak Linux install) are pointed
+ * at the download page instead of being told they're current. */
 export async function checkForUpdatesNow(): Promise<void> {
   if (manualCheckInFlight) return
   manualCheckInFlight = true
@@ -560,6 +631,8 @@ export async function checkForUpdatesNow(): Promise<void> {
       return
     }
     dismissedVersion = null
+    // the user asked for it: the card, not a quiet download
+    quietCheck = false
     let result
     try {
       result = await autoUpdater.checkForUpdates()
@@ -595,6 +668,11 @@ export async function checkForUpdatesNow(): Promise<void> {
 export function initAutoUpdater(
   getWindow: () => BrowserWindow | null,
   initialChannel: UpdateChannel = 'stable',
+  /** Settings › "Check for updates automatically"; read at every background check (genoffice#2127) */
+  autoCheckEnabled: () => boolean = () => true,
+  /** Settings › "Install updates silently" (off by default): a background check
+   *  downloads the package quietly and installs it on quit instead of opening the card */
+  silentInstallEnabled: () => boolean = () => false,
 ): void {
   if (started) return
   started = true
@@ -608,13 +686,24 @@ export function initAutoUpdater(
   // Unpacked runs have no app-update.yml and must not hit the CDN with a
   // dev version. Windows updates via NSIS (latest.yml), macOS via the zip
   // target + latest-mac.yml (Squirrel.Mac requires a signed, notarized app
-  // — dmg is first-install only), Linux via the AppImage target +
-  // latest-linux.yml. On Linux the updater only works for AppImage runs
-  // (electron-updater's AppImageUpdater needs the APPIMAGE env var the
-  // AppImage runtime sets); deb installs update manually via apt.
+  // — dmg is first-install only), Linux via latest-linux.yml. On Linux
+  // self-update is available to AppImage runs (electron-updater's
+  // AppImageUpdater needs the APPIMAGE env var the AppImage runtime sets)
+  // and to deb installs (electron-updater reads the baked
+  // resources/package-type file and installs through DebUpdater). Prompting
+  // those users to update manually — "Automatic update failed…" on a plain
+  // check — because the updater never started is genoffice#2325.
   if (!app.isPackaged) return
   const isLinuxAppImage = process.platform === 'linux' && Boolean(process.env.APPIMAGE)
-  if (process.platform !== 'win32' && process.platform !== 'darwin' && !isLinuxAppImage) return
+  const isLinuxDeb =
+    process.platform === 'linux' && !isLinuxAppImage && linuxPackageType() === 'deb'
+  if (
+    process.platform !== 'win32' &&
+    process.platform !== 'darwin' &&
+    !isLinuxAppImage &&
+    !isLinuxDeb
+  )
+    return
 
   updaterActive = true
   autoUpdater.channel = CHANNEL_FEED[initialChannel]
@@ -622,8 +711,11 @@ export function initAutoUpdater(
   // back off since a beta user switching to stable must not downgrade
   autoUpdater.allowDowngrade = false
   autoUpdater.autoDownload = false
-  // if the user picked "later" after download, install on normal quit
-  autoUpdater.autoInstallOnAppQuit = true
+  // if the user picked "later" after download, install on normal quit. Not for
+  // a deb: DebUpdater installs through `dpkg -i` behind a pkexec prompt, and a
+  // root password dialog standing in front of a quit the user did not relate
+  // to an update is worse than the click the explicit button asks for.
+  autoUpdater.autoInstallOnAppQuit = !isLinuxDeb
   // full-package policy: never attempt blockmap differential downloads
   // (CI does not publish .blockmap files)
   autoUpdater.disableDifferentialDownload = true
@@ -682,19 +774,23 @@ export function initAutoUpdater(
     clearUpdateState()
   }
 
+  /** Download the version on offer. The card's "Update Now" button and the
+   *  quiet background download share this path. */
+  const startDownload = (): void => {
+    if (downloadInFlight || phase === 'downloaded') return
+    downloadInFlight = true
+    setPhase({ phase: 'downloading', percent: 0 })
+    const gen = ++downloadGen
+    downloadToken = new CancellationToken()
+    autoUpdater.downloadUpdate(downloadToken).catch((err) => {
+      if (gen !== downloadGen) return
+      log('download failed:', err?.message ?? err)
+      failDownload()
+    })
+  }
+
   const actions = {
-    onDownload: () => {
-      if (phase === 'downloading' || phase === 'downloaded') return
-      downloadInFlight = true
-      setPhase({ phase: 'downloading', percent: 0 })
-      const gen = ++downloadGen
-      downloadToken = new CancellationToken()
-      autoUpdater.downloadUpdate(downloadToken).catch((err) => {
-        if (gen !== downloadGen) return
-        log('download failed:', err?.message ?? err)
-        failDownload()
-      })
-    },
+    onDownload: startDownload,
     onInstall: () => {
       closeUpdateWindow()
       if (latestSeenVersion === null) return
@@ -742,6 +838,15 @@ export function initAutoUpdater(
     latestSeenVersion = info.version
     manualDownloadUrl = manualDownloadUrlFor(info)
     log('update available:', info.version)
+    if (quietCheck && silentInstallEnabled() && !isLinuxDeb) {
+      // quiet path: no card, the package downloads in the background and the
+      // app installs it when it quits (genoffice#2389). Not for a deb: its
+      // install is the pkexec-backed `dpkg -i` that only the explicit
+      // "Restart to install" button may start, so a silent download with no
+      // card would leave the package sitting there uninstalled
+      startDownload()
+      return
+    }
     // a periodic recheck resolving to the version the open dialog already
     // shows must not reset its phase to 'available' — that would wipe an
     // in-progress download or a terminal 'manual' fallback back to the
@@ -761,13 +866,20 @@ export function initAutoUpdater(
       return
     }
     log('downloaded:', info.version)
-    autoUpdater.autoInstallOnAppQuit = true
+    // a deb install stays on the explicit "Restart to install" button (see the
+    // pkexec note above); every other platform installs on quit as before
+    autoUpdater.autoInstallOnAppQuit = !isLinuxDeb
     downloadInFlight = false
     failedAttempts = 0
     setPhase({ phase: 'downloaded', percent: 100 })
   })
 
   const check = (): void => {
+    // turned off: only an explicit check (Help › Check for Updates…, a channel switch) asks the feed
+    if (!autoCheckEnabled()) return
+    // a background check is quiet: the package downloads in the background and
+    // the app installs it when it quits (genoffice#2389)
+    quietCheck = true
     autoUpdater.checkForUpdates().catch((err) => log('check failed:', err?.message ?? err))
   }
   setTimeout(check, FIRST_CHECK_DELAY_MS)

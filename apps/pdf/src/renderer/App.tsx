@@ -3,7 +3,7 @@ import { handlePdfControl, type ControlRequest } from './control'
 import type { CSSProperties, MouseEvent as ReactMouseEvent } from 'react'
 // legacy build: the modern build relies on new APIs like Math.sumPrecise that the current
 // Electron V8 lacks, making embedded font parsing fail and whole pages render as garbled raw char codes
-import { GlobalWorkerOptions, getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
+import { GlobalWorkerOptions } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
 import { AiPanel, GensparkMark } from './ai/AiPanel'
@@ -36,12 +36,32 @@ import {
 import type { LocalMarkup, PageGeom } from './annotations'
 import { groupLineSpans } from './text-line'
 import { DRAW_COLORS, DrawLayer, cssRgb } from './DrawLayer'
+import {
+  STROKE_WIDTHS,
+  loadDrawColor,
+  loadDrawWidth,
+  saveDrawColor,
+  saveDrawWidth,
+  type DrawRgb,
+} from './draw-prefs'
+import { useHandPan } from './hand-pan'
 import { ColorPickerPopover } from './ColorPicker'
 import type { DrawTool, LocalDrawing, SavedNotePin } from './DrawLayer'
 import { NoteMarginColumn } from './NoteMargin'
 import type { NoteMarginDraft, NoteMarginThread } from './NoteMargin'
-import { flattenThread, pendingNoteKey, threadSubtree, visibleNoteThreads } from './note-threads'
+import {
+  findThreadRoot,
+  flattenThread,
+  pendingNoteKey,
+  savedNoteKey,
+  threadSubtree,
+  visibleNoteThreads,
+} from './note-threads'
 import type { NoteInput, NoteThreadItem, SavedNoteAnnot } from './note-threads'
+import { LivePreviewPatch } from './LivePreviewPatch'
+import type { PageRect } from './night-picture-regions'
+import { resolveNightMode, useUiThemeIsDark, writeNightModePref } from './night-mode-pref'
+import { drawingOutline, outlineHit, type SavedShapeAnnot } from './shape-hit'
 import { FormLayer } from './FormLayer'
 import {
   FormDesignLayer,
@@ -69,13 +89,17 @@ type Arrange =
   | 'sameSize'
 
 const PASTE_OFFSET_PTS = 12
-/// Printer option that is not a device name (Electron: '' = OS default printer)
-const PRINT_SYSTEM_DIALOG = '\u0000system-dialog'
-// macOS's print sheet already carries copies/duplex, so it stays the default there
-const IS_MAC = navigator.platform.toLowerCase().includes('mac')
-const PRINT_DUPLEX_MODES: PrintDuplex[] = ['simplex', 'longEdge', 'shortEdge']
 /** Auto-detect stops here so a long scanned form cannot flood the document with fields */
 const DETECT_FIELD_CAP = 300
+
+const REDACT_PATTERN_LABELS: Record<RedactPattern, StringKey> = {
+  phone: 'redactPatternPhone',
+  email: 'redactPatternEmail',
+  'credit-card': 'redactPatternCreditCard',
+  ssn: 'redactPatternSsn',
+  date: 'redactPatternDate',
+  iban: 'redactPatternIban',
+}
 
 /** Field names still taken once pending widget removals are applied (a fully removed field frees its name) */
 function liveFieldNames(
@@ -99,13 +123,20 @@ function liveFieldNames(
 import {
   buildFormCatalog,
   documentFormFeatures,
-  hasXfaMarker,
   visibleFormWidgets,
   type FormCatalog,
   type FormField,
   type FormWidget,
 } from './form-catalog'
 import { ImageEditLayer, imageRectKey } from './ImageEditLayer'
+import { AiRegionLayer } from './AiRegionLayer'
+import {
+  regionDisplayRect,
+  regionNeedsPicture,
+  renderRegionPng,
+  textUnderRect,
+  type AiRegion,
+} from './ai/region'
 import { RedactionLayer } from './RedactionLayer'
 import type { LocalRedaction } from './RedactionLayer'
 import type { LocalImageEdit } from './ImageEditLayer'
@@ -118,20 +149,40 @@ import { rowOfVisIdx, spreadRows, stepPage } from './spread'
 import {
   captureViewState,
   captureZoomAnchor,
+  loadLastZoom,
   loadViewState,
+  saveLastZoom,
   saveViewState,
   zoomAnchorY,
 } from './view-state'
 import type { PdfViewState, ZoomAnchor } from './view-state'
 import { LinkLayer } from './LinkLayer'
 import { OutlinePanel } from './OutlinePanel'
+import { CommentsPanel, type CommentEntry } from './CommentsPanel'
+import { ComparePanel } from './ComparePanel'
+import { compareDocuments, type CompareResult, type PageText } from './compare-text'
+import { AttachmentsPanel, type AttachmentRow } from './AttachmentsPanel'
 import type { OutlineNode } from './OutlinePanel'
-import { buildHeadingOutline, remapOutlinePages } from './heading-outline'
-import { filterPageParity, printPdf, type PageParity } from './print'
-import type { PrintDuplex, PrinterInfo } from '../shared/ipc'
+import {
+  buildHeadingOutline,
+  destTop,
+  remapOutlinePages,
+  remapOutlineTree,
+} from './heading-outline'
+import type { PdfEncryptionInput, PdfPermissions } from '../shared/ipc'
+import { mayChangeProtection } from './protection-gate'
+import { MAX_REDACTION_REGIONS, systemFontId } from '../shared/ipc'
+import { usePrintJob } from './usePrintJob'
+import { PrintDialog } from './PrintDialog'
 import { PasswordDialog } from './PasswordDialog'
 import { PropertiesDialog } from './PropertiesDialog'
+import { LinkDialog, type LinkDraft } from './LinkDialog'
 import { CertSignDialog } from './CertSignDialog'
+import { ProtectionDialog } from './ProtectionDialog'
+import { BatesDialog } from './BatesDialog'
+import { buildBatesInserts, type BatesConfig } from './bates'
+import { MeasureScaleDialog } from './MeasureScaleDialog'
+import { formatLength, type MeasureScale } from './measure'
 import { SignaturesDialog, overallSignatureStatus } from './SignaturesDialog'
 import { SignatureDialog, fileToCanvas } from './SignatureDialog'
 import type { SignatureData } from './SignatureDialog'
@@ -144,22 +195,28 @@ import {
 import { StampDialog } from './StampDialog'
 import { buildStamps } from './stamps'
 import type { HeaderFooterConfig, WatermarkConfig } from './stamps'
-import { createSearchIndexCache, searchInIndex } from './search'
-import type { SearchIndex, SearchMatch } from './search'
+import { createSearchIndexCache, findPatternsInIndex, patternMarks, searchInIndex } from './search'
+import { REDACT_PATTERNS } from './redact-patterns'
+import type { RedactPattern } from './redact-patterns'
+import { drawPageOnce } from './render-turns'
+import type { PageEntry, SearchIndex, SearchMatch } from './search'
 import { mapDocFont, type DocFontStyle } from './doc-font'
-import { groupPageBlocks, reflowOverflows, type TextBlock } from './text-block'
+import { groupPageBlocks, type TextBlock } from './text-block'
+import { extractPageRules, type PageRule } from './page-rules'
 import {
+  blockParagraphGaps,
+  blockParagraphs,
+  blockText,
   joinBlockLines,
   mapLineRangeToBlock,
-  measurePt,
+  paragraphGapsFromCommit,
+  paragraphsFromCommit,
   spliceBlockText,
   unifyRadicals,
   wrapText,
 } from './text-wrap'
+import type { BoxParagraph } from './text-wrap'
 import {
-  colorRunsEqual,
-  colorSegments,
-  colorsToRuns,
   decodeStyle,
   encodeStyle,
   mapCharColors,
@@ -171,14 +228,18 @@ import type { CharStyle } from './color-runs'
 import { platformShortcuts } from '@genoffice/i18n'
 import {
   Dropdown,
+  RibbonEdgeScroll,
   aiPanelInitiallyOpen,
   rememberAiPanelOpen,
   useDismissablePopover,
   useRibbonCollapse,
   useAiSidebarEnabled,
+  isCommandKey,
 } from '@genoffice/ui'
 import { useI18n } from './i18n/locale'
+import type { StringKey } from './i18n/locale'
 import { useAutosave } from './useAutosave'
+import { useFontFamilies } from './useFontFamilies'
 import type {
   AnnotDeleteInput,
   DrawingInput,
@@ -192,6 +253,7 @@ import type {
   MarkupType,
   MetadataInput,
   NoteEditInput,
+  OutlineEntryInput,
   PageImageRef,
   PdfConvertFormat,
   PdfSignatureInfo,
@@ -212,19 +274,21 @@ import {
   SIDEBAR_CHROME,
   clampSidebarW,
   loadSidebarW,
-  DOC_OPTS,
   PAPER_SIZES,
-  STROKE_WIDTH,
   NOTE_MARGIN_W,
   parsePageRanges,
 } from './view-config'
 import type { PageSize, FitMode } from './view-config'
 import { useVisibleSet, PdfPage, MarkupOverlay } from './PdfPage'
+import { probePageGeometry } from './page-probe'
+import { loadPdfForView, StaleSourceError } from './open-document'
+import { useIdlePdfCleanup } from './use-idle-cleanup'
 import { PdfThumb, ThumbPendingOverlay } from './PdfThumb'
 import type { ThumbMenu } from './PdfThumb'
 import { SignDropOverlay, signPlaceK, imagePlaceK, staticFormFillPlaceK } from './SignDropOverlay'
 import {
-  EDIT_FONT_BY_ID,
+  editFontCss,
+  editFontLabel,
   measureTextWidth,
   rgbToHex,
   hexToRgb,
@@ -234,10 +298,10 @@ import {
   styleSegCss,
   boldCss,
   boldToken,
-  keyRunsToStyleRuns,
   blockRectKey,
   blockMoveInput,
   editCarriesBlock,
+  mergeTextDraft as mergeTextDraftImpl,
   isBlockEditOf,
   patchPendingEdits,
   resolveTextEdit,
@@ -248,18 +312,32 @@ import {
   textInsertPreviewStyle,
   textEditPreviewParts,
   textEditPreviewContent,
+  repairDraftFromEngine,
   seedDraftColors,
+  draftOwnedEditIds,
+  previewsTextEdit,
   paperCss,
+  resizedEditRect,
   textEraseKey,
   textEraseProbe,
 } from './text-edit-preview'
 import { samplePaperColor } from './paper-sample'
 import type { LocalTextEdit, LocalTextInsert, TextDraft } from './text-edit-preview'
+import {
+  blockSeedLooks,
+  mirrorSegments,
+  seedDisplayLooks,
+  seedLookCss,
+  spliceSeedLooks,
+} from './seed-looks'
+import { buildOcrBakeInserts } from './ocr-bake'
 import { planEditOps, reduceBucket } from './edit-ops'
 import type { Bucket, Op, OpContext, PlanResult } from './edit-ops'
 import { rectsNear } from './edit-state'
+import { installRibbonFit } from './ribbon-fit'
 import type {
   StampConfig,
+  SavedAnnot,
   SavedMarkupAnnot,
   LocalAnnotDelete,
   LocalBlankPage,
@@ -273,16 +351,23 @@ import {
   IconThumbs,
   IconHighlight,
   IconUnderline,
+  IconSquiggly,
   IconStrike,
   IconEditText,
   IconInk,
+  IconEraser,
   IconRect,
   IconEllipse,
   IconArrow,
   IconNote,
+  IconCaret,
+  IconPolygon,
   IconSign,
   IconCertSign,
   IconSignatures,
+  IconProtect,
+  IconBates,
+  IconMeasure,
   IconPreviousField,
   IconNextField,
   IconCompleteForm,
@@ -300,10 +385,10 @@ import {
   IconFieldPreview,
   IconFormCheck,
   IconFormCross,
-  IconExportImg,
   IconConvertPdf,
   IconInsertImage,
   IconEditImage,
+  IconLink,
   IconNight,
   IconSpread,
   IconSinglePage,
@@ -327,7 +412,12 @@ import {
   IconFitWidth,
   IconFitPage,
   IconOutline,
+  IconComments,
+  IconEye,
   IconDrawColor,
+  IconHand,
+  IconAiRegion,
+  IconLineWidth,
   RbCaret,
   IconSearch,
   IconPrint,
@@ -351,11 +441,18 @@ import {
 
 GlobalWorkerOptions.workerSrc = workerUrl
 
+/** How close (display px) a click or the eraser must come to a drawn shape's stroke */
+const ERASE_REACH_PX = 8
+
 const DRAW_TOOLS = [
   { tool: 'ink' as const, icon: IconInk, key: 'drawInk' as const },
+  { tool: 'eraser' as const, icon: IconEraser, key: 'drawEraser' as const },
+  { tool: 'measure' as const, icon: IconMeasure, key: 'drawMeasure' as const },
   { tool: 'rect' as const, icon: IconRect, key: 'drawRect' as const },
   { tool: 'ellipse' as const, icon: IconEllipse, key: 'drawEllipse' as const },
   { tool: 'arrow' as const, icon: IconArrow, key: 'drawArrow' as const },
+  { tool: 'polygon' as const, icon: IconPolygon, key: 'drawPolygon' as const },
+  { tool: 'caret' as const, icon: IconCaret, key: 'drawCaret' as const },
   { tool: 'note' as const, icon: IconNote, key: 'drawNote' as const },
 ]
 
@@ -368,6 +465,24 @@ const RIBBON_TABS = [
   { id: 'view', labelKey: 'ribbonTabView' },
 ] as const
 type RibbonTab = (typeof RIBBON_TABS)[number]['id'] | 'fillForm' | 'formDesign'
+
+/** The file before and after a change written to it at once: snapshots the main process keeps on disk */
+interface WrittenStep {
+  before: string
+  after: string
+}
+interface WrittenSteps {
+  undo: WrittenStep[]
+  redo: WrittenStep[]
+}
+const snapshotsOf = (steps: WrittenSteps): string[] =>
+  [...steps.undo, ...steps.redo].flatMap((step) => [step.before, step.after])
+/** Each step keeps the file twice on disk, as full copies where the file system cannot share them */
+const NO_MATCHES: SearchMatch[] = []
+const MAX_WRITTEN_STEPS = 10
+const STALE_LOAD_RETRIES = 2
+const STALE_LOAD_RETRY_MS = 500
+const STALE_RELOAD_MS = 3000
 
 export default function App() {
   const { lang, t } = useI18n()
@@ -384,6 +499,10 @@ export default function App() {
     'loading',
   )
   const [sizes, setSizes] = useState<PageSize[]>([])
+  /** 1-based pages whose probe failed: they render as error tiles instead of canvases */
+  const [failedPages, setFailedPages] = useState<Set<number>>(new Set())
+  /** the message of a failed open, shown with the placeholder's loadError line */
+  const [openError, setOpenError] = useState<string | null>(null)
   // Blank pages added this session live past the document's pages as virtual original
   // indices (see BlankPageInput); allSizes is the page table every index lookup uses
   const [blankPages, setBlankPages] = useState<LocalBlankPage[]>([])
@@ -414,7 +533,14 @@ export default function App() {
   const [scale, setScale] = useState(1)
   const [currentPage, setCurrentPage] = useState(1)
   const [pageInput, setPageInput] = useState('1')
-  const [sidebar, setSidebar] = useState<'thumbs' | 'outline' | null>('thumbs')
+  const [sidebar, setSidebar] = useState<
+    'thumbs' | 'outline' | 'comments' | 'compare' | 'attachments' | null
+  >('thumbs')
+  const [compareResult, setCompareResult] = useState<CompareResult | null>(null)
+  const [compareName, setCompareName] = useState<string | null>(null)
+  const [compareBusy, setCompareBusy] = useState(false)
+  const [compareSwapped, setCompareSwapped] = useState(false)
+  const compareSidesRef = useRef<{ mine: PageText[]; theirs: PageText[] } | null>(null)
   const [sidebarW, setSidebarW] = useState(loadSidebarW)
   /** raster width for thumbnails — only updated when a drag ends (re-rastering every frame would jank) */
   const [thumbRasterW, setThumbRasterW] = useState(() => loadSidebarW() - SIDEBAR_CHROME)
@@ -469,9 +595,31 @@ export default function App() {
   const [aiPreset, setAiPreset] = useState<{ text: string; nonce: number } | null>(null)
   const [ribbonTab, setRibbonTab] = useState<RibbonTab>('home')
   const [spread, setSpread] = useState<1 | 2>(1)
-  const [nightMode, setNightMode] = useState(false)
+  const themeDark = useUiThemeIsDark()
+  const [nightMode, setNightMode] = useState(() => resolveNightMode(themeDark))
+  useEffect(() => {
+    setNightMode(resolveNightMode(themeDark))
+  }, [themeDark])
+  const toggleNightMode = (): void => {
+    if (themeDark) writeNightModePref(!nightMode)
+    setNightMode(!nightMode)
+  }
   const [outline, setOutline] = useState<OutlineNode[] | null>(null)
   const [outlineGenerated, setOutlineGenerated] = useState(false)
+  /** Edited bookmark tree (user add/rename/delete over the file's own outline).
+   * Only embedded outlines are editable — a generated heading tree is derived.
+   * Entries carry explicit page targets (resolved at edit time through
+   * doc.getPageIndex); a named destination we cannot resolve marks the whole
+   * edit unresolvable and the panel offers no save path for it (fail closed:
+   * the file's own /Outlines stay untouched). */
+  const [pendingOutline, setPendingOutline] = useState<{
+    tree: OutlineEntryInput[] | null
+    unresolvable: boolean
+    /** the tree differs from the file's outline: what Save writes, and what makes the document dirty */
+    edited: boolean
+    /** the pane shows the add / rename / delete affordances */
+    editing: boolean
+  } | null>(null)
   const outlineDocRef = useRef<PDFDocumentProxy | null>(null)
   const [markups, setMarkups] = useState<LocalMarkup[]>([])
   const markupsRef = useRef(markups)
@@ -489,12 +637,14 @@ export default function App() {
   const [savedMarkups, setSavedMarkups] = useState<Map<number, SavedMarkupAnnot[]>>(new Map())
   /** Saved note (Text) comments per original page index, loaded in the same pass */
   const [savedNotes, setSavedNotes] = useState<Map<number, SavedNoteAnnot[]>>(new Map())
+  const [savedShapes, setSavedShapes] = useState<Map<number, SavedShapeAnnot[]>>(new Map())
   /** Active comment thread: its margin card is expanded and linked to its pin */
   const [activeNote, setActiveNote] = useState<{ origIdx: number; rootKey: string } | null>(null)
-  /** OS account name; the default author of new note comments */
+  /** Settings → General user name; the default author of new note comments */
   const [noteAuthor, setNoteAuthor] = useState('')
   useEffect(() => {
     window.pdfApi.getUsername().then(setNoteAuthor, () => {})
+    return window.pdfApi.onUsernameChanged(setNoteAuthor)
   }, [])
   const [highlightColor, setHighlightColor] = useState<[number, number, number]>(
     MARKUP_COLORS.highlight,
@@ -503,10 +653,41 @@ export default function App() {
   const [convertOpen, setConvertOpen] = useState(false)
   const [convertBusy, setConvertBusy] = useState(false)
   const [drawings, setDrawings] = useState<LocalDrawing[]>([])
+  const eraseGestureRef = useRef(0)
   const drawingsRef = useRef(drawings)
   drawingsRef.current = drawings
   const [drawTool, setDrawTool] = useState<DrawTool | null>(null)
+  /** real-world scale for the measure tool; lives in the session only */
+  const measureScaleRef = useRef<MeasureScale | null>(null)
+  const [measureScaleDlg, setMeasureScaleDlg] = useState(false)
+  /** the drawn line waiting for its real length while the scale dialog is open */
+  const pendingMeasureRef = useRef<
+    (Extract<DrawingInput, { kind: 'measure' }> & { pageIndex: number }) | null
+  >(null)
+  /** the drawn line's PDF length, shown as the calibration ruler */
+  const [measureDrawnPts, setMeasureDrawnPts] = useState(0)
+  /** set when the user re-clicks the armed measure tool: the next drawn line
+      re-calibrates instead of measuring */
+  const measureRecalibrateRef = useRef(false)
+  /** one-shot: the deliberate second click disarms the tool while keeping the
+      re-calibration request; the drawTool effect below must not read that
+      transition as a stale flag to clear */
+  const keepMeasureRecalibrateRef = useRef(false)
+  // Any way of leaving the measure tool other than the deliberate second
+  // click — another tool, Esc, entering another edit mode — drops a pending
+  // re-calibration request, so the dialog cannot re-open unexpectedly later.
+  useEffect(() => {
+    if (keepMeasureRecalibrateRef.current) {
+      keepMeasureRecalibrateRef.current = false
+      return
+    }
+    if (drawTool !== 'measure') measureRecalibrateRef.current = false
+  }, [drawTool])
   const [redactions, setRedactions] = useState<LocalRedaction[]>([])
+  const redactionsRef = useRef(redactions)
+  redactionsRef.current = redactions
+  const [redactFindOpen, setRedactFindOpen] = useState(false)
+  const redactFindWrapRef = useRef<HTMLDivElement | null>(null)
   const redactionApplyConfirmedRef = useRef(false)
   const redactionRequestInFlightRef = useRef(false)
   const [redactionCopyInFlight, setRedactionCopyInFlight] = useState(false)
@@ -563,11 +744,26 @@ export default function App() {
     from: [number, number]
     to: [number, number]
   } | null>(null)
+  /** The paragraph box picked as an object by a first click: framed, moved by its
+      border or the arrow keys, removed by Delete; a click on it again edits its text */
+  const [blockSel, setBlockSel] = useState<{ origIdx: number; idx: number } | null>(null)
+  useEffect(() => {
+    if (textDraft || !editTextMode) setBlockSel(null)
+  }, [textDraft, editTextMode])
   /** When a grip drag releases, the browser still synthesizes a click at the drop
       point — which would open an editor for whatever text sits under it. Timestamped
       so a missed click (release outside the window) can't swallow a later real one.
       Shared with the pending-insert drag, whose stray click would pop the selection. */
   const blockDragReleaseAt = useRef(0)
+  /** Handle-drag resize of the picked box: the side whose edge follows the pointer
+      (the opposite edge stays put) and the pointer's client x at press and now */
+  const [blockResize, setBlockResize] = useState<{
+    origIdx: number
+    idx: number
+    side: 'l' | 'r'
+    from: number
+    to: number
+  } | null>(null)
   /** Drag-to-move of a pending inserted text (client-space endpoints, like blockDrag) */
   const [insertDrag, setInsertDrag] = useState<{
     id: string
@@ -597,8 +793,8 @@ export default function App() {
     const key = blockRectKey(block.rect)
     const exact = pageEdits.find((te) => blockRectKey(te.input.rect) === key)
     if (exact) return exact
-    const blockText = joinBlockLines(block.lines.map((l) => l.text)).replace(/\s+/g, '')
-    if (!blockText) return undefined
+    const squashed = blockText(block).replace(/\s+/g, '')
+    if (!squashed) return undefined
     return pageEdits.find((te) => {
       const r = te.input.rect
       const cx = (r[0] + r[2]) / 2
@@ -608,9 +804,16 @@ export default function App() {
         cx <= block.rect[2] &&
         cy >= block.rect[1] &&
         cy <= block.rect[3] &&
-        te.input.oldText.replace(/\s+/g, '') === blockText
+        te.input.oldText.replace(/\s+/g, '') === squashed
       )
     })
+  }
+
+  /** A box's paragraph spacing and drawn paragraphs for its draft geometry (nothing
+      for one paragraph) */
+  const paraGapsOf = (block: TextBlock): { paraGaps?: number[]; paras?: BoxParagraph[] } => {
+    const gaps = blockParagraphGaps(block)
+    return gaps.length > 0 ? { paraGaps: gaps, paras: blockParagraphs(block) } : {}
   }
 
   /** Overlap of two PDF rects as a fraction of the smaller one (0 = disjoint) */
@@ -652,9 +855,13 @@ export default function App() {
   const blockOwnerEdit = (origIdx: number, b: TextBlock): LocalTextEdit | undefined =>
     pendingEditFor(origIdx, b) ?? (b.lines.length === 1 ? blockOverlapEdit(origIdx, b) : undefined)
 
-  /** Where the block currently draws: its rect shifted by any pending move */
+  /** Where the block currently draws: its rect shifted by any pending move, or the
+      box a handle resize gave its pending edit (new width, height down to its text) */
   const blockDrawRect = (origIdx: number, b: TextBlock): [number, number, number, number] => {
-    const mv = blockOwnerEdit(origIdx, b)?.moveBy
+    const owner = blockOwnerEdit(origIdx, b)
+    const resized = owner && resizedEditRect(owner)
+    if (resized) return resized
+    const mv = owner?.moveBy
     return mv ? shiftRect(b.rect, mv) : b.rect
   }
 
@@ -779,6 +986,8 @@ export default function App() {
         /* dropdown simply stays at "original font" */
       })
   }, [])
+  /** Installed families for the font menu: any face the system has can be picked */
+  const fontFamilies = useFontFamilies(textDraft !== null)
   /** Initial caret/selection placement runs once per opened draft; refocusing after a
       style-bar click must keep the caret */
   const draftSelectedRef = useRef(false)
@@ -792,8 +1001,14 @@ export default function App() {
   const [draftColorOpen, setDraftColorOpen] = useState(false)
   /** Colored mirror behind the transparent-text textarea; scroll-synced to it */
   const draftGhostRef = useRef<HTMLDivElement | null>(null)
-  const [drawColor, setDrawColor] = useState<[number, number, number]>(DRAW_COLORS[0]!.rgb)
+  const [drawColor, setDrawColor] = useState<DrawRgb>(() => loadDrawColor(DRAW_COLORS[0]!.rgb))
   const [colorOpen, setColorOpen] = useState(false)
+  const [drawWidth, setDrawWidth] = useState(loadDrawWidth)
+  const [widthOpen, setWidthOpen] = useState(false)
+  useEffect(() => saveDrawColor(drawColor), [drawColor])
+  useEffect(() => saveDrawWidth(drawWidth), [drawWidth])
+  const [handTool, setHandTool] = useState(false)
+  const [pageMenu, setPageMenu] = useState<{ x: number; y: number } | null>(null)
   /** Note just placed with the note tool; its content is typed into a margin draft card */
   const [noteDraft, setNoteDraft] = useState<{ origIdx: number; at: [number, number] } | null>(null)
   /** In-progress rewrite of an existing comment. Hoisted out of the margin card so a
@@ -843,15 +1058,43 @@ export default function App() {
   /** Certificate (digital) signatures found in the file on disk, verified by the main process */
   const [digitalSignatures, setDigitalSignatures] = useState<PdfSignatureInfo[]>([])
   const [certSignDlg, setCertSignDlg] = useState(false)
+  const [batesDlg, setBatesDlg] = useState(false)
   const [signaturesDlg, setSignaturesDlg] = useState(false)
   /** Confirmed signature awaiting placement; when non-null the page enters click-to-place mode */
   const [pendingSign, setPendingSign] = useState<SignatureData | null>(null)
   /** A /Sig widget selected from the form layer; confirmed signatures fit this rect directly. */
   const [signatureTarget, setSignatureTarget] = useState<FormWidget | null>(null)
-  const [exporting, setExporting] = useState(false)
+  const [exporting, setExporting] = useState<'png' | 'jpg' | null>(null)
   const [formCatalog, setFormCatalog] = useState<FormCatalog | null>(null)
   const [formHasXfa, setFormHasXfa] = useState(false)
   const [documentEncrypted, setDocumentEncrypted] = useState(false)
+  /** false until a password-protected document has been opened for editing by the
+      session's own decryptor (pdf.js accepting the password is not the same claim) */
+  const [sessionUnlocked, setSessionUnlocked] = useState(false)
+  /** protection the next save writes; null while the document saves plain */
+  const [encryption, setEncryption] = useState<PdfEncryptionInput | null>(null)
+  /** password of the file on disk (null: it is plain) — a protection change makes it
+      differ from `encryption.userPassword` until the save lands */
+  const diskPasswordRef = useRef<string | null>(null)
+  /** the password the in-flight save is writing: it reaches diskPasswordRef
+      only once that save lands — the file on disk still carries the old one */
+  const pendingDiskPasswordRef = useRef<string | null | undefined>(undefined)
+  const [protectionDlg, setProtectionDlg] = useState(false)
+  /** the protection configuration differs from the file on disk (set, changed or
+      lifted since the last load); cleared by the post-save reload */
+  const [protectionDirty, setProtectionDirty] = useState(false)
+  /** what the file on disk allows this session: the /P limits bind a user
+      password (or the empty one of an owner-only file); the owner's ignore them */
+  const [diskLock, setDiskLock] = useState<{ unlockedAsOwner: boolean; modifying: boolean } | null>(
+    null,
+  )
+  /** embedded files as pdf.js reports them (filename → byte length) */
+  const [savedAttachments, setSavedAttachments] = useState<Map<string, number> | null>(null)
+  const [pendingAttachmentAdds, setPendingAttachmentAdds] = useState<
+    { name: string; bytesBase64: string }[]
+  >([])
+  const [pendingAttachmentRemoves, setPendingAttachmentRemoves] = useState<string[]>([])
+  const savedAttachmentBytesRef = useRef<Map<string, string>>(new Map())
   const [activeFormWidgetId, setActiveFormWidgetId] = useState<string | null>(null)
   const formControlRefs = useRef<Map<string, HTMLElement>>(new Map())
   const [formEdits, setFormEdits] = useState<Map<string, FormValueInput>>(new Map())
@@ -908,7 +1151,19 @@ export default function App() {
     page: number
     lastPage: number
     text: string
+    /** the scope is a region dragged with "Select region for AI" (genoffice#3161) */
+    region?: AiRegion
   } | null>(null)
+  /** "Select region for AI" (genoffice#3161): the next drag on a page becomes the AI scope */
+  const [aiRegionMode, setAiRegionMode] = useState(false)
+  /** the mouseup that ends a region drag must not clear the region it just set */
+  const regionCommitRef = useRef(false)
+  /** the newest region; a slower text/picture read for an older one is dropped */
+  const regionTokenRef = useRef(0)
+  // a drawing tool takes the page over: the region drag must not come back when it ends
+  useEffect(() => {
+    if (drawTool) setAiRegionMode(false)
+  }, [drawTool])
   /** Ask-AI popover opened from the markup bar; the anchor rect is captured at open */
   const [askPop, setAskPop] = useState<{ rect: AskAnchorRect; excerpt: string } | null>(null)
   /** Whole-document saved-annotation counts per original page for the AI context.
@@ -963,11 +1218,45 @@ export default function App() {
   const savedOnceRef = useRef(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
-  const [searchMatches, setSearchMatches] = useState<SearchMatch[]>([])
+  const [searchMatchCase, setSearchMatchCase] = useState(false)
+  const [searchWholeWord, setSearchWholeWord] = useState(false)
+  /** The matches together with what they answer (the query with its options, and the index
+      they were run on), so the two cannot disagree; null when there are none to show */
+  const [searchResult, setSearchResult] = useState<{
+    key: string
+    index: unknown
+    matches: SearchMatch[]
+  } | null>(null)
+  const searchMatches = searchResult?.matches ?? NO_MATCHES
   const [searchCur, setSearchCur] = useState(0)
-  const [printing, setPrinting] = useState(false)
+  /** A search has been running for more than a moment: a document's first search reads every page */
+  const [searchReading, setSearchReading] = useState(false)
   const [undoStack, setUndoStack] = useState<EditSnapshot[]>([])
   const [redoStack, setRedoStack] = useState<EditSnapshot[]>([])
+  /** The file around each change written to it at once (Replace pages, Page size, Crop, Insert
+      PDF): Undo with no pending edit left writes it back as it was, Redo as the change left it */
+  const writtenRef = useRef<WrittenSteps>({ undo: [], redo: [] })
+  /** Their counts, for the Undo and Redo buttons */
+  const [written, setWrittenCounts] = useState({ undo: 0, redo: 0 })
+  /** Snapshots no step holds any more, not yet dropped */
+  const unheldSnapshotsRef = useRef(new Set<string>())
+  /** Written steps between their reload, which empties the steps, and putting the history back */
+  const stepReloadsRef = useRef(0)
+  /** How many reloads have emptied the steps: a step expects one, its own */
+  const writtenClearsRef = useRef(0)
+  /** `settled: false` while a step's reload has emptied the steps */
+  const setWritten = (steps: WrittenSteps, settled = true) => {
+    const unheld = unheldSnapshotsRef.current
+    for (const snapshot of snapshotsOf(writtenRef.current)) unheld.add(snapshot)
+    for (const snapshot of snapshotsOf(steps)) unheld.delete(snapshot)
+    if (settled && unheld.size > 0) {
+      void window.pdfApi.dropSnapshots([...unheld])
+      unheld.clear()
+    }
+    writtenRef.current = steps
+    setWrittenCounts({ undo: steps.undo.length, redo: steps.redo.length })
+  }
+  const writtenStepBusyRef = useRef(false)
   const [pwInput, setPwInput] = useState('')
   const [pwWrong, setPwWrong] = useState(false)
   const [extractDlg, setExtractDlg] = useState(false)
@@ -986,16 +1275,6 @@ export default function App() {
   const [replaceInvalid, setReplaceInvalid] = useState(false)
   const [pageSizeDlg, setPageSizeDlg] = useState(false)
   const [splitPagesDlg, setSplitPagesDlg] = useState(false)
-  const [printDlg, setPrintDlg] = useState(false)
-  const [printMode, setPrintMode] = useState<'all' | 'current' | 'custom'>('all')
-  const [printInput, setPrintInput] = useState('')
-  const [printInvalid, setPrintInvalid] = useState(false)
-  const [printParity, setPrintParity] = useState<PageParity>('all')
-  const [printers, setPrinters] = useState<PrinterInfo[]>([])
-  const [printDevice, setPrintDevice] = useState(IS_MAC ? PRINT_SYSTEM_DIALOG : '')
-  const [printCopies, setPrintCopies] = useState(1)
-  const [printCollate, setPrintCollate] = useState(true)
-  const [printDuplex, setPrintDuplex] = useState<PrintDuplex>('simplex')
   /** Page-crop dialog: rendered page bitmap + which page it shows */
   const [pageCropDlg, setPageCropDlg] = useState<{ png: string; origIdx: number } | null>(null)
   const [cropAllPages, setCropAllPages] = useState(false)
@@ -1016,12 +1295,59 @@ export default function App() {
   const [ocrPages, setOcrPages] = useState<Map<number, OcrPageData>>(new Map())
   /** One text extraction per loaded document, shared by search, paragraph boxes,
       the AI tools and the auto-OCR pass */
-  const [searchIndexCache] = useState(createSearchIndexCache)
+  /** the file a document was read from, as it was then */
+  const docSourceRef = useRef<{
+    doc: PDFDocumentProxy
+    /** shared with the document's own transport; a rename writes the new path here */
+    origin: { path: string }
+    fileSize: number
+    mtimeMs: number
+  } | null>(null)
+  const [searchIndexCache] = useState(() =>
+    createSearchIndexCache(async (shown) => {
+      const source = docSourceRef.current
+      if (source?.doc !== shown) return null
+      // The file is another one by now: its text is not the text of the pages on
+      // screen. This build fails, and the shown document learns of it here, since
+      // its own transport only notices on its next read.
+      const refuse = (): never => {
+        void task.destroy()
+        staleSourceRef.current(shown)
+        throw new StaleSourceError()
+      }
+      let stale = false
+      const { task, fileSize, mtimeMs } = await loadPdfForView(
+        window.pdfApi,
+        () => source.origin.path,
+        passwordRef.current,
+        () => {
+          stale = true
+          void task.destroy()
+        },
+      )
+      // destroying the task rejects its promise whether or not anyone awaits it
+      task.promise.catch(() => undefined)
+      if (fileSize !== source.fileSize || mtimeMs !== source.mtimeMs) refuse()
+      try {
+        const doc = await task.promise
+        return { doc, close: () => task.destroy() }
+      } catch {
+        if (stale) refuse()
+        void task.destroy()
+        return null
+      }
+    }),
+  )
   /** In-flight auto-OCR pass, so its toast can stop it */
   const ocrAbortRef = useRef<AbortController | null>(null)
   /** Auto-OCR progress: `stop: null` while the pass runs (the toast offers Stop),
       then the reason it ended, for the cap and a user cancel alike. `pending` is
       the queue a capped pass can be continued over. */
+  /** A pass is in flight: the Recognize command must not start a second one
+      over the same controller. */
+  const [ocrRunning, setOcrRunning] = useState(false)
+  /** Recognize text was run by hand: its text layer is a change the user asked for */
+  const [ocrKeep, setOcrKeep] = useState(false)
   const [ocrRun, setOcrRun] = useState<{
     done: number
     total: number
@@ -1078,6 +1404,20 @@ export default function App() {
   /** Latest geometry for async pipelines that must not rebind on rotation (OCR) */
   const pageGeomRef = useRef(pageGeom)
   pageGeomRef.current = pageGeom
+  /** the auto-OCR's words as white text inserts: baked into every save while the
+      recognition data is in the session (the post-save reload finds a text layer,
+      so the pass never re-runs and the bake never doubles) */
+  const ocrBakeInserts = useMemo(() => {
+    const out: LocalTextInsert[] = []
+    for (const [origIdx, data] of ocrPages) {
+      const geom = pageGeomRef.current(origIdx)
+      if (!geom) continue
+      for (const input of buildOcrBakeInserts(origIdx, data.words, geom)) {
+        out.push({ id: `ocr-bake-${origIdx}-${out.length}`, input })
+      }
+    }
+    return out
+  }, [ocrPages])
   /** Current original page index, readable without rebinding the OCR pass on scroll */
   const currentOrigIdxRef = useRef(0)
   currentOrigIdxRef.current = visList[currentPage - 1] ?? 0
@@ -1094,6 +1434,7 @@ export default function App() {
     '800px 0px',
     status === 'ready',
   )
+  useIdlePdfCleanup(doc, `${[...visibleRows].join(',')}@${scale}`)
   const { visible: visibleThumbs, setItemRef: setThumbRef } = useVisibleSet(
     thumbsRef,
     pageCount,
@@ -1141,18 +1482,29 @@ export default function App() {
     [],
   )
 
-  const loadDoc = useCallback(
+  const pageSurveyRef = useRef<{
+    doc: PDFDocumentProxy
+    survey: Promise<{ sparse: number[]; widgets: number[] } | null>
+  } | null>(null)
+  const staleSourceRef = useRef<(staleDoc: PDFDocumentProxy) => void>(() => undefined)
+  const loadsInFlightRef = useRef(0)
+  const staleReloadRef = useRef<{
+    doc: PDFDocumentProxy | null
+    idle: () => boolean
+    run: () => Promise<void>
+  } | null>(null)
+  const loadDocNow = useCallback(
     async (
       path: string,
       previous: PDFDocumentProxy | null,
       saved?: SavedSnapshot,
       waitForPageNos: number[] = [],
     ) => {
-      const data = await window.pdfApi.readFile(path)
-      const bytes = new Uint8Array(data)
-      setFormHasXfa(hasXfaMarker(bytes))
       if (!saved) {
         setFormCatalog(null)
+        setSavedAttachments(null)
+        setPendingAttachmentAdds([])
+        setPendingAttachmentRemoves([])
         setSavedStaticFormFills([])
         setActiveFormWidgetId(null)
         formControlRefs.current.clear()
@@ -1164,14 +1516,36 @@ export default function App() {
         setSelectedFormFieldId(null)
         setFreshFormFieldId(null)
       }
-      const task = getDocument({
-        data: bytes,
-        password: passwordRef.current,
-        ...DOC_OPTS,
-      })
+      // Until the document is adopted nobody else reloads it: a file replaced
+      // mid-load fails this load (PDF.js would wait for its ranges forever) and
+      // loadDoc starts over
+      const source: { adopted: PDFDocumentProxy | null; stale: boolean } = {
+        adopted: null,
+        stale: false,
+      }
+      const origin = { path }
+      let failStale: (error: Error) => void = () => undefined
+      const staleLoad = new Promise<never>((_, reject) => (failStale = reject))
+      staleLoad.catch(() => undefined)
+      const live = <T,>(step: Promise<T>): Promise<T> => Promise.race([step, staleLoad])
+      const {
+        task,
+        fileSize: sourceSize,
+        mtimeMs: sourceMtimeMs,
+      } = await loadPdfForView(
+        window.pdfApi,
+        () => origin.path,
+        passwordRef.current,
+        () => {
+          if (source.adopted) return staleSourceRef.current(source.adopted)
+          source.stale = true
+          failStale(new StaleSourceError())
+          void task.destroy()
+        },
+      )
       let loaded: PDFDocumentProxy
       try {
-        loaded = await task.promise
+        loaded = await live(task.promise)
       } catch (err) {
         // a failed open (wrong password, corrupt file) leaves the rejected task
         // holding the file bytes and its worker: retire it before surfacing
@@ -1183,7 +1557,7 @@ export default function App() {
       const origins: [number, number][] = []
       const userUnits: number[] = []
       try {
-        const metadata = await loaded.getMetadata()
+        const metadata = await live(loaded.getMetadata())
         const documentInfo = metadata.info as {
           EncryptFilterName?: string | null
           IsXFAPresent?: boolean
@@ -1198,18 +1572,65 @@ export default function App() {
           subject: documentInfo.Subject ?? '',
           keywords: documentInfo.Keywords ?? '',
         })
-        const formFeatures = documentFormFeatures(documentInfo, bytes)
+        const formFeatures = documentFormFeatures(
+          documentInfo,
+          documentInfo.IsXFAPresent === true ||
+            (await window.pdfApi.fileHasXfaMarker(path).catch(() => false)),
+        )
         setFormHasXfa(formFeatures.hasXfa)
         setDocumentEncrypted(formFeatures.encrypted)
-        for (let i = 1; i <= loaded.numPages; i++) {
-          const page = await loaded.getPage(i)
-          // Unrotated size; display size is derived by geom from the total rotation
-          const vp = page.getViewport({ scale: 1, rotation: 0 })
-          all.push({ width: vp.width, height: vp.height })
-          rots.push(page.rotate ?? 0)
-          origins.push([page.view[0]!, page.view[1]!])
-          userUnits.push(page.userUnit ?? 1)
+        if (formFeatures.encrypted) {
+          // pdf.js already accepted this password for rendering; the session's own
+          // handler must accept it too before the document counts as editable
+          const password = passwordRef.current ?? ''
+          const outcome = await window.pdfApi.checkPdfPassword(path, password)
+          if (outcome.ok) {
+            setEncryption({
+              userPassword: password,
+              ownerPassword: password,
+              permissions: outcome.permissions,
+            })
+            setSessionUnlocked(true)
+            setDiskLock({
+              unlockedAsOwner: outcome.unlockedAs === 'owner',
+              modifying: outcome.permissions.modifying,
+            })
+          } else {
+            setEncryption(null)
+            setSessionUnlocked(false)
+            setDiskLock(null)
+          }
+          diskPasswordRef.current = password
+        } else {
+          setEncryption(null)
+          setSessionUnlocked(false)
+          setDiskLock(null)
+          diskPasswordRef.current = null
         }
+        setProtectionDirty(false)
+        const probe = await live(probePageGeometry(loaded))
+        for (const geo of probe.pages) {
+          all.push({ width: geo.width, height: geo.height })
+          rots.push(geo.rotate)
+          origins.push(geo.origin)
+          userUnits.push(geo.userUnit)
+        }
+        // A page that cannot be probed no longer destroys the document: the
+        // tile renders as an error placeholder and the rest of the book opens
+        // (genoffice#2366 — one broken page deep in a large file used to blank
+        // the whole viewer with the reason only in the console)
+        if (probe.failures.length > 0) {
+          setFailedPages(new Set(probe.failures.map((f) => f.page)))
+          showNotice(
+            t('pdfPagesFailed', {
+              count: probe.failures.length,
+              detail: probe.failures
+                .slice(0, 3)
+                .map((f) => `#${f.page} ${f.message}`)
+                .join(', '),
+            }),
+          )
+        } else setFailedPages(new Set())
       } catch (err) {
         // getMetadata/page probing failed after the document resolved but before
         // setDoc adopted it: destroy the half-open document (pdfjs-dist 6.x
@@ -1218,9 +1639,36 @@ export default function App() {
         void loaded.loadingTask.destroy()
         throw err
       }
+      void loaded
+        .getAttachments()
+        .then(async (all) => {
+          const map = new Map<string, number>()
+          const bytes = new Map<string, string>()
+          for (const [name, file] of all ?? new Map()) {
+            // v6 ships metadata here and the bytes over getAttachmentContent(id)
+            const content = file.content ?? (await loaded.getAttachmentContent(name))
+            map.set(name, content?.byteLength ?? 0)
+            // String.fromCharCode spread chokes on huge files; chunks keep the stack flat
+            if (content) {
+              let text = ''
+              for (let i = 0; i < content.length; i += 0x8000) {
+                text += String.fromCharCode(...content.subarray(i, i + 0x8000))
+              }
+              bytes.set(name, window.btoa(text))
+            }
+          }
+          savedAttachmentBytesRef.current = bytes
+          setSavedAttachments(map)
+        })
+        .catch(() => setSavedAttachments(new Map()))
+      setPendingAttachmentAdds([])
+      setPendingAttachmentRemoves([])
       try {
-        setFormCatalog(await buildFormCatalog(loaded))
-      } catch {
+        const survey = window.pdfApi.surveyPages(path).catch(() => null)
+        pageSurveyRef.current = { doc: loaded, survey }
+        setFormCatalog(await live(buildFormCatalog(loaded, (await survey)?.widgets)))
+      } catch (err) {
+        if (err instanceof StaleSourceError) throw err
         setFormCatalog({
           widgets: [],
           fields: new Map(),
@@ -1233,6 +1681,9 @@ export default function App() {
       } catch {
         setSavedStaticFormFills([])
       }
+      // steps that are not raced against it may have been under way when it went
+      // stale; nothing below waits, so the geometry is only ever set with its document
+      if (source.stale) throw new StaleSourceError()
       setSizes(all)
       setPageOrigins(origins)
       setPageUserUnits(userUnits)
@@ -1256,6 +1707,13 @@ export default function App() {
           postSaveRenderWaitRef.current = wait
           if (wait.pending.size === 0) wait.finish()
         })
+      }
+      source.adopted = loaded
+      docSourceRef.current = {
+        doc: loaded,
+        origin,
+        fileSize: sourceSize,
+        mtimeMs: sourceMtimeMs,
       }
       setDoc(loaded)
       if (renderedPages) await renderedPages
@@ -1409,6 +1867,17 @@ export default function App() {
         // it is in the file now, a new object means the user changed it during the save
         setStampCfg((prev) => (prev === saved.stampCfg ? null : prev))
         setMetadata((prev) => (prev === saved.metadata ? null : prev))
+        // The tree this save wrote is in the file now: an open editing session keeps it
+        // as its clean base, a committed one is done. The save may have deleted or
+        // reordered pages, so the tree's page indices are the ones from before it —
+        // re-point them at the pages the file has now.
+        setPendingOutline((prev) =>
+          prev && saved.outline !== null && prev.tree === saved.outline
+            ? prev.editing
+              ? { ...prev, edited: false, tree: remapOutlineTree(prev.tree ?? [], remap) }
+              : null
+            : prev,
+        )
         setFormEdits((prev) => {
           const next = new Map<string, FormValueInput>()
           for (const [k, v] of prev) if (saved.formEdits.get(k) !== v) next.set(k, v)
@@ -1449,17 +1918,20 @@ export default function App() {
           return mapped.every((n, i) => n === i) ? null : mapped
         })
       }
-      setFileSize(data.byteLength)
+      setFileSize(sourceSize)
       setSelected(null)
       setDeleteToast(false)
       setUndoStack([])
       setRedoStack([])
+      writtenClearsRef.current += 1
+      setWritten({ undo: [], redo: [] }, stepReloadsRef.current === 0)
       outlineDocRef.current = loaded
       // A save-reload keeps the current tree (page indices already remapped
       // above) visible while headings rescan
       if (!saved) {
         setOutline(null)
         setOutlineGenerated(false)
+        setPendingOutline(null)
       }
       void loaded
         .getOutline()
@@ -1482,11 +1954,37 @@ export default function App() {
     },
     [],
   )
+  const loadDoc = useCallback(
+    async (...args: Parameters<typeof loadDocNow>) => {
+      loadsInFlightRef.current += 1
+      try {
+        for (let retries = STALE_LOAD_RETRIES; ; retries--) {
+          try {
+            return await loadDocNow(...args)
+          } catch (err) {
+            if (!(err instanceof StaleSourceError) || retries === 0) throw err
+            await new Promise((resolve) => window.setTimeout(resolve, STALE_LOAD_RETRY_MS))
+          }
+        }
+      } finally {
+        loadsInFlightRef.current -= 1
+      }
+    },
+    [loadDocNow],
+  )
+
+  /** A fit mode is recomputed at 'ready'; a custom zoom must be in place before it so
+   *  the initial fit-width recompute does not take over */
+  const applyOpeningZoom = useCallback((zoom: { scale: number; fitMode: FitMode }) => {
+    fitModeRef.current = zoom.fitMode
+    if (zoom.fitMode === null) setScale(Math.min(MAX_SCALE, Math.max(MIN_SCALE, zoom.scale)))
+  }, [])
 
   const openPath = useCallback(
     async (path: string) => {
       try {
         setFilePath(path)
+        setOpenError(null)
         // A newly opened file starts outside the autosave gate
         savedOnceRef.current = false
         await loadDoc(path, null)
@@ -1496,13 +1994,28 @@ export default function App() {
         const savedView = loadViewState(path)
         if (savedView) {
           pendingViewRestoreRef.current = savedView
-          fitModeRef.current = savedView.fitMode
-          if (savedView.fitMode === null)
-            setScale(Math.min(MAX_SCALE, Math.max(MIN_SCALE, savedView.scale)))
+          applyOpeningZoom(savedView)
+        } else {
+          const pref = await window.pdfApi.getDefaultZoom().catch(() => 'width' as const)
+          const zoom = pref === 'last' ? loadLastZoom() : null
+          applyOpeningZoom(zoom ?? { scale: 1, fitMode: pref === 'page' ? 'page' : 'width' })
         }
         setStatus('ready')
       } catch (err) {
         if ((err as Error | null)?.name === 'PasswordException') {
+          // a certificate-encrypted document has no password to type: pdf.js
+          // reports it like a password failure, and the answer has to name the
+          // real reason instead of looping the prompt
+          try {
+            const probe = await window.pdfApi.checkPdfPassword(path, '')
+            if (!probe.ok && probe.reason === 'certificate-encryption') {
+              showNotice(t('pwCertEncrypted'))
+              setStatus('error')
+              return
+            }
+          } catch {
+            /* classification is best-effort: the prompt still works without it */
+          }
           // like docs: a failed attempt clears the field alongside the error
           setPwWrong(passwordRef.current !== undefined)
           setPwInput('')
@@ -1510,10 +2023,11 @@ export default function App() {
           return
         }
         console.error('[pdf] open failed:', err)
+        setOpenError(err instanceof Error ? err.message : String(err))
         setStatus('error')
       }
     },
-    [loadDoc],
+    [loadDoc, applyOpeningZoom],
   )
 
   useEffect(() => {
@@ -1527,8 +2041,19 @@ export default function App() {
     })()
   }, [openPath])
 
-  /** pdf-lib cannot write encrypted files, including owner-protected files that open without a password. */
-  const readOnly = status === 'ready' && (passwordRef.current !== undefined || documentEncrypted)
+  /** Editable once the session can both read and write the document: password-opened
+      files count after our own decryptor accepted them (the save pipeline re-reads the
+      protected bytes from disk, which pdf-lib alone cannot). A session holding only
+      the user password — or the empty one of an owner-only file — is additionally
+      bound by the /P the file carries: modifying denied means read-only. */
+  const readOnly =
+    status === 'ready' &&
+    documentEncrypted &&
+    (!sessionUnlocked || (diskLock !== null && !diskLock.unlockedAsOwner && !diskLock.modifying))
+  /** Only the owner password may change or lift protection: a user-password
+      session, even one allowed to modify the content, must not be able to strip
+      the owner's password. A plain document has no protection to lose. */
+  const protectionEditable = mayChangeProtection(readOnly, diskLock)
 
   useEffect(() => {
     if (
@@ -1713,6 +2238,7 @@ export default function App() {
           fitMode: fitModeRef.current,
         }),
       )
+      saveLastZoom({ scale, fitMode: fitModeRef.current })
     }
     const schedule = () => {
       window.clearTimeout(timer)
@@ -1964,10 +2490,21 @@ export default function App() {
     rotations.size > 0 ||
     deleted.size > 0 ||
     order !== null ||
-    metadata !== null
+    metadata !== null ||
+    protectionDirty ||
+    (pendingOutline?.edited ?? false) ||
+    pendingAttachmentAdds.length > 0 ||
+    pendingAttachmentRemoves.length > 0
+  // The automatic pass's pending OCR bake deliberately stays out of dirty: a scan
+  // the user only opened to read must not show the modified marker, prompt on
+  // close or feed the save-in-flight plumbing. The bake still rides the save
+  // request (anythingToSave keeps it), so an explicit ⌘S writes it — a user action —
+  // and everything the reader does afterwards sees a text layer. Recognize text
+  // run by hand is such an action too, so its layer counts as unsaved.
   const ordinaryDirty = dirtyBesidesFormFields || formFields.length > 0
   const savableDirty = dirtyBesidesFormFields || savableFormFields.length > 0
-  const dirty = redactions.length > 0 || ordinaryDirty
+  const dirty =
+    redactions.length > 0 || ordinaryDirty || (ocrKeep && !readOnly && ocrBakeInserts.length > 0)
 
   // Mirror dirty state to the main process (close-tab/close-window guard)
   useEffect(() => {
@@ -2024,6 +2561,7 @@ export default function App() {
     const snap = snapshot()
     setUndoStack((prev) => [...prev.slice(-49), snap])
     setRedoStack([])
+    if (writtenRef.current.redo.length > 0) setWritten({ ...writtenRef.current, redo: [] })
   }
 
   const newId = () => `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
@@ -2151,8 +2689,10 @@ export default function App() {
           input: e.input,
           cover: e.cover,
           moveBy: e.moveBy,
+          boxWidth: e.boxWidth,
           baseInk: e.baseInk,
           baseFont: e.baseFont,
+          baseLooks: e.baseLooks,
           paper: e.paper,
         })),
     ]
@@ -2208,7 +2748,7 @@ export default function App() {
 
   const undo = () => {
     const top = undoStack[undoStack.length - 1]
-    if (!top) return
+    if (!top) return void stepWritten('undo')
     // Taken before applySnapshot rewrites the refs; the updater may run after it
     const cur = snapshot()
     setRedoStack((r) => [...r, cur])
@@ -2219,7 +2759,7 @@ export default function App() {
 
   const redo = () => {
     const top = redoStack[redoStack.length - 1]
-    if (!top) return
+    if (!top) return void stepWritten('redo')
     const cur = snapshot()
     setUndoStack((u) => [...u, cur])
     setRedoStack((r) => r.slice(0, -1))
@@ -2239,6 +2779,17 @@ export default function App() {
     return base.then((idx) => idx.map((entry, i) => ocrPages.get(i)?.entry ?? entry))
   }, [doc, ocrPages, searchIndexCache])
 
+  const getPageEntry = useCallback(
+    (origIdx: number): Promise<PageEntry | undefined> | null => {
+      if (!doc) return null
+      const recognized = ocrPages.get(origIdx)?.entry
+      if (recognized) return Promise.resolve(recognized)
+      if (origIdx < 0 || origIdx >= doc.numPages) return Promise.resolve(undefined)
+      return searchIndexCache.page(doc, origIdx)
+    },
+    [doc, ocrPages, searchIndexCache],
+  )
+
   // Auto-OCR for scanned pages (issue #119): once the base index shows pages with
   // no extractable text, recognize them sequentially in the background, starting
   // at the current page. Boxes are stored in PDF space, so later zooms/rotations
@@ -2254,12 +2805,21 @@ export default function App() {
       keeps the toast's Stop working on the resumed pass. A signal torn down in
       between (the document or its page count changed) is already aborted and
       would cancel the pass on its first check, so a fresh one replaces it. */
+  // showNotice is defined further down; the manual-OCR notice goes through the
+  // ref so the pass callback can sit above it
+  const showNoticeRef = useRef<(msg: string) => void>(() => undefined)
+  const readOnlyRef = useRef(readOnly)
+  readOnlyRef.current = readOnly
   const startOcrPass = useCallback(
-    (pending: number[] | null, doneBefore = 0) => {
+    (pending: number[] | null, doneBefore = 0, manualLimit?: number) => {
       if (!doc) return
       const live = ocrAbortRef.current
       const controller = live && !live.signal.aborted ? live : new AbortController()
       ocrAbortRef.current = controller
+      // a run asked for by hand ends in a notice of its own: the previous one
+      // would sit next to this run's progress and read as its result
+      if (manualLimit !== undefined) setNotice(null)
+      setOcrRunning(true)
       setOcrRun((prev) => ({
         done: doneBefore,
         total: prev?.total ?? 0,
@@ -2272,8 +2832,16 @@ export default function App() {
           result = await runAutoOcr({
             doc,
             cache: searchIndexCache,
+            // the automatic pass looks at the pages the survey points to; asked for
+            // by hand, every page's text is read, which misses no scan
+            candidates: async () =>
+              (manualLimit === undefined &&
+                pageSurveyRef.current?.doc === doc &&
+                (await pageSurveyRef.current.survey)?.sparse) ||
+              null,
             fromPage: () => currentOrigIdxRef.current,
             ...(pending === null ? {} : { pending }),
+            ...(manualLimit === undefined ? {} : { limit: manualLimit }),
             signal: controller.signal,
             geom: (origIdx) => pageGeomRef.current(origIdx),
             render: renderPageForOcr,
@@ -2286,8 +2854,25 @@ export default function App() {
           // the document is gone or unreadable: nothing left to recognize
         }
         if (ocrAbortRef.current !== controller) return // a newer pass took over
+        // A manual trigger says what it did; the state still unwinds below, or the
+        // disabled button and the toast would stick until the document reloads
+        if (manualLimit !== undefined && result) {
+          if (result.done > 0) setOcrKeep(true)
+          if (result.stop === 'noEngine') showNoticeRef.current(t('ocrUnavailable'))
+          else if (result.total === 0) showNoticeRef.current(t('ocrNothing'))
+          else if (result.stop === 'complete')
+            showNoticeRef.current(
+              result.done > 0
+                ? t(readOnlyRef.current ? 'ocrDoneReadOnly' : 'ocrDone', {
+                    done: result.done,
+                    total: result.total,
+                  })
+                : t('ocrNoText'),
+            )
+        }
         // A finished pass and a platform without an OCR engine are not worth a
         // toast; a cap or a user cancel is, and it says how far the pass got
+        setOcrRunning(false)
         setOcrRun(
           result && (result.stop === 'cap' || result.stop === 'cancelled')
             ? {
@@ -2309,7 +2894,10 @@ export default function App() {
 
   useEffect(() => {
     setOcrPages(new Map())
+    setOcrKeep(false)
     setOcrRun(null)
+    // the pass torn down below returns without unwinding; Recognize would stay greyed out
+    setOcrRunning(false)
     if (!doc || sizes.length !== doc.numPages) return
     startOcrPass(null)
     return () => {
@@ -2323,6 +2911,7 @@ export default function App() {
   useEffect(() => {
     setPageBlocks(new Map())
     setDocFonts(new Map())
+    setBlockSel(null)
     clearBlockHover()
     // The line affordance is just as stale after a reload (it hangs at the last
     // pre-save pointer position until the next mousemove)
@@ -2338,15 +2927,25 @@ export default function App() {
     for (const r of visibleRows)
       for (const i of rows[r] ?? []) if (!pageBlocks.has(i)) missing.push(i)
     if (missing.length === 0) return
-    const index = getSearchIndex()
-    if (!index) return
+    const index = Promise.all(missing.map((i) => getPageEntry(i)))
     let stale = false
-    void index.then((entries) => {
+    void index.then(async (entries) => {
+      if (stale) return
+      // A table's row rules separate the lines on either side of them into boxes
+      // of their own; a page whose operator list cannot be read clusters without
+      const rulesOf = async (i: number): Promise<PageRule[]> => {
+        try {
+          return await extractPageRules(await doc.getPage(i + 1))
+        } catch {
+          return []
+        }
+      }
+      const pageRules = await Promise.all(missing.map((i) => rulesOf(i)))
       if (stale) return
       const grouped = new Map<number, TextBlock[]>()
-      for (const i of missing) {
-        const entry = entries[i]
-        grouped.set(i, entry ? groupPageBlocks(entry) : [])
+      for (const [k, i] of missing.entries()) {
+        const entry = entries[k]
+        grouped.set(i, entry ? groupPageBlocks(entry, pageRules[k]) : [])
       }
       setPageBlocks((prev) => {
         const next = new Map(prev)
@@ -2361,12 +2960,13 @@ export default function App() {
     return () => {
       stale = true
     }
-  }, [editTextMode, readOnly, doc, visibleRows, rows, pageBlocks, getSearchIndex])
+  }, [editTextMode, readOnly, doc, visibleRows, rows, pageBlocks, getPageEntry])
 
   /** Saved markup/note annotations are keyed to the loaded doc; drop them on save-reload */
   useEffect(() => {
     setSavedMarkups(new Map())
     setSavedNotes(new Map())
+    setSavedShapes(new Map())
     setActiveNote(null)
     setNoteDraft(null)
   }, [doc])
@@ -2385,14 +2985,17 @@ export default function App() {
     void (async () => {
       const markupEntries: [number, SavedMarkupAnnot[]][] = []
       const noteEntries: [number, SavedNoteAnnot[]][] = []
+      const shapeEntries: [number, SavedShapeAnnot[]][] = []
       for (const origIdx of missing) {
-        const { markups: markupList, notes: noteList } = await loadSavedAnnots(doc, origIdx)
-        markupEntries.push([origIdx, markupList])
-        noteEntries.push([origIdx, noteList])
+        const loaded = await loadSavedAnnots(doc, origIdx)
+        markupEntries.push([origIdx, loaded.markups])
+        noteEntries.push([origIdx, loaded.notes])
+        shapeEntries.push([origIdx, loaded.shapes])
       }
       if (!stale) {
         setSavedMarkups((prev) => new Map([...prev, ...markupEntries]))
         setSavedNotes((prev) => new Map([...prev, ...noteEntries]))
+        setSavedShapes((prev) => new Map([...prev, ...shapeEntries]))
       }
     })()
     return () => {
@@ -2400,25 +3003,49 @@ export default function App() {
     }
   }, [doc, visibleRows, rows, savedMarkups])
 
+  const searchKey = JSON.stringify([searchQuery.trim(), searchMatchCase, searchWholeWord])
   useEffect(() => {
     if (!searchOpen || !searchQuery.trim()) {
-      setSearchMatches([])
+      setSearchResult(null)
       setSearchCur(0)
+      setSearchReading(false)
       return
     }
     let cancelled = false
+    let shown: number | undefined
     const timer = setTimeout(() => {
-      void getSearchIndex()?.then((idx) => {
-        if (cancelled) return
-        setSearchMatches(searchInIndex(idx, searchQuery.trim()))
-        setSearchCur(0)
-      })
+      const index = getSearchIndex()
+      if (!index) return
+      // an index already built answers before this fires
+      shown = window.setTimeout(() => setSearchReading(true), 250)
+      void index
+        .then((idx) => {
+          if (cancelled) return
+          setSearchResult({
+            key: searchKey,
+            index: getSearchIndex,
+            matches: searchInIndex(idx, searchQuery.trim(), {
+              matchCase: searchMatchCase,
+              wholeWord: searchWholeWord,
+            }),
+          })
+          setSearchCur(0)
+        })
+        // a document that cannot be read leaves the query unanswered: nothing is claimed
+        .catch(() => undefined)
+        .finally(() => {
+          window.clearTimeout(shown)
+          if (!cancelled) setSearchReading(false)
+        })
     }, 200)
     return () => {
       cancelled = true
       clearTimeout(timer)
+      window.clearTimeout(shown)
     }
-  }, [searchOpen, searchQuery, getSearchIndex])
+  }, [searchOpen, searchQuery, searchMatchCase, searchWholeWord, searchKey, getSearchIndex])
+  /** The matches on hand are those of the query in the box, not of an earlier one or another index */
+  const searchIsAnswered = searchResult?.key === searchKey && searchResult.index === getSearchIndex
 
   /** Pages with unsaved deletion are excluded from match navigation */
   const activeMatches = useMemo(
@@ -2483,8 +3110,54 @@ export default function App() {
     return quads.size > 0 ? quads : null
   }
 
+  /**
+   * A region dragged with "Select region for AI" becomes the AI scope: the text
+   * inside it from the page's text (or OCR) index, and a picture of it when it
+   * holds no text (a scanned area, a figure). The mode ends with the drag.
+   */
+  const commitAiRegion = (origIdx: number, rect: [number, number, number, number]) => {
+    regionCommitRef.current = true
+    window.setTimeout(() => {
+      regionCommitRef.current = false
+    }, 100)
+    setAiRegionMode(false)
+    setSelPopup(null)
+    window.getSelection()?.removeAllRanges()
+    const geom = pageGeom(origIdx)
+    const display = regionDisplayRect(geom, rect)
+    const token = ++regionTokenRef.current
+    setAiSelection({
+      page: origIdx + 1,
+      lastPage: origIdx + 1,
+      text: '',
+      region: { origIdx, rect, display, image: null, reading: true },
+    })
+    if (aiSidebarEnabled) setAiCollapsed(false)
+    void (async () => {
+      let text = ''
+      let image: string | null = null
+      try {
+        const entry = await getPageEntry(origIdx)
+        text = entry ? textUnderRect(entry, rect) : ''
+        image =
+          regionNeedsPicture(text) && doc
+            ? await renderRegionPng(doc, origIdx, geom, display)
+            : null
+      } catch {
+        // an unreadable region is still the scope, by its box alone
+      }
+      if (token !== regionTokenRef.current) return
+      setAiSelection((prev) =>
+        prev?.region?.rect === rect
+          ? { ...prev, text, region: { ...prev.region, image, reading: false } }
+          : prev,
+      )
+    })()
+  }
+
   /** Mouse released over selected text → show the markup bar centered above the selection box (below if it doesn't fit) */
   const handleMouseUp = () => {
+    if (regionCommitRef.current) return
     // In edit-text mode a drag means "choose the characters to edit" (the click
     // after mouseup opens the editor preselected), not the markup popup — and any
     // previously cached AI scope no longer matches what the user sees
@@ -2620,7 +3293,7 @@ export default function App() {
   const activeMarkupTypes = useMemo(() => {
     const active = new Set<MarkupType>()
     if (!selPopup) return active
-    for (const type of ['highlight', 'underline', 'strikeout'] as const) {
+    for (const type of ['highlight', 'underline', 'squiggly', 'strikeout'] as const) {
       if ([...selPopup.quads].every(([origIdx, quads]) => markupMatching(origIdx, type, quads)))
         active.add(type)
     }
@@ -2683,6 +3356,33 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [textDraft])
 
+  /** Saved shapes under a PDF-space point, topmost first, skipping ones pending deletion */
+  const savedShapesAt = (origIdx: number, px: number, py: number): SavedShapeAnnot[] => {
+    const pendingDeleted = new Set(annotDeletesRef.current.map((d) => d.annot.objNum))
+    return [...(savedShapes.get(origIdx) ?? [])]
+      .reverse()
+      .filter(
+        (a) =>
+          !pendingDeleted.has(a.objNum) && outlineHit(a.outline, px, py, ERASE_REACH_PX / scale),
+      )
+  }
+
+  /** Eraser: drop every stroke or shape under the point, pending or saved. One drag
+      is one undo step. */
+  const eraseAt = (origIdx: number, [px, py]: [number, number], start: boolean) => {
+    if (start) eraseGestureRef.current++
+    const reach = ERASE_REACH_PX / scale
+    const ops: Op[] = drawingsRef.current.flatMap((d): Op[] => {
+      if (d.input.pageIndex !== origIdx || d.formWidgetId) return []
+      const outline = drawingOutline(d.input)
+      return outline && outlineHit(outline, px, py, reach)
+        ? [{ op: 'removeDrawing', id: d.id }]
+        : []
+    })
+    for (const annot of savedShapesAt(origIdx, px, py)) ops.push({ op: 'deleteSavedAnnot', annot })
+    if (ops.length > 0) applyEditOps(ops, { coalesceKey: `erase:${eraseGestureRef.current}` })
+  }
+
   /** Markup overlays don't take pointer events (text under them must stay selectable),
    *  so a bare click on the page content hit-tests them here. Only a true click counts:
    *  a drag that produced a text selection goes to the markup bar instead. Pending
@@ -2707,19 +3407,29 @@ export default function App() {
       setSelected(selection)
     }
     const at = popupPos(e.clientX, e.clientY)
+    // Drawn shapes sit above the markups they cross, so they take the click first
+    const shape = readOnly ? undefined : savedShapesAt(origIdx, px, py)[0]
+    if (shape) return select({ kind: 'savedShape', annot: shape, ...at })
     const onPage = markups.filter((m) => m.pageIndex === origIdx)
     for (let i = onPage.length - 1; i >= 0; i--) {
       const m = onPage[i]!
       if (hitQuads(m.quads)) return select({ kind: 'markup', id: m.id, ...at })
     }
-    if (readOnly) return
     // Markup annotations already saved in the file (skipping ones pending deletion)
     const pendingDeleted = new Set(annotDeletes.map((d) => d.annot.objNum))
     const saved = savedMarkups.get(origIdx) ?? []
     for (let i = saved.length - 1; i >= 0; i--) {
       const a = saved[i]!
       if (pendingDeleted.has(a.objNum) || !hitQuads(a.quads)) continue
-      return select({ kind: 'savedMarkup', annot: a, ...at })
+      const root = findThreadRoot(noteThreadsOn(origIdx), savedNoteKey(a.objNum))
+      if (root) {
+        e.stopPropagation()
+        setSelected(null)
+        setNoteDraft(null)
+        setActiveNote({ origIdx, rootKey: root.key })
+        return
+      }
+      if (!readOnly) return select({ kind: 'savedMarkup', annot: a, ...at })
     }
   }
 
@@ -2770,7 +3480,14 @@ export default function App() {
     block: TextBlock,
     blockText: string,
     edits: LocalTextEdit[] = textEdits,
-  ): { value: string; editId: string; foldedIds: string[]; charStyles?: string[] } | null => {
+  ): {
+    value: string
+    editId: string
+    foldedIds: string[]
+    charStyles?: string[]
+    reveal?: true
+    invisible?: true
+  } | null => {
     const inside = edits.filter((e) => {
       if (e.input.pageIndex !== origIdx) return false
       const r = e.input.rect
@@ -2821,6 +3538,10 @@ export default function App() {
       editId: inside[0]!.id,
       foldedIds: inside.slice(1).map((e) => e.id),
       charStyles: styles?.some((k) => k) ? styles : undefined,
+      // The eye state of the folded edits: a revealed line edit keeps the eye on
+      // in the paragraph editor (and rides the commit), a bake-layer edit offers it
+      reveal: inside.some((e) => e.input.reveal) || undefined,
+      invisible: inside.some((e) => e.invisible) || undefined,
     }
   }
 
@@ -2833,6 +3554,9 @@ export default function App() {
     if (!doc || isBlankPage(origIdx)) return null
     try {
       const page = await doc.getPage(origIdx + 1)
+      // an idle cleanup lets the page's font objects go; reading the page's
+      // operators once more brings them back
+      if (!page.commonObjs.has(fontId)) await page.getOperatorList()
       const f = page.commonObjs.get(fontId) as { name?: string } | null
       if (!f?.name) return null
       const style = mapDocFont(f.name)
@@ -2855,10 +3579,10 @@ export default function App() {
     ) ?? undefined
 
   const seedDraftFont = (origIdx: number, rect: [number, number, number, number]) => {
-    const index = getSearchIndex()
+    const index = getPageEntry(origIdx)
     if (!index) return
-    void index.then(async (entries) => {
-      const items = entries[origIdx]?.items
+    void index.then(async (entry) => {
+      const items = entry?.items
       if (!items) return
       const weight = new Map<string, number>()
       for (const it of items) {
@@ -2893,27 +3617,60 @@ export default function App() {
   const pendingDraft = (te: LocalTextEdit): TextDraft => {
     // Block edits reopen as one logical paragraph (the stored newText is the wrapped
     // form); leading is unscaled back to the original font size
+    const value =
+      te.input.origin && te.input.lineLeading
+        ? (te.input.blockSource ?? joinBlockLines(te.input.newText.split('\n')))
+        : te.input.newText
+    // A box of several paragraphs reopens with its paragraph spacing read back off
+    // the committed baselines (unscaled to the original font size, like lineHeight)
+    const unscale = te.input.fontSize / (te.input.newFontSize ?? te.input.fontSize)
+    const paraGaps =
+      te.input.lineLeading !== undefined
+        ? paragraphGapsFromCommit(
+            value,
+            te.input.newText,
+            te.input.lineBaselines,
+            te.input.lineLeading,
+          )?.map((g) => g * unscale)
+        : undefined
+    // ...and its paragraphs as committed, so an untouched one keeps its lines
+    const paras = paraGaps?.length
+      ? paragraphsFromCommit(
+          value,
+          te.input.newText,
+          te.input.lineBaselines,
+          te.input.lineXOffsets,
+          unscale,
+        )
+      : undefined
     const blk =
       te.input.origin && te.input.lineLeading
         ? {
             leftPt: te.input.origin[0],
             firstBaseline: te.input.origin[1],
-            widthPt: te.input.rect[2] - te.input.rect[0],
+            // A box resized by its handles wraps at its new width
+            widthPt: te.boxWidth ?? te.input.rect[2] - te.input.rect[0],
             lineHeight:
               te.input.lineLeading *
               (te.input.fontSize / (te.input.newFontSize ?? te.input.fontSize)),
             align: te.input.align ?? ('left' as const),
             // rect is the unmoved match key; shift the bottom into the moved frame
             bottomPt: te.input.rect[1] + (te.moveBy?.[1] ?? 0),
+            ...(paraGaps?.length ? { paraGaps } : {}),
+            ...(paraGaps?.length && paras ? { paras } : {}),
           }
         : undefined
-    const value = blk
-      ? (te.input.blockSource ?? joinBlockLines(te.input.newText.split('\n')))
-      : te.input.newText
     // Selection styles are stored against the committed newText; carry them back
     // onto the draft's logical text
     const keyRuns = styleRunsToKeyRuns(te.input.styleRuns ?? te.input.colorRuns ?? [])
     const onNew = keyRuns.length ? runsToColors(te.input.newText.length, keyRuns) : undefined
+    // The box this edit addresses (rect is its unmoved match key): its lines name
+    // each paragraph's own look for the editor
+    const ownBox = blk
+      ? pageBlocks
+          .get(te.input.pageIndex)
+          ?.find((b) => blockRectKey(b.rect) === blockRectKey(te.input.rect))
+      : undefined
     return {
       origIdx: te.input.pageIndex,
       rect: te.input.rect,
@@ -2930,10 +3687,16 @@ export default function App() {
       font: te.input.newFont,
       bold: te.input.newBold ? true : undefined,
       italic: te.input.newItalic ? true : undefined,
+      // A committed reveal rides the pending edit: the matched run still draws
+      // nothing until save, so the eye stays offered and stays on — reopening,
+      // fixing a typo and committing must not let the text go invisible again
+      reveal: te.input.reveal ? true : undefined,
+      invisible: te.invisible ?? (te.input.reveal ? true : undefined),
       editId: te.id,
       cover: te.cover,
       seedInk: te.baseInk,
       seedFont: te.baseFont,
+      seedLooks: ownBox ? blockSeedLooks(ownBox.lines, ownBox.breaks, value) : undefined,
       paper: te.paper,
       block: blk,
       moveBy: te.moveBy,
@@ -2948,6 +3711,66 @@ export default function App() {
       layouts — vertically stacked cells read as a "paragraph"), committing could only
       ever fail with textEditNoMatch, so degrade to the line-level editor for that
       span instead. */
+  /** The editor draft for a clustered block: its pending edit reopened when one owns
+      the block, else a fresh paragraph draft (pending line edits inside it folded) */
+  const blockDraftOf = (
+    origIdx: number,
+    block: TextBlock,
+  ): { draft: TextDraft; reopened: boolean } | null => {
+    const pending = pendingEditFor(origIdx, block)
+    if (pending) return { draft: pendingDraft(pending), reopened: true }
+    const oldText = blockText(block)
+    if (!oldText.trim()) return null
+    const rect: [number, number, number, number] = [...block.rect]
+    const fold = foldBlockValue(origIdx, block, oldText)
+    return {
+      reopened: false,
+      draft: {
+        origIdx,
+        rect,
+        oldText,
+        fontSize: block.fontSize,
+        value: fold?.value ?? oldText,
+        paper: samplePaper(origIdx, rect),
+        charStyles: fold?.charStyles,
+        seedLooks: blockSeedLooks(block.lines, block.breaks, fold?.value ?? oldText),
+        editId: fold?.editId,
+        foldedIds: fold && fold.foldedIds.length > 0 ? fold.foldedIds : undefined,
+        foldBase: fold?.value,
+        foldStyles: fold?.charStyles,
+        // The folded edits' eye state rides in: a revealed line keeps the paragraph
+        // editor's eye on (and rides the commit past a text edit), and an edit on
+        // the bake layer keeps offering the eye. foldReveal pins what the fold
+        // seeded so an untouched commit still keeps the folded edits.
+        reveal: fold?.reveal,
+        foldReveal: fold?.reveal,
+        invisible: fold?.invisible,
+        block: {
+          leftPt: block.rect[0],
+          firstBaseline: block.lines[0]!.y,
+          widthPt: block.rect[2] - block.rect[0],
+          lineHeight: block.lineHeight,
+          align: block.align,
+          bottomPt: block.rect[1],
+          ...paraGapsOf(block),
+        },
+      },
+    }
+  }
+
+  /** Delete on a picked box: the whole paragraph goes, as one undoable edit */
+  const deleteBlock = (origIdx: number, block: TextBlock) => {
+    const made = blockDraftOf(origIdx, block)
+    if (!made) return
+    const d = made.draft
+    const merged = mergeTextDraft(textEdits, { ...d, value: '' })
+    // A deletion ('' skips the block reflow) can never overflow
+    if (!merged || merged === 'overflow') return
+    applyEditOps(textEditListOps(textEdits, merged))
+    const committed = d.editId ? merged.find((e) => e.id === d.editId) : merged[merged.length - 1]
+    if (committed) validateTextEdit(committed)
+  }
+
   const startBlockEdit = (
     origIdx: number,
     block: TextBlock,
@@ -2956,43 +3779,19 @@ export default function App() {
   ) => {
     // A pending edit already owns this block (a move, or a block edit whose preview
     // no longer covers the click point): reopen it instead of drafting a duplicate
-    const pending = pendingEditFor(origIdx, block)
-    if (pending) {
-      setSelected(null)
-      draftSelectedRef.current = false
-      draftPreselectRef.current = null
-      setTextDraft(pendingDraft(pending))
-      return
-    }
-    const oldText = joinBlockLines(block.lines.map((l) => l.text))
-    if (!oldText.trim()) return
-    const rect: [number, number, number, number] = [...block.rect]
-    const fold = foldBlockValue(origIdx, block, oldText)
+    const made = blockDraftOf(origIdx, block)
+    if (!made) return
     setSelected(null)
     draftSelectedRef.current = false
+    if (made.reopened) {
+      draftPreselectRef.current = null
+      setTextDraft(made.draft)
+      return
+    }
+    const { rect, oldText } = made.draft
     // Preselect offsets are into oldText; folded pending edits shift them
-    draftPreselectRef.current = preselect && (fold?.value ?? oldText) === oldText ? preselect : null
-    setTextDraft({
-      origIdx,
-      rect,
-      oldText,
-      fontSize: block.fontSize,
-      value: fold?.value ?? oldText,
-      paper: samplePaper(origIdx, rect),
-      charStyles: fold?.charStyles,
-      editId: fold?.editId,
-      foldedIds: fold && fold.foldedIds.length > 0 ? fold.foldedIds : undefined,
-      foldBase: fold?.value,
-      foldStyles: fold?.charStyles,
-      block: {
-        leftPt: block.rect[0],
-        firstBaseline: block.lines[0]!.y,
-        widthPt: block.rect[2] - block.rect[0],
-        lineHeight: block.lineHeight,
-        align: block.align,
-        bottomPt: block.rect[1],
-      },
-    })
+    draftPreselectRef.current = preselect && made.draft.value === oldText ? preselect : null
+    setTextDraft(made.draft)
     seedDraftFont(origIdx, rect)
     if (filePath) {
       const probe: TextEditInput = {
@@ -3003,7 +3802,7 @@ export default function App() {
         fontSize: block.fontSize,
       }
       void window.pdfApi
-        .validateTextEdits({ path: filePath, edits: [probe] })
+        .validateTextEdits({ path: filePath, edits: [probe], probe: true })
         .then(([v]) => {
           if (!v) return
           if (v.reason) {
@@ -3021,8 +3820,11 @@ export default function App() {
             if (!d || d.origIdx !== origIdx || d.rect !== rect) return d
             let next = d
             if (v.bounds) next = { ...next, cover: v.bounds }
+            // Same as the line probe: the matched run draws nothing (the OCR bake
+            // layer's invisible form), so the eye toggle follows the data here too
+            if (v.invisible) next = { ...next, invisible: true }
             next = seedDraftColors(next, v)
-            return next
+            return repairDraftFromEngine(next, v)
           })
         })
         .catch(() => {
@@ -3069,14 +3871,14 @@ export default function App() {
       .get(origIdx)
       ?.find((b) => px >= b.rect[0] && px <= b.rect[2] && py >= b.rect[1] && py <= b.rect[3])
     if (block && block.lines.length > 1) {
-      const blockText = joinBlockLines(block.lines.map((l) => l.text))
+      const boxText = blockText(block)
       // Cross-line drags map each endpoint through its own visual line
       const pre =
         gs === ge
-          ? mapLineRangeToBlock(blockText, gs.text, Math.min(rawS, rawE), Math.max(rawS, rawE))
+          ? mapLineRangeToBlock(boxText, gs.text, Math.min(rawS, rawE), Math.max(rawS, rawE))
           : (() => {
-              const a = mapLineRangeToBlock(blockText, gs.text, rawS, gs.text.length)
-              const b = mapLineRangeToBlock(blockText, ge.text, 0, rawE)
+              const a = mapLineRangeToBlock(boxText, gs.text, rawS, gs.text.length)
+              const b = mapLineRangeToBlock(boxText, ge.text, 0, rawE)
               return a && b
                 ? ([Math.min(a[0], b[0]), Math.max(a[1], b[1])] as [number, number])
                 : null
@@ -3117,6 +3919,9 @@ export default function App() {
       e.stopPropagation()
       return
     }
+    // A click in the text places the caret, as before boxes could be picked; a picked
+    // box lets go. Its border picks it (see the frame's grips).
+    if (blockSel) setBlockSel(null)
     const span = (e.target as HTMLElement).closest('.textLayer span')
     const caret = caretFromPoint(e)
     // A plain click inside a multi-line clustered block edits the paragraph
@@ -3139,12 +3944,8 @@ export default function App() {
         if (block && (block.lines.length > 1 || pendingEditFor(origIdx, block))) {
           e.stopPropagation()
           const pre = caret
-            ? (mapLineRangeToBlock(
-                joinBlockLines(block.lines.map((l) => l.text)),
-                caret.group.text,
-                caret.raw,
-                caret.raw,
-              ) ?? undefined)
+            ? (mapLineRangeToBlock(blockText(block), caret.group.text, caret.raw, caret.raw) ??
+              undefined)
             : undefined
           startBlockEdit(origIdx, block, span instanceof HTMLElement ? span : undefined, pre)
           return
@@ -3213,7 +4014,7 @@ export default function App() {
         fontSize,
       }
       void window.pdfApi
-        .validateTextEdits({ path: filePath, edits: [probe] })
+        .validateTextEdits({ path: filePath, edits: [probe], probe: true })
         .then(([v]) => {
           if (!v) return
           if (v.reason) {
@@ -3232,8 +4033,12 @@ export default function App() {
             if (!d || d.editId || d.origIdx !== origIdx || d.rect !== rect) return d
             let next = d
             if (v.bounds) next = { ...next, cover: v.bounds }
+            // The run draws nothing (the OCR bake layer): the reveal toggle
+            // follows the data, so a scan that was recognized, saved and
+            // reopened still offers it.
+            if (v.invisible) next = { ...next, invisible: true }
             next = seedDraftColors(next, v)
-            return next
+            return repairDraftFromEngine(next, v)
           })
         })
         .catch(() => {
@@ -3309,189 +4114,15 @@ export default function App() {
 
   /** Fold a floating-editor draft into the pending-edit list; null = nothing changed,
       'overflow' = a block reflow would spill onto occupied space below (not merged —
-      the caller notifies and keeps the draft) */
+      the caller notifies and keeps the draft). The merged logic lives in
+      text-edit-preview; pageBlocks carries the neighbors the overflow guard measures
+      against and newId mints pending-edit ids. */
   const mergeTextDraft = (
     edits: LocalTextEdit[],
     d: TextDraft,
-  ): LocalTextEdit[] | null | 'overflow' => {
-    const existing = d.editId ? edits.find((e) => e.id === d.editId) : undefined
-    // Block drafts commit their reflowed form: greedy-wrap each paragraph to the
-    // block width in the same face/size the editor previews with, and anchor the
-    // rebuilt lines at the block corner with the block's original leading
-    let newText = d.value
-    let origin: [number, number] | undefined
-    let lineLeading: number | undefined
-    let lineXOffsets: number[] | undefined
-    let overflowed = false
-    // An emptied box commits as a deletion: newText '' tells the save to remove the
-    // matched run instead of rebuilding it (Escape still discards the draft)
-    if (d.value.trim() === '') newText = ''
-    if (d.block && d.value.trim() !== '') {
-      const size = d.size ?? d.fontSize
-      // Measure the reflow in the document's look-alike face when the user
-      // didn't pick one — it tracks the save-time advances better than the app font
-      const seedF = d.font ? undefined : d.seedFont
-      const css =
-        (d.font ? EDIT_FONT_BY_ID.get(d.font)?.css : undefined) ??
-        seedF?.css ??
-        getComputedStyle(document.body).fontFamily
-      const cssStyle = `${d.italic || seedF?.italic ? 'italic ' : ''}${boldToken(
-        d.bold,
-        !!d.font,
-        seedF?.weight,
-      )}`.trim()
-      lineLeading = d.block.lineHeight * (size / d.fontSize)
-      const wrapped = d.value
-        .split('\n')
-        .flatMap((p) => (p.trim() ? wrapText(p, d.block!.widthPt, size, css, cssStyle) : []))
-      // Checked only after the no-op early returns below: a re-wrap in the
-      // fallback face can grow a tight block even when nothing was edited,
-      // and an untouched dismiss must never be refused
-      overflowed = reflowOverflows(
-        d.block,
-        wrapped.length,
-        lineLeading,
-        size,
-        pageBlocks.get(d.origIdx),
-        d.rect,
-      )
-      newText = wrapped.join('\n')
-      origin = [d.block.leftPt, d.block.firstBaseline]
-      if (d.block.align !== 'left') {
-        lineXOffsets = wrapped.map((l) => {
-          const slack = d.block!.widthPt - measurePt(l, size, css, cssStyle)
-          return Math.max(0, d.block!.align === 'center' ? slack / 2 : slack)
-        })
-      }
-    }
-    // Selection-level styles: draft-space per-char keys carried onto the committed
-    // newText (wrapping only rearranges whitespace, so non-ws chars align in order)
-    const draftStyles = d.charStyles?.some((c) => c) ? d.charStyles : undefined
-    const keyRuns = draftStyles
-      ? colorsToRuns(
-          newText === d.value ? draftStyles : mapCharColors(d.value, draftStyles, newText),
-        )
-      : []
-    const styleRuns = keyRuns.length ? keyRunsToStyleRuns(keyRuns) : undefined
-    const prevValue = existing ? existing.input.newText : d.oldText
-    const cmpValue = existing && d.block ? newText : d.value
-    const prevSize = existing?.input.newFontSize
-    const prevColor = existing?.input.newColor && rgb255ToHex(existing.input.newColor)
-    const prevFont = existing?.input.newFont
-    const prevBold = existing?.input.newBold ? true : undefined
-    const prevItalic = existing?.input.newItalic ? true : undefined
-    // Baseline for "did the styles change": the pending edit's committed runs
-    // (newText offsets, same space as keyRuns), or — for a fresh draft — the
-    // document's own colors the probe seeded (oldText offsets: compare in draft
-    // space, the wrap may shift words and move newText offsets without any
-    // style changing). Seeded colors alone are not a change — they only ride
-    // along so a rebuild repaints them.
-    const prevRuns = existing
-      ? styleRunsToKeyRuns(existing.input.styleRuns ?? existing.input.colorRuns ?? [])
-      : (d.seedStyleRuns ?? [])
-    const cmpRuns = existing ? keyRuns : draftStyles ? colorsToRuns(draftStyles) : []
-    // Folded paragraph draft committed untouched: keep the folded line edits as
-    // they are instead of converting them into a whole-paragraph rebuild (the
-    // fold-seeded styles of those edits are not a change either)
-    if (
-      d.foldBase !== undefined &&
-      d.value === d.foldBase &&
-      d.size === undefined &&
-      d.color === undefined &&
-      d.font === undefined &&
-      d.bold === undefined &&
-      d.italic === undefined &&
-      colorRunsEqual(
-        draftStyles ? colorsToRuns(draftStyles) : [],
-        d.foldStyles ? colorsToRuns(d.foldStyles) : [],
-      )
-    )
-      return null
-    if (
-      cmpValue === prevValue &&
-      d.size === prevSize &&
-      d.color === prevColor &&
-      d.font === prevFont &&
-      d.bold === prevBold &&
-      d.italic === prevItalic &&
-      colorRunsEqual(cmpRuns, prevRuns)
-    )
-      return null
-    const dropFolded = (list: LocalTextEdit[]) =>
-      d.foldedIds && d.foldedIds.length > 0
-        ? list.filter((e) => !d.foldedIds!.includes(e.id))
-        : list
-    // A pure move reopened and closed untouched must stay a pure move: its stored
-    // newText keeps the document's own line breaks (which a DOM re-wrap would not
-    // reproduce), and "unchanged text" must not read as "revert" below — that
-    // would silently delete the pending move
-    if (
-      existing?.input.translate &&
-      d.value === d.oldText &&
-      d.size === undefined &&
-      d.color === undefined &&
-      d.font === undefined &&
-      d.bold === undefined &&
-      d.italic === undefined &&
-      keyRuns.length === 0
-    )
-      return null
-    if (
-      d.value === d.oldText &&
-      d.size === undefined &&
-      d.color === undefined &&
-      d.font === undefined &&
-      d.bold === undefined &&
-      d.italic === undefined &&
-      keyRuns.length === 0
-    ) {
-      // Reverted back to the original — the pending edit(s) are moot
-      return dropFolded(edits.filter((e) => e.id !== d.editId))
-    }
-    if (overflowed) return 'overflow'
-    const input: TextEditInput = {
-      pageIndex: d.origIdx,
-      rect: d.rect,
-      oldText: d.oldText,
-      newText,
-      fontSize: d.fontSize,
-      newFontSize: d.size,
-      newColor: d.color === undefined ? undefined : hexTo255(d.color),
-      styleRuns,
-      newFont: d.font,
-      newBold: d.bold,
-      newItalic: d.italic,
-      origin,
-      lineLeading,
-      lineXOffsets,
-      align: d.block && d.block.align !== 'left' ? d.block.align : undefined,
-      blockSource: d.block ? d.value : undefined,
-    }
-    return d.editId
-      ? dropFolded(edits).map((e) =>
-          e.id === d.editId
-            ? {
-                ...e,
-                input,
-                cover: d.cover ?? e.cover,
-                baseInk: d.seedInk ?? e.baseInk,
-                baseFont: d.seedFont ?? e.baseFont,
-                paper: d.paper ?? e.paper,
-              }
-            : e,
-        )
-      : [
-          ...edits,
-          {
-            id: newId(),
-            input,
-            cover: d.cover,
-            baseInk: d.seedInk,
-            baseFont: d.seedFont,
-            paper: d.paper,
-          },
-        ]
-  }
+    onOverflow?: () => void,
+  ): LocalTextEdit[] | null | 'overflow' =>
+    mergeTextDraftImpl(edits, d, { pageBlocks, newId, faces: docFonts, onOverflow })
 
   /** Background dry-run of a just-committed edit against the file. A span that doesn't
       line up with the underlying text objects would otherwise surface only at save time;
@@ -3523,7 +4154,12 @@ export default function App() {
   const commitTextDraft = (): LocalTextEdit[] => {
     const d = textDraft
     if (!d) return textEdits
-    const merged = mergeTextDraft(textEdits, d)
+    // Text that outgrows the box is kept: the box grows down over what sits below,
+    // and the notice says so (the user moves or widens a box, or undoes)
+    let overlaps = false
+    const merged = mergeTextDraft(textEdits, d, () => {
+      overlaps = true
+    })
     if (merged === 'overflow') {
       // Keep the editor open so the user can shorten the text (or Escape out)
       showNotice(t('textBlockOverflow'))
@@ -3532,6 +4168,7 @@ export default function App() {
     setTextDraft(null)
     if (!merged) return textEdits
     applyEditOps(textEditListOps(textEdits, merged))
+    if (overlaps) showNotice(t('textBlockOverlaps'))
     // New edits append; re-opened ones keep their id
     const committed = d.editId ? merged.find((e) => e.id === d.editId) : merged[merged.length - 1]
     if (committed) validateTextEdit(committed)
@@ -3578,7 +4215,7 @@ export default function App() {
     })
     const existing = pendingEditFor(origIdx, block, edits)
     if (existing) return shift(existing)
-    const oldText = joinBlockLines(block.lines.map((l) => l.text))
+    const oldText = blockText(block)
     if (!oldText.trim()) return null
     const fold = foldBlockValue(origIdx, block, oldText, edits)
     if (fold) {
@@ -3598,6 +4235,7 @@ export default function App() {
           lineHeight: block.lineHeight,
           align: block.align,
           bottomPt: block.rect[1] + d[1],
+          ...paraGapsOf(block),
         },
       }
       const merged = mergeTextDraft(edits, draft)
@@ -3646,6 +4284,141 @@ export default function App() {
     )
     if (plan.kind !== 'shift') validateTextEdit(plan.te)
     return plan.te
+  }
+
+  /** The document face most of a box's text is drawn in (its look-alike, once
+      resolved): a resize measures its re-wrap in it, as the reopened editor does */
+  const blockFontId = (block: TextBlock): string | undefined => {
+    const n = new Map<string, number>()
+    for (const l of block.lines) if (l.font) n.set(l.font, (n.get(l.font) ?? 0) + l.text.length)
+    let best: string | undefined
+    for (const [f, c] of n) if (best === undefined || c > n.get(best)!) best = f
+    return best
+  }
+
+  /** The box's draft at a new width: the left (side 'l') or right edge moved by dxPt
+      (PDF pt), the opposite edge kept, clamped to the page and to a few characters.
+      `shift` is how far the left edge moved. null = the box has no paragraph draft. */
+  const resizeDraftOf = (
+    origIdx: number,
+    block: TextBlock,
+    side: 'l' | 'r',
+    dxPt: number,
+  ): { draft: TextDraft; shift: number } | null => {
+    const made = blockDraftOf(origIdx, block)
+    const blk = made?.draft.block
+    if (!made || !blk) return null
+    const geom = pageGeom(origIdx)
+    const x0 = geom.x0 ?? 0
+    const pageRight = x0 + geom.pw / (geom.userUnit ?? 1)
+    const left = blk.leftPt
+    const right = left + blk.widthPt
+    const minW = Math.min(blk.widthPt, Math.max(block.fontSize * 3, 12))
+    let newLeft = left
+    let newRight = right
+    if (side === 'r')
+      newRight = Math.min(Math.max(pageRight, right), Math.max(left + minW, right + dxPt))
+    else newLeft = Math.max(Math.min(x0, left), Math.min(right - minW, left + dxPt))
+    const fontId = blockFontId(block)
+    const seedFont = made.draft.seedFont ?? (fontId ? docFonts.get(fontId) : undefined)
+    return {
+      draft: {
+        ...made.draft,
+        seedFont,
+        block: { ...blk, leftPt: newLeft, widthPt: newRight - newLeft },
+      },
+      shift: newLeft - left,
+    }
+  }
+
+  /** Merge a resize draft: the box's text re-wrapped at its new width, as a new pending
+      edit or the one the box already carries (a left-edge drag also moves where the
+      box draws). 'overflow' = the reflow would run onto another box. */
+  const mergeBlockResize = (
+    r: { draft: TextDraft; shift: number },
+    edits: LocalTextEdit[],
+    ctx: { pageBlocks: Map<number, TextBlock[]>; newId: () => string; onOverflow?: () => void },
+  ): { list: LocalTextEdit[]; te?: LocalTextEdit } | null | 'overflow' => {
+    const merged = mergeTextDraftImpl(edits, r.draft, ctx)
+    if (!merged || merged === 'overflow') return merged
+    const id = r.draft.editId
+    const at = id ? merged.findIndex((e) => e.id === id) : merged.length - 1
+    // The pending edit dropped (sized back to the original): nothing left to draw
+    if (at < 0 || (!id && merged.length === edits.length)) return { list: merged }
+    let te = merged[at]!
+    if (Math.abs(r.shift) > 1e-6) {
+      const mv = te.moveBy ?? [0, 0]
+      te = { ...te, moveBy: [mv[0] + r.shift, mv[1]] }
+    }
+    return { list: merged.map((e, i) => (i === at ? te : e)), te }
+  }
+
+  /** Commit a handle resize of a box (see resizeDraftOf): one undoable pending edit */
+  const commitBlockResize = (origIdx: number, block: TextBlock, side: 'l' | 'r', dxPt: number) => {
+    const r = resizeDraftOf(origIdx, block, side, dxPt)
+    if (!r) return
+    // A narrower box whose text now runs onto the box below is kept, as typing is
+    let overlaps = false
+    const res = mergeBlockResize(r, textEdits, {
+      pageBlocks,
+      newId,
+      onOverflow: () => {
+        overlaps = true
+      },
+    })
+    if (res === 'overflow') {
+      showNotice(t('textBlockOverflow'))
+      return
+    }
+    if (!res) return
+    applyEditOps(textEditListOps(textEdits, res.list))
+    if (res.te) validateTextEdit(res.te)
+    if (overlaps) showNotice(t('textBlockOverlaps'))
+  }
+
+  /** Live preview of the box being resized: its frame at the new width and its text
+      re-wrapped inside it (flagged where it would run onto the box below) */
+  const RESIZE_PREVIEW_ID = '__resize-preview'
+  const blockResizeView = (): {
+    origIdx: number
+    idx: number
+    rect: [number, number, number, number]
+    te?: LocalTextEdit
+    hides: ReadonlySet<string>
+    covers: [number, number, number, number][]
+    paper?: string
+    overflow: boolean
+  } | null => {
+    const rs = blockResize
+    const block = rs && pageBlocks.get(rs.origIdx)?.[rs.idx]
+    if (!rs || !block) return null
+    const geom = pageGeom(rs.origIdx)
+    const dxPt = viewToPdf(geom, (rs.to - rs.from) / scale, 0)[0] - viewToPdf(geom, 0, 0)[0]
+    const r = resizeDraftOf(rs.origIdx, block, rs.side, dxPt)
+    if (!r) return null
+    const newId = () => RESIZE_PREVIEW_ID
+    const real = mergeBlockResize(r, textEdits, { pageBlocks, newId })
+    const shown =
+      real === 'overflow'
+        ? mergeBlockResize(r, textEdits, { pageBlocks: new Map([[rs.origIdx, []]]), newId })
+        : real
+    const te = shown && shown !== 'overflow' ? shown.te : undefined
+    const now = blockDrawRect(rs.origIdx, block)
+    const blk = r.draft.block!
+    return {
+      origIdx: rs.origIdx,
+      idx: rs.idx,
+      rect: (te && resizedEditRect(te)) ?? [blk.leftPt, now[1], blk.leftPt + blk.widthPt, now[3]],
+      te,
+      // The re-wrapped preview stands in for the box's pending previews, and paper
+      // hides both the original ink and where the box draws now
+      hides: te
+        ? new Set([r.draft.editId, ...(r.draft.foldedIds ?? [])].filter((x) => x !== undefined))
+        : new Set(),
+      covers: te ? [block.rect, now] : [],
+      paper: r.draft.paper,
+      overflow: real === 'overflow',
+    }
   }
 
   // ── Form Design: author new AcroForm fields (pending until saved) ──
@@ -4142,7 +4915,7 @@ export default function App() {
     const op: Op =
       sel.kind === 'markup'
         ? { op: 'removeMarkup', id: sel.id }
-        : sel.kind === 'savedMarkup'
+        : sel.kind === 'savedMarkup' || sel.kind === 'savedShape'
           ? { op: 'deleteSavedAnnot', annot: sel.annot }
           : sel.kind === 'drawing'
             ? { op: 'removeDrawing', id: sel.id }
@@ -4174,11 +4947,102 @@ export default function App() {
   }
 
   /** Show a transient toast; the save-failure badge alone hides the actual reason */
+  const runCompare = async (): Promise<void> => {
+    if (!doc || compareBusy) return
+    // Both sides must come from the same extraction engine — pdf.js and pdfium
+    // break lines differently, and a cross-engine diff reports phantom changes
+    // on identical files. The open document therefore needs its current state
+    // on disk: no file yet, or pending edits, both mean "save first". Redaction
+    // marks stay out — a save does not apply them, so they could never unblock.
+    if (!filePath || ordinaryDirty) {
+      showNotice(t('compareNeedsSaved'))
+      return
+    }
+    setCompareBusy(true)
+    try {
+      const picked = await window.pdfApi.compareReadPdf()
+      if (!picked.ok) {
+        if (!('canceled' in picked)) showNotice(picked.reason)
+        return
+      }
+      const mine = await window.pdfApi.compareReadOpen(filePath, passwordRef.current)
+      if (!mine.ok) {
+        showNotice(mine.reason)
+        return
+      }
+      const mineSide: PageText[] = mine.pages.map((text, pageIndex) => ({ pageIndex, text }))
+      const theirs: PageText[] = picked.pages.map((text, pageIndex) => ({ pageIndex, text }))
+      compareSidesRef.current = { mine: mineSide, theirs }
+      setCompareName(picked.name)
+      setCompareResult(compareSides(mineSide, theirs, compareSwapped))
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCompareBusy(false)
+    }
+  }
+
+  const compareSides = (mine: PageText[], theirs: PageText[], swapped: boolean): CompareResult =>
+    swapped ? compareDocuments(theirs, mine) : compareDocuments(mine, theirs)
+
+  const attachmentRows = (): AttachmentRow[] => {
+    const rows: AttachmentRow[] = []
+    const saved = savedAttachments ?? new Map<string, number>()
+    for (const [name, bytes] of saved) {
+      if (pendingAttachmentRemoves.includes(name)) {
+        rows.push({ name, bytes, saved: true, removing: true })
+        continue
+      }
+      rows.push({ name, bytes, saved: true })
+    }
+    for (const add of pendingAttachmentAdds) {
+      if (!pendingAttachmentRemoves.includes(add.name)) {
+        rows.push({
+          name: add.name,
+          bytes: Math.floor((add.bytesBase64.length * 3) / 4),
+          saved: false,
+        })
+      }
+    }
+    return rows
+  }
+
+  const addAttachment = async () => {
+    const picked = await window.pdfApi.pickAttachmentFile()
+    if (!picked.ok) {
+      if (!('cancelled' in picked)) showNotice(picked.reason)
+      return
+    }
+    setPendingAttachmentAdds((prev) => [
+      ...prev,
+      { name: picked.name, bytesBase64: picked.bytesBase64 },
+    ])
+  }
+
+  const exportAttachment = async (row: AttachmentRow) => {
+    const base64 = savedAttachmentBytesRef.current.get(row.name)
+    if (!filePath || !base64) return
+    const outcome = await window.pdfApi.exportAttachment(filePath, row.name, base64)
+    if ('targetPath' in outcome) showNotice(t('attachmentsExported', { name: row.name }))
+    else if (!('cancelled' in outcome)) showNotice(outcome.reason)
+  }
+
+  const toggleAttachmentRemove = (row: AttachmentRow): void => {
+    if (!row.saved) {
+      setPendingAttachmentAdds((prev) => prev.filter((a) => a.name !== row.name))
+      return
+    }
+    setPendingAttachmentRemoves((prev) =>
+      prev.includes(row.name) ? prev.filter((n) => n !== row.name) : [...prev, row.name],
+    )
+  }
+
   const showNotice = (msg: string) => {
     if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current)
     setNotice(msg)
     noticeTimerRef.current = window.setTimeout(() => setNotice(null), 8000)
   }
+  showNoticeRef.current = showNotice
 
   useEffect(() => {
     if (!formHasXfa || !filePath || warnedXfaPathRef.current === filePath) return
@@ -4220,8 +5084,15 @@ export default function App() {
   }
 
   const noticeSkippedTextInserts = (skipped: TextInsertFailure[]) => {
-    const pages = [...new Set(skipped.map((s) => s.pageIndex + 1))].sort((a, b) => a - b).join(', ')
-    showNotice(`${t('textInsertSkipped', { pages })}${skipDetail(skipped)}`)
+    // The bake layer's inserts ride the tail of the same textInserts array; a
+    // glyph no face covers there is OCR noise on a page the reader never
+    // edited, and nagging about it on every save is worse than the silence.
+    // An insert the reader typed is still worth its toast.
+    const userCount = textInsertsRef.current.length
+    const mine = skipped.filter((s) => s.editIndex < userCount)
+    if (mine.length === 0) return
+    const pages = [...new Set(mine.map((s) => s.pageIndex + 1))].sort((a, b) => a - b).join(', ')
+    showNotice(`${t('textInsertSkipped', { pages })}${skipDetail(mine)}`)
   }
 
   /** Pending edits in SavePdfRequest form; shared by in-place Save and Save As.
@@ -4233,24 +5104,32 @@ export default function App() {
     fields: LocalFormField[] = savableFormFields,
   ) => ({
     markups: markups.map(({ id: _id, ...rest }) => rest),
+    ...(noteAuthor ? { annotationAuthor: noteAuthor } : {}),
     annotDeletes: annotDeletes.map((d): AnnotDeleteInput => ({
       pageIndex: d.annot.pageIndex,
       objNum: d.annot.objNum,
       subtype: d.annot.type,
       rect: d.annot.rect,
       // A note thread's comments all share the root's rect; contents disambiguates
-      ...(d.annot.type === 'note' ? { contents: d.annot.contents } : {}),
+      ...('contents' in d.annot
+        ? { contents: d.annot.contents, quadPoints: d.annot.quadPoints }
+        : {}),
     })),
     noteEdits: (noteFlush?.noteEdits ?? noteEdits).map((e): NoteEditInput => ({
       pageIndex: e.annot.pageIndex,
       objNum: e.annot.objNum,
+      subtype: e.annot.type,
+      quadPoints: e.annot.quadPoints,
       rect: e.annot.rect,
       oldContents: e.annot.contents,
       contents: e.contents,
     })),
     drawings: (noteFlush?.drawings ?? drawings).map((d) => d.input),
     textEdits: edits.map((e) => e.input),
-    textInserts: textInserts.map((insert) => insert.input),
+    textInserts: [
+      ...textInserts.map((insert) => insert.input),
+      ...ocrBakeInserts.map((insert) => insert.input),
+    ],
     imageEdits: imageEdits.map((e) => e.input),
     staticFormFills,
     stamps: stampCfg ? renderStamps(stampCfg, visList) : [],
@@ -4262,6 +5141,16 @@ export default function App() {
     deletedPages: [...deleted],
     ...(order ? { pageOrder: visList } : {}),
     ...(metadata ? { metadata } : {}),
+    // false = keep the file's own /Encrypt entries, true = write the dialog's
+    protectionDirty,
+    ...(diskPasswordRef.current !== null
+      ? { decryption: { userPassword: diskPasswordRef.current } }
+      : {}),
+    ...(encryption ? { encryption } : {}),
+    ...(pendingOutline?.edited && pendingOutline.tree ? { outline: pendingOutline.tree } : {}),
+    ...(pendingAttachmentAdds.length > 0 || pendingAttachmentRemoves.length > 0
+      ? { attachments: { add: pendingAttachmentAdds, remove: pendingAttachmentRemoves } }
+      : {}),
   })
 
   /** Resolved when the running save() lands; queued saves and Save As serialize behind it */
@@ -4310,8 +5199,22 @@ export default function App() {
       (flushAll ? ordinaryDirty : savableDirty) ||
       edits !== textEdits ||
       noteFlush.drawings !== drawings ||
-      noteFlush.noteEdits !== noteEdits
+      noteFlush.noteEdits !== noteEdits ||
+      ocrBakeInserts.length > 0
     if (!anythingToSave || !filePath) return Promise.resolve(!anythingToSave)
+    // Writing a protection with no owner password would hand ownership to
+    // anyone, so a protection change with both passwords empty is refused. An
+    // unchanged owner-only file is not affected: its own /Encrypt entries are
+    // carried over, so the save keeps the owner's password without knowing it.
+    if (
+      protectionDirty &&
+      encryption !== null &&
+      encryption.userPassword === '' &&
+      encryption.ownerPassword === ''
+    ) {
+      showNotice(t('pwOwnerNeeded'))
+      return Promise.resolve(false)
+    }
     // An explicit save opts this file into autosave
     if (!autosave) savedOnceRef.current = true
     // What this save writes — the post-save reload subtracts exactly this, keeping
@@ -4332,6 +5235,7 @@ export default function App() {
       formWidgetEdits,
       rotations,
       metadata,
+      outline: pendingOutline?.edited ? pendingOutline.tree : null,
       pageMap: new Map(visList.map((origIdx, i) => [origIdx, i])),
     }
     inFlightNoteWritesRef.current = snapshot.noteEditWritten
@@ -4354,6 +5258,12 @@ export default function App() {
       }
       if (result.skippedImageEdits && result.skippedImageEdits.length > 0) {
         noticeSkippedImages(result.skippedImageEdits)
+      }
+      // The write landed: a pending protection change is what the disk carries now
+      if (pendingDiskPasswordRef.current !== undefined) {
+        diskPasswordRef.current =
+          pendingDiskPasswordRef.current === '' ? null : pendingDiskPasswordRef.current
+        pendingDiskPasswordRef.current = undefined
       }
       // Reload: changes are in the file now, canvas renders directly, saved pending ops are cleared
       try {
@@ -4457,6 +5367,8 @@ export default function App() {
               {
                 pageIndex: ni,
                 objNum: e.annot.objNum,
+                subtype: e.annot.type,
+                quadPoints: e.annot.quadPoints,
                 rect: e.annot.rect,
                 oldContents: inFlightWrites.get(e.annot.objNum) ?? e.annot.contents,
                 contents: e.contents,
@@ -4490,7 +5402,21 @@ export default function App() {
           }
         : editsPayload(draftEdits, noteFlush, formFields)
     setSaveState('saving')
-    const result = await window.pdfApi.save({ path: filePath, targetPath, ...edits })
+    // the redaction copy is a save like any other: on a protected document the
+    // main process has to decrypt the source and re-protect the cleaned output
+    const protection = {
+      ...(encryption !== null ? { encryption } : {}),
+      ...(diskPasswordRef.current !== null
+        ? { decryption: { userPassword: diskPasswordRef.current } }
+        : {}),
+      protectionDirty,
+    }
+    const result = await window.pdfApi.save({
+      path: filePath,
+      targetPath,
+      ...edits,
+      ...protection,
+    })
     if (!result.ok) {
       opFailed(result.error)
       return false
@@ -4508,13 +5434,19 @@ export default function App() {
       // The main process has committed this path and its read grant. Reload the
       // sanitized bytes, clearing undo/search state that could expose old content.
       const scrollTop = scrollRef.current?.scrollTop ?? 0
+      // a protection change rode this save: the file on disk now needs the new password
+      if (pendingDiskPasswordRef.current !== undefined) {
+        diskPasswordRef.current =
+          pendingDiskPasswordRef.current === '' ? null : pendingDiskPasswordRef.current
+        pendingDiskPasswordRef.current = undefined
+      }
       setFilePath(targetPath)
       setStatus('loading')
       try {
         await loadDoc(targetPath, doc)
         // loadDoc leaves the text index and hits alone; both still hold the removed text
         searchIndexCache.clear()
-        setSearchMatches([])
+        setSearchResult(null)
         setSearchCur(0)
         setStatus('ready')
         requestAnimationFrame(() => {
@@ -4533,6 +5465,51 @@ export default function App() {
     // still pending, so a saved-confirmation next to the unsaved badge would lie
     setSaveState('idle')
     return true
+  }
+
+  // The ref is written in the same turn so back-to-back calls see the true count against the cap
+  const appendRedactions = (
+    marks: readonly { pageIndex: number; rect: [number, number, number, number] }[],
+  ) => {
+    if (marks.length === 0) return
+    const next = [...redactionsRef.current, ...marks.map((m) => ({ ...m, id: newId() }))]
+    redactionsRef.current = next
+    setRedactions(next)
+  }
+
+  /** Queue redaction marks over every hit of the patterns; the user still reviews and applies */
+  const markSensitive = async (
+    patterns: readonly RedactPattern[],
+  ): Promise<{ hits: number; areas: number; rotated: number; capped: boolean } | null> => {
+    const indexPromise = getSearchIndex()
+    if (!indexPromise) return null
+    const index = await indexPromise
+    const room = MAX_REDACTION_REGIONS - redactionsRef.current.length
+    const found = patternMarks(
+      findPatternsInIndex(index, patterns, (i) => deletedRef.current.has(i)),
+      room,
+    )
+    appendRedactions(found.marks)
+    return {
+      hits: found.hits,
+      areas: found.marks.length,
+      rotated: found.rotated,
+      capped: found.capped,
+    }
+  }
+
+  const runRedactFind = (patterns: readonly RedactPattern[]) => {
+    setRedactFindOpen(false)
+    void markSensitive(patterns).then(
+      (r) => {
+        if (!r) return
+        const notes = [r.hits > 0 ? t('redactFound', { count: r.hits }) : t('redactFoundNone')]
+        if (r.rotated > 0) notes.push(t('redactFoundRotated', { count: r.rotated }))
+        if (r.capped) notes.push(t('redactFoundCapped', { count: r.areas }))
+        showNotice(notes.join(' '))
+      },
+      (err: unknown) => opFailed(err instanceof Error ? err.message : String(err)),
+    )
   }
 
   const requestRedactionSaveAs = () => {
@@ -4638,8 +5615,38 @@ export default function App() {
 
   // ── Drawing annotations ──
 
+  /** Drawn link box waiting for its target (URL or page) in the dialog */
+  const [linkDraft, setLinkDraft] = useState<LinkDraft | null>(null)
+
   const commitDrawing = (origIdx: number, input: DrawingInput) => {
-    applyEditOps([{ op: 'addDrawing', drawing: { ...input, pageIndex: origIdx } }])
+    // A link needs its target before it can join the edit ops (validate requires
+    // exactly one of url/destPage); the drawn box waits in the dialog
+    if (input.kind === 'link') {
+      setLinkDraft({ pageIndex: origIdx, rect: input.rect })
+      return
+    }
+    if (input.kind === 'measure') {
+      const scale = measureScaleRef.current
+      // First draw calibrates, and a re-calibration request turns the next line
+      // into the new reference: the dialog derives the scale from its real
+      // length, and the line itself becomes the first measurement.
+      if (!scale || measureRecalibrateRef.current) {
+        pendingMeasureRef.current = { ...input, pageIndex: origIdx }
+        setMeasureDrawnPts(Math.hypot(input.to[0] - input.from[0], input.to[1] - input.from[1]))
+        setMeasureScaleDlg(true)
+        return
+      }
+      input = {
+        ...input,
+        label: formatLength(
+          Math.hypot(input.to[0] - input.from[0], input.to[1] - input.from[1]),
+          scale,
+        ),
+      }
+    }
+    const plan = applyEditOps([{ op: 'addDrawing', drawing: { ...input, pageIndex: origIdx } }])
+    // a dropped op used to vanish on mouse-up with nothing on screen
+    if (plan.failures.length > 0) showNotice(plan.failures[0]!.error)
   }
 
   /** Render stamps in current page order; page numbers depend on visList, so both preview and save compute fresh */
@@ -4865,6 +5872,41 @@ export default function App() {
       return
     }
     prepareStaticFormFill('text', image)
+  }
+
+  const applyBates = (config: BatesConfig): void => {
+    const fontOf = (size: number) => `${size}px ${getComputedStyle(document.body).fontFamily}`
+    // Visible order, not the original file order: a reordered page takes the
+    // number of the position it now occupies, deleted pages get none, and
+    // inserted blank pages are numbered with everyone else. The page index is
+    // mapped back so the insert lands on the page the reader sees there.
+    const inserts = buildBatesInserts(
+      visList.map((origIdx) => {
+        const geom = pageGeom(origIdx)
+        return {
+          width: geom.pw,
+          height: geom.ph,
+          rotate: geom.rot,
+          x0: geom.x0,
+          y0: geom.y0,
+          userUnit: geom.userUnit,
+        }
+      }),
+      config,
+      (text, size) => measureTextWidth(text, fontOf(size)),
+    ).map((input) => ({ ...input, pageIndex: visList[input.pageIndex] ?? input.pageIndex }))
+    if (inserts.length === 0) {
+      setBatesDlg(false)
+      return
+    }
+    const plan = applyEditOps(inserts.map((input) => ({ op: 'addTextInsert' as const, input })))
+    setBatesDlg(false)
+    if (plan.failures.length > 0) {
+      // say what went wrong instead of "applied N pages" over an empty plan
+      showNotice(plan.failures[0]!.error)
+      return
+    }
+    showNotice(t('batesApplied', { count: inserts.length }))
   }
 
   const placeTextInsert = (origIdx: number, vx: number, vy: number) => {
@@ -5572,7 +6614,7 @@ export default function App() {
   /** Pending edits the open draft stands in for (reopened / folded): the draft's probe
       erases their run, so they take the draft's erased state */
   const draftOwnedIds = useMemo(
-    () => new Set(textDraft ? [textDraft.editId, ...(textDraft.foldedIds ?? [])] : []),
+    () => draftOwnedEditIds(textDraft),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- same: identity fields only
     [textDraft?.editId, textDraft?.foldedIds],
   )
@@ -5583,7 +6625,7 @@ export default function App() {
       number,
       {
         rects: [number, number, number, number][]
-        annots: (SavedMarkupAnnot | SavedNoteAnnot)[]
+        annots: SavedAnnot[]
         text: { probe: TextEditInput; rect: [number, number, number, number] }[]
       }
     >()
@@ -5611,6 +6653,32 @@ export default function App() {
     }
     return map
   }, [imageEdits, annotDeletes, textEdits, draftProbe, draftOwnedIds])
+
+  /** Page fractions a live-preview patch needs to find its pictures at night */
+  const livePreviewPictureRects = (
+    pageIndex: number,
+    clip: { x: number; y: number; width: number; height: number },
+  ): { view: PageRect; hidden: PageRect[] } => {
+    const geom = pageGeom(pageIndex)
+    const { width, height } = geomDispSize(geom)
+    return {
+      view: [
+        clip.x / width,
+        clip.y / height,
+        (clip.x + clip.width) / width,
+        (clip.y + clip.height) / height,
+      ],
+      hidden: (livePreviewRects.get(pageIndex)?.rects ?? []).map((rect) => {
+        const box = pdfRectToCss(geom, rect, 1)
+        return [
+          box.left / width,
+          box.top / height,
+          (box.left + box.width) / width,
+          (box.top + box.height) / height,
+        ]
+      }),
+    }
+  }
 
   const [livePreview, setLivePreview] = useState<
     Map<
@@ -5681,7 +6749,7 @@ export default function App() {
         objNum: a.objNum,
         subtype: a.type,
         rect: a.rect,
-        ...(a.type === 'note' ? { contents: a.contents } : {}),
+        ...('contents' in a ? { contents: a.contents, quadPoints: a.quadPoints } : {}),
       }))
       const annotKey = excludedAnnots
         .map((a) => `${a.objNum}:${a.subtype}:${imageRectKey(a.rect)}`)
@@ -5725,16 +6793,20 @@ export default function App() {
     }
   }, [livePreviewRects, scale, pageGeom, rotDelta, filePath])
 
-  /** Export PNG: current page or all visible pages, 150dpi equivalent */
-  const exportImages = (allPages: boolean) =>
+  /** Export PNG or JPG: current page or all visible pages, 150dpi equivalent */
+  const exportImages = (allPages: boolean, format: 'png' | 'jpg' = 'png') =>
     flushThen(async () => {
       if (!doc || exporting) return
-      setExporting(true)
+      setExporting(format)
       try {
         const targets = allPages ? visList : [curOrigIdx].filter((i) => i >= 0)
         const images: string[] = []
         const pageNumbers: number[] = []
         const canvas = document.createElement('canvas')
+        const encodePage = (cvs: HTMLCanvasElement) =>
+          format === 'jpg'
+            ? (cvs.toDataURL('image/jpeg', 0.92).split(',')[1] ?? '')
+            : (cvs.toDataURL('image/png').split(',')[1] ?? '')
         for (const origIdx of targets) {
           if (isBlankPage(origIdx)) {
             const d = dispSize(origIdx)
@@ -5745,7 +6817,7 @@ export default function App() {
               ctx2d.fillStyle = '#fff'
               ctx2d.fillRect(0, 0, canvas.width, canvas.height)
             }
-            images.push(canvas.toDataURL('image/png').split(',')[1] ?? '')
+            images.push(encodePage(canvas))
             pageNumbers.push(visList.indexOf(origIdx) + 1)
             continue
           }
@@ -5756,8 +6828,8 @@ export default function App() {
           })
           canvas.width = Math.floor(viewport.width)
           canvas.height = Math.floor(viewport.height)
-          await page.render({ canvas, viewport }).promise
-          images.push(canvas.toDataURL('image/png').split(',')[1] ?? '')
+          await drawPageOnce(page, { canvas, viewport })
+          images.push(encodePage(canvas))
           pageNumbers.push(visList.indexOf(origIdx) + 1)
         }
         canvas.width = 0
@@ -5766,12 +6838,13 @@ export default function App() {
           images,
           pageNumbers,
           baseName: fileName.replace(/\.pdf$/i, ''),
+          format,
         })
         if (!result.ok) opFailed(result.error)
       } catch (err) {
         opFailed(err instanceof Error ? err.message : String(err))
       } finally {
-        setExporting(false)
+        setExporting(null)
       }
     })
 
@@ -5837,6 +6910,44 @@ export default function App() {
     return threadsFromSaved(origIdx, (await loadSavedAnnots(doc, origIdx)).notes)
   }
 
+  // ── All-document comments panel (Acrobat's Comments list) ──
+
+  /** Thread roots for every page, rebuilt when the panel is open and any note state moves */
+  const [commentEntries, setCommentEntries] = useState<CommentEntry[] | null>(null)
+  const [commentsLoading, setCommentsLoading] = useState(false)
+
+  useEffect(() => {
+    if (sidebar !== 'comments' || status !== 'ready' || !doc) {
+      setCommentEntries(null)
+      setCommentsLoading(false)
+      return
+    }
+    let cancelled = false
+    setCommentsLoading(true)
+    void (async () => {
+      // noteThreadsFor reads the visible-page cache and fetches the rest through
+      // pdf.js; one getAnnotations per uncached page, once per panel open
+      const out: CommentEntry[] = []
+      for (let origIdx = 0; origIdx < doc.numPages; origIdx++) {
+        for (const root of await noteThreadsFor(origIdx)) {
+          if (cancelled) return
+          const pageNo = visList.indexOf(origIdx) + 1
+          if (pageNo > 0) out.push({ origIdx, pageNo, root })
+        }
+      }
+      if (!cancelled) {
+        setCommentEntries(out)
+        setCommentsLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+    // drawings/annotDeletes/noteEdits/savedNotes move the thread set; visList
+    // renumbers display pages on reorder; doc swaps documents
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sidebar, status, doc, drawings, annotDeletes, noteEdits, savedNotes, visList])
+
   /** Root pins DrawLayer renders for saved threads (pending roots render from drawings) */
   const savedNotePins = (origIdx: number): SavedNotePin[] =>
     noteThreadsOn(origIdx).flatMap((root) =>
@@ -5862,6 +6973,8 @@ export default function App() {
             ? {
                 replyToSaved: {
                   objNum: root.saved.objNum,
+                  subtype: root.saved.type,
+                  quadPoints: root.saved.quadPoints,
                   rect: root.saved.rect,
                   contents: root.saved.contents,
                 },
@@ -5958,12 +7071,115 @@ export default function App() {
     else if ('canceled' in result) return { ok: true, canceled: true, flushed }
     return result as Exclude<R, { canceled: true }>
   }
+  /**
+   * A written step's reload and the history it leaves, as one stretch. `run`
+   * reloads the file and answers the history to keep. A reload from elsewhere
+   * in that stretch (a save) has ended the history, and it stays ended: the
+   * step's snapshots are of a file that is no longer the one on disk.
+   */
+  const throughStepReload = async <T,>(
+    run: (held: WrittenSteps) => Promise<{ history: WrittenSteps; value: T }>,
+  ): Promise<T> => {
+    const held = writtenRef.current
+    const clears = writtenClearsRef.current
+    const ended = { undo: [], redo: [] }
+    stepReloadsRef.current += 1
+    try {
+      const { history, value } = await run(held)
+      const own = writtenClearsRef.current === clears + 1
+      if (!own)
+        for (const snapshot of snapshotsOf(history)) unheldSnapshotsRef.current.add(snapshot)
+      setWritten(own ? history : ended)
+      return value
+    } catch (err) {
+      const cleared = writtenClearsRef.current - clears
+      if (cleared > 0) setWritten(cleared === 1 ? held : ended)
+      throw err
+    } finally {
+      stepReloadsRef.current -= 1
+    }
+  }
+  /** Reloads the file a change just wrote, and keeps the file from *before* it as an Undo step */
+  const reloadWritten = (before: string): Promise<number> =>
+    throughStepReload(async (held) => {
+      let pageCount: number
+      try {
+        pageCount = await loadDoc(filePath, doc)
+      } catch (err) {
+        void window.pdfApi.dropSnapshots([before])
+        throw err
+      }
+      const after = await window.pdfApi.snapshotFile(filePath)
+      if (after.ok) {
+        const undo = [
+          ...held.undo.slice(-(MAX_WRITTEN_STEPS - 1)),
+          { before, after: after.snapshot },
+        ]
+        return { history: { undo, redo: [] }, value: pageCount }
+      }
+      // the change is in the file but cannot be stepped over: earlier steps would put back a file without it
+      unheldSnapshotsRef.current.add(before)
+      return { history: { undo: [], redo: [] }, value: pageCount }
+    })
+  /** The file as it is now, kept for Undo; a change that cannot be undone is not made */
+  const snapshotBefore = async (): Promise<string> => {
+    const kept = await window.pdfApi.snapshotFile(filePath)
+    if (!kept.ok) throw new Error(kept.error)
+    return kept.snapshot
+  }
+
+  /** Undo or Redo of a change written at once, once no pending edit is left; false when there is none */
+  const stepWritten = (direction: 'undo' | 'redo'): boolean => {
+    const { undo: undoable, redo: redoable } = writtenRef.current
+    const steps = direction === 'undo' ? undoable : redoable
+    const step = steps[steps.length - 1]
+    if (!step || dirty || writtenStepBusyRef.current) return false
+    writtenStepBusyRef.current = true
+    void (async () => {
+      try {
+        const result = await window.pdfApi.restoreFile({
+          path: filePath,
+          snapshot: direction === 'undo' ? step.before : step.after,
+        })
+        if (!result.ok) {
+          opFailed(result.error)
+          return
+        }
+        await throughStepReload(async () => {
+          await loadDoc(filePath, doc)
+          const history =
+            direction === 'undo'
+              ? { undo: undoable.slice(0, -1), redo: [...redoable, step] }
+              : { undo: [...undoable, step], redo: redoable.slice(0, -1) }
+          return { history, value: undefined }
+        })
+      } finally {
+        writtenStepBusyRef.current = false
+      }
+    })()
+    return true
+  }
+
   const rewriteInPlace = async (
     run: () => Promise<{ ok: true } | { ok: true; canceled: true } | { ok: false; error: string }>,
   ): Promise<FileOpResult> => {
-    const result = await runFileOp(run)
-    if (!result.ok || 'canceled' in result) return result
-    return { ok: true, pageCount: await loadDoc(filePath, doc) }
+    const held: { before?: string } = {}
+    const result = await runFileOp(async () => {
+      try {
+        held.before = await snapshotBefore()
+      } catch (err) {
+        return { ok: false as const, error: err instanceof Error ? err.message : String(err) }
+      }
+      return run()
+    })
+    if (!result.ok || 'canceled' in result) {
+      if (held.before) void window.pdfApi.dropSnapshots([held.before])
+      return result
+    }
+    return {
+      ok: true,
+      pageCount: held.before ? await reloadWritten(held.before) : await loadDoc(filePath, doc),
+    }
   }
   const baseName = () => fileName.replace(/\.pdf$/i, '')
 
@@ -6028,16 +7244,38 @@ export default function App() {
     void extractPagesToFile(pages.map((n) => n - 1))
   }
 
+  const reduceFileSize = async (): Promise<void> => {
+    if (!filePath) return
+    const outcome = await window.pdfApi.reduceFileSize(filePath)
+    if (!outcome.ok) {
+      if (!('canceled' in outcome)) showNotice(outcome.reason)
+      return
+    }
+    const savedPct =
+      outcome.bytesBefore > 0 ? Math.round((1 - outcome.bytesAfter / outcome.bytesBefore) * 100) : 0
+    // a run that came out bigger writes nothing and lands here as <= 0%: the
+    // toast says the file is already small instead of inventing a reduction
+    showNotice(savedPct > 0 ? t('reduceDone', { pct: savedPct }) : t('reduceAlreadySmall'))
+  }
+
   const insertPdf = (afterOrigIdx: number) => {
     // the flush bakes the visible order into the file, so the anchor becomes its visible position
     const afterPageIndex = visListOf(orderRef.current).indexOf(afterOrigIdx)
     return flushThen(async () => {
-      const result = await window.pdfApi.insertPdf({ path: filePath, afterPageIndex })
-      if (!result.ok) {
-        opFailed(result.error)
+      let before: string
+      try {
+        before = await snapshotBefore()
+      } catch (err) {
+        opFailed(err instanceof Error ? err.message : String(err))
         return
       }
-      if (!('canceled' in result)) await loadDoc(filePath, doc)
+      const result = await window.pdfApi.insertPdf({ path: filePath, afterPageIndex })
+      if (!result.ok || 'canceled' in result) {
+        void window.pdfApi.dropSnapshots([before])
+        if (!result.ok) opFailed(result.error)
+        return
+      }
+      await reloadWritten(before)
     })
   }
 
@@ -6151,7 +7389,7 @@ export default function App() {
       const canvas = document.createElement('canvas')
       canvas.width = Math.floor(viewport.width)
       canvas.height = Math.floor(viewport.height)
-      await page.render({ canvas, viewport }).promise
+      await drawPageOnce(page, { canvas, viewport })
       const png = canvas.toDataURL('image/png').split(',')[1]
       canvas.width = 0
       if (!png) return
@@ -6174,76 +7412,14 @@ export default function App() {
     void cropPagesOnDisk(pages, crop)
   }
 
-  // currentPage only tracks scroll, so it can outlive a page deletion
-  const printCurrentPage = Math.max(1, Math.min(currentPage, pageCount))
-  const openPrintDlg = () => {
-    setPrintMode('all')
-    setPrintInput(String(printCurrentPage))
-    setPrintInvalid(false)
-    setPrintParity('all')
-    setPrintDlg(true)
-    window.pdfApi
-      .listPrinters()
-      .then(setPrinters)
-      .catch(() => undefined)
-  }
-
-  /** Print: save first (markups/forms/page ops all into the file), then reload from the file to render, avoiding a destroyed old doc */
-  // Synchronous re-entry guard: the menu accelerator and the renderer's own ⌘P can both
-  // fire, and the `printing` state only updates after the async flush has started
-  const printBusyRef = useRef(false)
-  // `pages` are 1-based file pages; the flush compacts the file to the visible
-  // order first, so visible page v prints as file page v.
-  const printDoc = async (pages?: number[]) => {
-    if (printBusyRef.current) return
-    printBusyRef.current = true
-    const job =
-      printDevice === PRINT_SYSTEM_DIALOG
-        ? undefined
-        : {
-            deviceName: printDevice,
-            copies: printCopies,
-            collate: printCollate,
-            duplex: printDuplex,
-          }
-    try {
-      await flushThen(async () => {
-        setPrinting(true)
-        try {
-          const data = await window.pdfApi.readFile(filePath)
-          const pdoc = await getDocument({ data: new Uint8Array(data), ...DOC_OPTS }).promise
-          try {
-            await printPdf(pdoc, pages, job)
-          } finally {
-            void pdoc.loadingTask.destroy()
-          }
-        } catch (err) {
-          opFailed(err instanceof Error ? err.message : String(err))
-        } finally {
-          setPrinting(false)
-        }
-      })
-    } finally {
-      printBusyRef.current = false
-    }
-  }
-
-  /** Print dialog confirm: visible page numbers → 1-based file pages */
-  const confirmPrint = () => {
-    const pages =
-      printMode === 'all'
-        ? Array.from({ length: pageCount }, (_x, i) => i + 1)
-        : printMode === 'current'
-          ? [printCurrentPage]
-          : parsePageRanges(printInput, pageCount)
-    const subset = pages ? filterPageParity(pages, printParity) : []
-    if (subset.length === 0) {
-      setPrintInvalid(true)
-      return
-    }
-    setPrintDlg(false)
-    void printDoc(printMode === 'all' && printParity === 'all' ? undefined : subset)
-  }
+  const print = usePrintJob({
+    filePath,
+    pageCount,
+    currentPage,
+    flushThen,
+    opFailed,
+    diskPasswordRef,
+  })
 
   /** Capability surface for AI tools; rebuilt each render (AiPanel mirrors it via refs to get the latest) */
   /** One context line about edits queued but unsaved — the model cannot see them in the file */
@@ -6289,9 +7465,10 @@ export default function App() {
     let deletedMarkups = 0
     for (const d of annotDeletes) {
       if (deleted.has(d.annot.pageIndex)) continue // its whole page is already excluded
-      if (d.annot.type === 'note') {
-        if (d.annot.inReplyTo === null) deletedThreads++
-      } else deletedMarkups++
+      if ('inReplyTo' in d.annot && d.annot.inReplyTo === null) deletedThreads++
+      // a commented markup is saved note-shaped: its quads are in quadPoints
+      if ('quads' in d.annot || ('quadPoints' in d.annot && d.annot.quadPoints?.length))
+        deletedMarkups++
     }
     // scan still running: "unknown" must not read as "none" — a run started right
     // after open would otherwise never hear the file carries review feedback
@@ -6325,7 +7502,25 @@ export default function App() {
     currentPage: () => (visList[currentPage - 1] ?? 0) + 1,
     readOnly: () => readOnly,
     ocrText: (origIdx) => ocrPages.get(origIdx)?.entry.text ?? null,
-    selection: () => aiSelection,
+    // a region still reading its text and picture is not the scope yet: the chip,
+    // the quote and the request all start from the filled region
+    selection: () =>
+      aiSelection && !aiSelection.region?.reading
+        ? {
+            page: aiSelection.page,
+            lastPage: aiSelection.lastPage,
+            text: aiSelection.text,
+            ...(aiSelection.region
+              ? {
+                  region: {
+                    ...aiSelection.region.display,
+                    picture: aiSelection.region.image !== null,
+                  },
+                }
+              : {}),
+          }
+        : null,
+    regionImage: () => aiSelection?.region?.image ?? null,
     pendingSummary: aiPendingSummary,
     annotationSummary: aiAnnotationSummary,
     annotationsOn: async (origIdx) => {
@@ -6399,6 +7594,8 @@ export default function App() {
     },
     outline: () => outline,
     searchIndex: getSearchIndex,
+    redactionCount: () => redactionsRef.current.length,
+    addRedactions: appendRedactions,
     isDeleted: (i) => deletedRef.current.has(i),
     gotoPage: (p) => {
       if (orderRef.current !== order) {
@@ -6596,6 +7793,178 @@ export default function App() {
   }
 
   /** Internal destination of a Link annotation → jump to that page */
+  // ── Bookmark editing (embedded outlines only; fail-closed on named dests) ──
+
+  /** The original tree as the write model: every node gains pageIndex (0-based)
+      resolved through doc.getPageIndex; a named destination or url-only entry
+      cannot be rebuilt exactly, so it marks the whole edit unresolvable. */
+  const resolveOutlineForEdit = async (
+    nodes: OutlineNode[],
+  ): Promise<{
+    tree: {
+      title: string
+      pageIndex: number
+      top?: number | null
+      children?: { title: string; pageIndex: number; top?: number | null }[]
+    }[]
+    unresolvable: boolean
+  }> => {
+    let unresolvable = false
+    const walk = async (
+      list: OutlineNode[],
+    ): Promise<
+      {
+        title: string
+        pageIndex: number
+        top?: number | null
+        children?: { title: string; pageIndex: number; top?: number | null }[]
+      }[]
+    > => {
+      const out: {
+        title: string
+        pageIndex: number
+        top?: number | null
+        children?: { title: string; pageIndex: number; top?: number | null }[]
+      }[] = []
+      for (const node of list) {
+        let pageIndex: number | null = null
+        let top: number | null = null
+        if (Array.isArray(node.dest)) {
+          const ref = node.dest[0]
+          try {
+            pageIndex =
+              typeof ref === 'number'
+                ? ref
+                : await doc!.getPageIndex(ref as Parameters<PDFDocumentProxy['getPageIndex']>[0])
+            top = destTop(node.dest)
+          } catch {
+            pageIndex = null
+          }
+        } else if (typeof node.dest === 'string') {
+          try {
+            const arr = await doc!.getDestination(node.dest)
+            if (Array.isArray(arr)) {
+              const ref = arr[0]
+              pageIndex =
+                typeof ref === 'number'
+                  ? ref
+                  : await doc!.getPageIndex(ref as Parameters<PDFDocumentProxy['getPageIndex']>[0])
+              top = destTop(arr)
+            }
+          } catch {
+            pageIndex = null
+          }
+        }
+        if (node.url || pageIndex === null) unresolvable = true
+        out.push({
+          title: node.title,
+          ...(pageIndex !== null ? { pageIndex } : { pageIndex: 0 }),
+          ...(top !== null ? { top } : {}),
+          ...(node.items?.length ? { children: await walk(node.items) } : {}),
+        })
+      }
+      return out
+    }
+    if (!doc) return { tree: [], unresolvable: true }
+    const tree = await walk(nodes)
+    return { tree, unresolvable }
+  }
+
+  const startBookmarkEdit = (): void => {
+    // A committed (unsaved) tree reopens as is; the file's outline is only the
+    // starting point when nothing is pending
+    if (pendingOutline?.tree) {
+      setPendingOutline({ ...pendingOutline, editing: true })
+      return
+    }
+    if (!outline || outlineGenerated || !doc) return
+    void resolveOutlineForEdit(outline).then((resolved) =>
+      setPendingOutline({
+        ...resolved,
+        tree: resolved.unresolvable ? null : resolved.tree,
+        edited: false,
+        editing: true,
+      }),
+    )
+  }
+
+  /** ✓: leave edit mode and keep an edited tree for Save; an untouched one is simply dropped */
+  const finishBookmarkEdit = (): void => {
+    setPendingOutline((prev) => (prev?.edited && prev.tree ? { ...prev, editing: false } : null))
+  }
+
+  const addBookmarkForCurrentPage = (): void => {
+    const base = pendingOutline
+    if (!base || base.tree === null) return
+    const title = t('outlineNewTitle')
+    const entry = {
+      title,
+      pageIndex: visList[currentPage - 1] ?? 0,
+      top: null,
+      children: [],
+    }
+    setPendingOutline({ ...base, edited: true, tree: [...base.tree, { ...entry, children: [] }] })
+  }
+
+  type BookmarkNode = {
+    title: string
+    pageIndex: number
+    top?: number | null
+    children?: BookmarkNode[]
+  }
+
+  /** Mutate one node by index path ('0.1.0'); a null outcome deletes it */
+  const mutateBookmark = (
+    list: BookmarkNode[],
+    path: number[],
+    fn: (node: BookmarkNode) => BookmarkNode | null,
+  ): BookmarkNode[] => {
+    const [head, ...rest] = path
+    const next: BookmarkNode[] = []
+    list.forEach((node, index) => {
+      if (index !== head) {
+        next.push(node)
+        return
+      }
+      if (rest.length === 0) {
+        const outcome = fn(node)
+        if (outcome !== null) next.push(outcome)
+        return
+      }
+      next.push(
+        node.children?.length
+          ? { ...node, children: mutateBookmark(node.children, rest, fn) }
+          : node,
+      )
+    })
+    return next
+  }
+
+  const deleteBookmarkAt = (path: string): void => {
+    const base = pendingOutline
+    if (!base?.tree) return
+    setPendingOutline({
+      ...base,
+      edited: true,
+      tree: mutateBookmark(base.tree, path.split('.').map(Number), () => null),
+    })
+  }
+
+  const renameBookmarkAt = (path: string, title: string): void => {
+    const base = pendingOutline
+    if (!base?.tree) return
+    const trimmed = title.trim()
+    if (trimmed === '') return
+    setPendingOutline({
+      ...base,
+      edited: true,
+      tree: mutateBookmark(base.tree, path.split('.').map(Number), (entry) => ({
+        ...entry,
+        title: trimmed,
+      })),
+    })
+  }
+
   const goToDest = async (dest: unknown) => {
     if (!doc) return
     try {
@@ -6621,6 +7990,8 @@ export default function App() {
   /** Guard roots (popover panel + its trigger) for the dismissal hooks below */
   const thumbMenuRef = useRef<HTMLDivElement | null>(null)
   const drawColorWrapRef = useRef<HTMLDivElement | null>(null)
+  const drawWidthWrapRef = useRef<HTMLDivElement | null>(null)
+  const pageMenuRef = useRef<HTMLDivElement | null>(null)
   const draftColorWrapRef = useRef<HTMLSpanElement | null>(null)
   const highlightWrapRef = useRef<HTMLDivElement | null>(null)
   const opacityBtnRef = useRef<HTMLButtonElement | null>(null)
@@ -6644,6 +8015,9 @@ export default function App() {
     const top = Math.max(0, Math.min(formMenu.y, window.innerHeight - r.height - 4))
     if (left !== formMenu.x || top !== formMenu.y) setFormMenu({ ...formMenu, x: left, y: top })
   }, [formMenu])
+  useDismissablePopover(redactFindOpen, () => setRedactFindOpen(false), {
+    inside: () => [redactFindWrapRef.current],
+  })
   useDismissablePopover(arrangeOpen, () => setArrangeOpen(false), {
     inside: () => [arrangeWrapRef.current],
   })
@@ -6654,6 +8028,34 @@ export default function App() {
   useDismissablePopover(colorOpen, () => setColorOpen(false), {
     inside: () => [drawColorWrapRef.current],
   })
+  useDismissablePopover(widthOpen, () => setWidthOpen(false), {
+    inside: () => [drawWidthWrapRef.current],
+  })
+  useDismissablePopover(pageMenu != null, () => setPageMenu(null), {
+    inside: () => [pageMenuRef.current],
+  })
+  useLayoutEffect(() => {
+    const el = pageMenuRef.current
+    if (!pageMenu || !el) return
+    const r = el.getBoundingClientRect()
+    const x = Math.max(0, Math.min(pageMenu.x, window.innerWidth - r.width - 4))
+    const y = Math.max(0, Math.min(pageMenu.y, window.innerHeight - r.height - 4))
+    if (x !== pageMenu.x || y !== pageMenu.y) setPageMenu({ x, y })
+  }, [pageMenu])
+  // The hand is the resting pointer: an armed tool or placement takes the press back
+  const handActive =
+    handTool &&
+    status === 'ready' &&
+    !drawTool &&
+    !editTextMode &&
+    !editImageMode &&
+    !pendingSign &&
+    !imagePick &&
+    !pendingTextInsert &&
+    !pendingStaticFill &&
+    !aiRegionMode &&
+    ribbonTab !== 'formDesign'
+  useHandPan(scrollRef, handActive)
 
   // Text-edit color popover follows its draft: closes with the draft
   useEffect(() => {
@@ -6709,7 +8111,7 @@ export default function App() {
 
   // Shell menu Print → same dialog as the ribbon button / ⌘P
   useEffect(() => {
-    return window.pdfApi.onPrintRequest(openPrintDlg)
+    return window.pdfApi.onPrintRequest(print.openPrintDlg)
   })
 
   // Shortcuts: ⌘S/⌘F/⌘P/⌘±/⌘0 + page navigation (only ⌘ combos kept while an input control is focused)
@@ -6723,8 +8125,9 @@ export default function App() {
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           target.isContentEditable)
-      if (!shouldHandleDocumentUndo(e.target, e.key, e.metaKey || e.ctrlKey)) return
-      if (e.metaKey || e.ctrlKey) {
+      // ⌘ on the Mac, Ctrl elsewhere: ⌃F in a form field stays the Mac's forward-character key
+      if (!shouldHandleDocumentUndo(e.target, e.key, isCommandKey(e))) return
+      if (isCommandKey(e)) {
         const k = e.key.toLowerCase()
         if (ribbonTab === 'formDesign' && !formDesignPreview && !inEditable) {
           if (k === 'c' && selectedFormFieldIds.length > 0) {
@@ -6763,7 +8166,7 @@ export default function App() {
           openSearch()
         } else if (k === 'p' && !e.shiftKey) {
           e.preventDefault()
-          openPrintDlg()
+          print.openPrintDlg()
         } else if (e.key === '=' || e.key === '+') {
           e.preventDefault()
           zoomIn()
@@ -6784,11 +8187,13 @@ export default function App() {
         else if (textDraft) setTextDraft(null)
         else if (pendingTextInsert) setPendingTextInsert(null)
         else if (imagePick) setImagePick(null)
+        else if (blockSel) setBlockSel(null)
         else if (editTextMode) setEditTextMode(false)
         else if (editImageMode) setEditImageMode(false)
         else if (pendingSign) setPendingSign(null)
         else if (noteDraft) setNoteDraft(null)
         else if (activeNote) setActiveNote(null)
+        else if (aiRegionMode) setAiRegionMode(false)
         else if (drawTool) setDrawTool(null)
         else if (formMenu) setFormMenu(null)
         else if (formDesignTool) setFormDesignTool(null)
@@ -6798,6 +8203,36 @@ export default function App() {
         return
       }
       if (inEditable) return
+      // A picked paragraph box: Delete removes it, the arrows nudge it (Shift: ×10)
+      const pickedBlock =
+        blockSel && editTextMode && !textDraft && !readOnly && !selected
+          ? pageBlocks.get(blockSel.origIdx)?.[blockSel.idx]
+          : undefined
+      if (pickedBlock && blockSel) {
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault()
+          deleteBlock(blockSel.origIdx, pickedBlock)
+          setBlockSel(null)
+          return
+        }
+        if (e.key.startsWith('Arrow')) {
+          e.preventDefault()
+          const step = NUDGE_PTS * (e.shiftKey ? 10 : 1)
+          const [vx, vy] =
+            e.key === 'ArrowLeft'
+              ? [-step, 0]
+              : e.key === 'ArrowRight'
+                ? [step, 0]
+                : e.key === 'ArrowUp'
+                  ? [0, -step]
+                  : [0, step]
+          const geom = pageGeom(blockSel.origIdx)
+          const [ax, ay] = viewToPdf(geom, 0, 0)
+          const [bx, by] = viewToPdf(geom, vx, vy)
+          commitBlockMove(blockSel.origIdx, pickedBlock, [bx - ax, by - ay])
+          return
+        }
+      }
       if ((e.key === 'Delete' || e.key === 'Backspace') && selectedFormFieldIds.length > 0) {
         e.preventDefault()
         deleteSelectedFormFields()
@@ -6871,7 +8306,15 @@ export default function App() {
   }, [scale])
 
   // renamed / moved from the shell: keep saving to the file's new location
-  useEffect(() => window.pdfApi.onFileRenamed((next) => setFilePath(next)), [])
+  useEffect(
+    () =>
+      window.pdfApi.onFileRenamed((next) => {
+        setFilePath(next)
+        // the open document goes on reading its file, now under the new name
+        if (docSourceRef.current) docSourceRef.current.origin.path = next
+      }),
+    [],
+  )
 
   // Re-read the signatures whenever the document on screen is (re)loaded: a save rewrites the
   // file, which is exactly when an old signature stops matching
@@ -6923,6 +8366,15 @@ export default function App() {
     return () => el.removeEventListener('wheel', onWheel)
   })
 
+  // A narrow window takes spacing, then the big captions, before the band
+  // scrolls. The ribbon is only mounted once a document is showing.
+  const ribbonRoot = collapse.rootRef
+  const ribbonMounted = status === 'ready' && doc !== null
+  useEffect(() => {
+    const root = ribbonRoot.current
+    return root ? installRibbonFit(root) : undefined
+  }, [ribbonRoot, ribbonMounted])
+
   if (status === 'password') {
     return (
       <div className="app">
@@ -6956,7 +8408,13 @@ export default function App() {
     return (
       <div className="app">
         <div className="pdf-placeholder">
-          {status === 'loading' ? t('loading') : status === 'error' ? t('loadError') : t('noFile')}
+          {status === 'loading'
+            ? t('loading')
+            : status === 'error'
+              ? openError
+                ? `${t('loadError')}: ${openError}`
+                : t('loadError')
+              : t('noFile')}
         </div>
       </div>
     )
@@ -7037,6 +8495,17 @@ export default function App() {
             <IconUnderline />
           </span>
           <span>{t('underline')}</span>
+        </button>
+        <button
+          className="rb-big"
+          disabled={readOnly}
+          data-tip={t('squiggly')}
+          onClick={() => applyMarkup('squiggly')}
+        >
+          <span className="rb-big-icon">
+            <IconSquiggly />
+          </span>
+          <span>{t('squiggly')}</span>
         </button>
         <button
           className="rb-big"
@@ -7130,7 +8599,7 @@ export default function App() {
 
   const editTextBtn = (
     <button
-      className={`rb-big${editTextMode ? ' active' : ''}`}
+      className={`rb-big${editTextMode ? ' active armed' : ''}`}
       disabled={readOnly}
       data-tip={t('editTextHint')}
       onClick={() => {
@@ -7152,7 +8621,7 @@ export default function App() {
 
   const insertTextBtn = (
     <button
-      className={`rb-big${pendingTextInsert ? ' active' : ''}`}
+      className={`rb-big${pendingTextInsert ? ' active armed' : ''}`}
       disabled={readOnly}
       data-tip={t('insertTextHint')}
       onClick={() => {
@@ -7187,12 +8656,81 @@ export default function App() {
   const firstSignatureWidget =
     formWidgets.find((widget) => widget.kind === 'signature' && !formWidgetSigned(widget)) ?? null
 
+  const applyProtection = (result: {
+    userPassword: string
+    ownerPassword: string
+    permissions: PdfPermissions
+  }): void => {
+    if (!mayChangeProtection(readOnly, diskLock)) {
+      showNotice(t('pwOwnerNeeded'))
+      setProtectionDlg(false)
+      return
+    }
+    setEncryption(result)
+    setProtectionDirty(true)
+    // the next save writes a file that only opens with the new password; the
+    // file ON DISK keeps the old one until that write lands, so the disk
+    // password follows the save instead of leading it
+    passwordRef.current = result.userPassword
+    pendingDiskPasswordRef.current = result.userPassword
+    setProtectionDlg(false)
+  }
+
+  const removeProtection = (): void => {
+    if (!mayChangeProtection(readOnly, diskLock)) {
+      showNotice(t('pwOwnerNeeded'))
+      setProtectionDlg(false)
+      return
+    }
+    setEncryption(null)
+    setProtectionDirty(true)
+    // the next save writes plain; until then the disk file still needs the old password
+    passwordRef.current = undefined
+    pendingDiskPasswordRef.current = ''
+    setProtectionDlg(false)
+  }
+
   const openCertSignDialog = () => {
     if (dirty || saveInFlightRef.current !== null) {
       showNotice(t('certSaveFirst'))
       return
     }
     setCertSignDlg(true)
+  }
+
+  // Our own writes reload the document themselves and pending edits wait for
+  // their save; what is left is another program having rewritten the file.
+  const staleReload = {
+    doc,
+    idle: () => !dirty && saveInFlightRef.current === null && loadsInFlightRef.current === 0,
+    run: async () => {
+      try {
+        await loadDoc(filePath, doc)
+        // read now, not before the load: the reader may have scrolled meanwhile
+        const scrollTop = scrollRef.current?.scrollTop ?? 0
+        searchIndexCache.clear()
+        setSearchResult(null)
+        setSearchCur(0)
+        requestAnimationFrame(() => {
+          if (scrollRef.current) scrollRef.current.scrollTop = scrollTop
+        })
+      } catch (err) {
+        // still being written: look again once it settles; gone or unreadable,
+        // the pages already shown stay
+        if (err instanceof StaleSourceError && doc) staleSourceRef.current(doc)
+      }
+    },
+  }
+  staleReloadRef.current = staleReload
+  staleSourceRef.current = (staleDoc) => {
+    const check = () => {
+      const now = staleReloadRef.current
+      if (now?.doc !== staleDoc) return
+      if (now.idle()) void now.run()
+      // the load that adopted it may still be finishing: look again after it
+      else if (loadsInFlightRef.current > 0) window.setTimeout(check, STALE_RELOAD_MS)
+    }
+    window.setTimeout(check, STALE_RELOAD_MS)
   }
 
   /** The signed copy becomes this tab's document; reload it like a Save As target */
@@ -7204,7 +8742,7 @@ export default function App() {
     try {
       await loadDoc(path, doc)
       searchIndexCache.clear()
-      setSearchMatches([])
+      setSearchResult(null)
       setSearchCur(0)
       setStatus('ready')
       requestAnimationFrame(() => {
@@ -7265,6 +8803,60 @@ export default function App() {
           </span>
           <span>{t('outline')}</span>
         </button>
+        <button
+          className={`rb-big${sidebar === 'comments' ? ' active' : ''}`}
+          onClick={() => setSidebar((v) => (v === 'comments' ? null : 'comments'))}
+        >
+          <span className="rb-big-icon">
+            <IconComments />
+          </span>
+          <span>{t('commentsPanel')}</span>
+        </button>
+        <button
+          className={`rb-big${sidebar === 'compare' ? ' active' : ''}`}
+          disabled={status !== 'ready'}
+          onClick={() => setSidebar((v) => (v === 'compare' ? null : 'compare'))}
+        >
+          <span className="rb-big-icon">
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="4.8" y="4.8" width="8.1" height="14.4" rx="0.9" />
+              <path d="M 15.6 7.05 L 19.2 7.05 M 15.6 12 L 19.2 12 M 15.6 16.95 L 19.2 16.95" />
+            </svg>
+          </span>
+          <span>{t('compare')}</span>
+        </button>
+        <button
+          className={`rb-big${sidebar === 'attachments' ? ' active' : ''}`}
+          disabled={status !== 'ready'}
+          onClick={() => setSidebar((v) => (v === 'attachments' ? null : 'attachments'))}
+        >
+          <span className="rb-big-icon">
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M20 11.5 12.3 19.2 a4.6 4.6 0 0 1-6.5-6.5 L13.6 5 a3.1 3.1 0 0 1 4.4 4.4 L10.6 16.8 a1.6 1.6 0 0 1-2.2-2.2 L15 8" />
+            </svg>
+          </span>
+          <span>{t('attachments')}</span>
+        </button>
         {searchBtn}
         <button
           className={`rb-big${spread === 2 ? ' active' : ''}`}
@@ -7275,9 +8867,37 @@ export default function App() {
           <span>{spread === 2 ? t('singlePage') : t('twoPage')}</span>
         </button>
         <button
+          className={`rb-big${handTool ? ' active armed' : ''}`}
+          data-tip={t('handTool')}
+          aria-pressed={handTool}
+          onClick={() => setHandTool((v) => !v)}
+        >
+          <span className="rb-big-icon">
+            <IconHand />
+          </span>
+          <span>{t('handTool')}</span>
+        </button>
+        {aiSidebarEnabled && (
+          <button
+            className={`rb-big${aiRegionMode ? ' active armed' : ''}`}
+            data-tip={t('aiRegionToolTip')}
+            aria-pressed={aiRegionMode}
+            onClick={() => {
+              setDrawTool(null)
+              setAiRegionMode((v) => !v)
+            }}
+          >
+            <span className="rb-big-icon">
+              <IconAiRegion />
+            </span>
+            <span>{t('aiRegionTool')}</span>
+          </button>
+        )}
+        <button
           className={`rb-big${nightMode ? ' active' : ''}`}
           data-tip={t('nightMode')}
-          onClick={() => setNightMode((v) => !v)}
+          aria-pressed={nightMode}
+          onClick={toggleNightMode}
         >
           <span className="rb-big-icon">
             <IconNight />
@@ -7287,6 +8907,8 @@ export default function App() {
       </div>
     </div>
   )
+
+  const resizeView = blockResize ? blockResizeView() : null
 
   return (
     <div className="app" inert={redactionCopyInFlight} aria-busy={redactionCopyInFlight}>
@@ -7305,7 +8927,7 @@ export default function App() {
             className="qa-btn"
             data-tip={`${t('undo')} (${platformShortcuts('⌘Z')})`}
             aria-label={`${t('undo')} (${platformShortcuts('⌘Z')})`}
-            disabled={undoStack.length === 0}
+            disabled={undoStack.length === 0 && written.undo === 0}
             onClick={undo}
           >
             <IconUndo />
@@ -7314,7 +8936,7 @@ export default function App() {
             className="qa-btn"
             data-tip={`${t('redo')} (${platformShortcuts('⇧⌘Z')})`}
             aria-label={`${t('redo')} (${platformShortcuts('⇧⌘Z')})`}
-            disabled={redoStack.length === 0}
+            disabled={redoStack.length === 0 && written.redo === 0}
             onClick={redo}
           >
             <IconRedo />
@@ -7445,14 +9067,14 @@ export default function App() {
                     <button
                       className={`rb-big${convertOpen ? ' active' : ''}`}
                       data-tip={t('convertPdfTip')}
-                      disabled={convertBusy}
+                      disabled={convertBusy || exporting !== null}
                       onClick={() => setConvertOpen((v) => !v)}
                     >
                       <span className="rb-big-icon">
                         <IconConvertPdf />
                         <RbCaret />
                       </span>
-                      <span>{t('convertPdf')}</span>
+                      <span>{exporting ? t('exporting') : t('convertPdf')}</span>
                     </button>
                     {convertOpen && (
                       <div className="rb-drop rb-menu">
@@ -7465,6 +9087,25 @@ export default function App() {
                           {t('convertToMarkdown')}
                         </button>
                         <button onClick={() => void convertTo('html')}>{t('convertToHtml')}</button>
+                        <div className="rb-menu-sep" />
+                        <button
+                          title={t('exportImagesAll')}
+                          onClick={() => {
+                            setConvertOpen(false)
+                            void exportImages(true)
+                          }}
+                        >
+                          {t('exportImages')}
+                        </button>
+                        <button
+                          title={t('exportImagesAllJpg')}
+                          onClick={() => {
+                            setConvertOpen(false)
+                            void exportImages(true, 'jpg')
+                          }}
+                        >
+                          {t('exportImagesJpg')}
+                        </button>
                       </div>
                     )}
                   </div>
@@ -7479,24 +9120,13 @@ export default function App() {
                   <button
                     className="rb-big"
                     data-tip={`${t('print')} (${platformShortcuts('⌘P')})`}
-                    disabled={printing}
-                    onClick={openPrintDlg}
+                    disabled={print.printing}
+                    onClick={print.openPrintDlg}
                   >
                     <span className="rb-big-icon">
                       <IconPrint />
                     </span>
-                    <span>{printing ? t('printPreparing') : t('print')}</span>
-                  </button>
-                  <button
-                    className="rb-big"
-                    data-tip={t('exportImagesAll')}
-                    disabled={exporting}
-                    onClick={() => void exportImages(true)}
-                  >
-                    <span className="rb-big-icon">
-                      <IconExportImg />
-                    </span>
-                    <span>{exporting ? t('exporting') : t('exportImages')}</span>
+                    <span>{print.printing ? t('printPreparing') : t('print')}</span>
                   </button>
                   <button
                     className="rb-big"
@@ -7551,7 +9181,7 @@ export default function App() {
                   {DRAW_TOOLS.map(({ tool, icon: DrawIcon, key }) => (
                     <button
                       key={tool}
-                      className={`rb-big${drawTool === tool ? ' active' : ''}`}
+                      className={`rb-big${drawTool === tool ? ' active armed' : ''}`}
                       disabled={readOnly}
                       data-tip={t(key)}
                       onClick={() => {
@@ -7560,6 +9190,14 @@ export default function App() {
                         setPendingTextInsert(null)
                         setImagePick(null)
                         setEditImageMode(false)
+                        if (tool === 'measure' && drawTool === 'measure') {
+                          // a second click disarms the tool like every other
+                          // one and asks the next measure line to re-open the
+                          // scale dialog, so a wrong first entry is never
+                          // stuck for the session
+                          measureRecalibrateRef.current = true
+                          keepMeasureRecalibrateRef.current = true
+                        }
                         setDrawTool((v) => (v === tool ? null : tool))
                       }}
                     >
@@ -7570,7 +9208,7 @@ export default function App() {
                     </button>
                   ))}
                   <button
-                    className={`rb-big${drawTool === 'redact' ? ' active' : ''}`}
+                    className={`rb-big${drawTool === 'redact' ? ' active armed' : ''}`}
                     disabled={readOnly}
                     data-tip={t('redactHint')}
                     onClick={() => {
@@ -7585,6 +9223,33 @@ export default function App() {
                     </span>
                     <span>{t('redact')}</span>
                   </button>
+                  <div className="rb-drop-wrap" ref={redactFindWrapRef}>
+                    <button
+                      className={`rb-big${redactFindOpen ? ' active' : ''}`}
+                      disabled={readOnly || redactionCopyInFlight}
+                      data-tip={t('redactFindHint')}
+                      onClick={() => setRedactFindOpen((v) => !v)}
+                    >
+                      <span className="rb-big-icon">
+                        <IconSearch />
+                        <RbCaret />
+                      </span>
+                      <span>{t('redactFind')}</span>
+                    </button>
+                    {redactFindOpen && (
+                      <div className="rb-drop rb-menu">
+                        {REDACT_PATTERNS.map((p) => (
+                          <button key={p} onClick={() => runRedactFind([p])}>
+                            {t(REDACT_PATTERN_LABELS[p])}
+                          </button>
+                        ))}
+                        <div className="rb-menu-sep" />
+                        <button onClick={() => runRedactFind(REDACT_PATTERNS)}>
+                          {t('redactFindAll')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
                   {redactions.length > 0 && (
                     <>
                       <button
@@ -7604,7 +9269,7 @@ export default function App() {
                     </>
                   )}
                   <button
-                    className={`rb-big${pendingSign ? ' active' : ''}`}
+                    className={`rb-big${pendingSign ? ' active armed' : ''}`}
                     disabled={readOnly}
                     data-tip={t('signTitle')}
                     onClick={() => {
@@ -7627,6 +9292,17 @@ export default function App() {
                       <IconCertSign />
                     </span>
                     <span>{t('certSign')}</span>
+                  </button>
+                  <button
+                    className="rb-big"
+                    disabled={!protectionEditable || status !== 'ready'}
+                    data-tip={t('protectHint')}
+                    onClick={() => setProtectionDlg(true)}
+                  >
+                    <span className="rb-big-icon">
+                      <IconProtect />
+                    </span>
+                    <span>{t('protect')}</span>
                   </button>
                   {digitalSignatures.length > 0 && (
                     <button
@@ -7668,6 +9344,39 @@ export default function App() {
                       />
                     )}
                   </div>
+                  <div ref={drawWidthWrapRef} className="rb-drop-wrap">
+                    <button
+                      className={`rb-big${widthOpen ? ' active' : ''}`}
+                      disabled={readOnly}
+                      data-tip={t('drawWidth')}
+                      onClick={() => setWidthOpen((v) => !v)}
+                    >
+                      <span className="rb-big-icon">
+                        <IconLineWidth />
+                        <RbCaret />
+                      </span>
+                      <span>{t('drawWidth')}</span>
+                    </button>
+                    {widthOpen && (
+                      <div className="rb-drop rb-menu" role="menu">
+                        {STROKE_WIDTHS.map((w) => (
+                          <button
+                            key={w}
+                            role="menuitemradio"
+                            aria-checked={drawWidth === w}
+                            className={`rb-width-item${drawWidth === w ? ' active' : ''}`}
+                            onClick={() => {
+                              setDrawWidth(w)
+                              setWidthOpen(false)
+                            }}
+                          >
+                            <span className="rb-width-line" style={{ height: w }} />
+                            <span>{w} pt</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             </>
@@ -7679,7 +9388,7 @@ export default function App() {
                   {editTextBtn}
                   {insertTextBtn}
                   <button
-                    className={`rb-big${imagePick && !pendingStaticFill ? ' active' : ''}`}
+                    className={`rb-big${imagePick && !pendingStaticFill ? ' active armed' : ''}`}
                     disabled={readOnly}
                     data-tip={t('insertImageHint')}
                     onClick={() => (imagePick ? setImagePick(null) : pickInsertImage())}
@@ -7690,7 +9399,7 @@ export default function App() {
                     <span>{t('insertImage')}</span>
                   </button>
                   <button
-                    className={`rb-big${editImageMode ? ' active' : ''}`}
+                    className={`rb-big${editImageMode ? ' active armed' : ''}`}
                     disabled={readOnly}
                     data-tip={t('editImageHint')}
                     onClick={() => {
@@ -7707,6 +9416,25 @@ export default function App() {
                       <IconEditImage />
                     </span>
                     <span>{t('editImage')}</span>
+                  </button>
+                  <button
+                    className={`rb-big${drawTool === 'link' ? ' active armed' : ''}`}
+                    disabled={readOnly}
+                    data-tip={t('editLinkHint')}
+                    onClick={() => {
+                      setEditTextMode(false)
+                      setTextDraft(null)
+                      setPendingTextInsert(null)
+                      setPendingSign(null)
+                      setImagePick(null)
+                      setEditImageMode(false)
+                      setDrawTool((tool) => (tool === 'link' ? null : 'link'))
+                    }}
+                  >
+                    <span className="rb-big-icon">
+                      <IconLink />
+                    </span>
+                    <span>{t('editLink')}</span>
                   </button>
                 </div>
               </div>
@@ -7744,7 +9472,7 @@ export default function App() {
                     <span>{t('aiFillFormBtn')}</span>
                   </button>
                   <button
-                    className={`rb-big${pendingStaticFill === 'text' ? ' active' : ''}`}
+                    className={`rb-big${pendingStaticFill === 'text' ? ' active armed' : ''}`}
                     disabled={readOnly}
                     data-tip={t('formAddTextHint')}
                     onClick={() => {
@@ -7762,7 +9490,7 @@ export default function App() {
                     <span>{t('formAddText')}</span>
                   </button>
                   <button
-                    className={`rb-big${pendingStaticFill === 'check' ? ' active' : ''}`}
+                    className={`rb-big${pendingStaticFill === 'check' ? ' active armed' : ''}`}
                     disabled={readOnly}
                     data-tip={t('formAddCheckHint')}
                     onClick={() => startStaticFormMark('check')}
@@ -7773,7 +9501,7 @@ export default function App() {
                     <span>{t('formAddCheck')}</span>
                   </button>
                   <button
-                    className={`rb-big${pendingStaticFill === 'cross' ? ' active' : ''}`}
+                    className={`rb-big${pendingStaticFill === 'cross' ? ' active armed' : ''}`}
                     disabled={readOnly}
                     data-tip={t('formAddCrossHint')}
                     onClick={() => startStaticFormMark('cross')}
@@ -7842,7 +9570,7 @@ export default function App() {
                     <span>{t('sign')}</span>
                   </button>
                   <button
-                    className={`rb-big${imagePick && !pendingStaticFill ? ' active' : ''}`}
+                    className={`rb-big${imagePick && !pendingStaticFill ? ' active armed' : ''}`}
                     disabled={readOnly}
                     data-tip={t('insertImageHint')}
                     onClick={() => (imagePick ? setImagePick(null) : pickInsertImage())}
@@ -7893,7 +9621,7 @@ export default function App() {
                   ).map(([kind, FieldIcon, labelKey, hintKey]) => (
                     <button
                       key={kind}
-                      className={`rb-big${formDesignTool === kind ? ' active' : ''}`}
+                      className={`rb-big${formDesignTool === kind ? ' active armed' : ''}`}
                       disabled={readOnly}
                       data-tip={t(hintKey)}
                       aria-pressed={formDesignTool === kind}
@@ -8079,6 +9807,30 @@ export default function App() {
                   </button>
                   <button
                     className="rb-big"
+                    disabled={status !== 'ready' || readOnly}
+                    data-tip={t('reduceHint')}
+                    onClick={() => void reduceFileSize()}
+                  >
+                    <span className="rb-big-icon">
+                      <svg
+                        width="20"
+                        height="20"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M 15.15 5.25 A 7.65 7.65 0 1 0 18.75 11.1" />
+                        <path d="M 15.15 3.45 L 15.15 7.95 L 10.65 7.95" />
+                      </svg>
+                    </span>
+                    <span>{t('reduce')}</span>
+                  </button>
+                  <button
+                    className="rb-big"
                     disabled={readOnly}
                     onClick={() => insertBlankPage(curOrigIdx)}
                   >
@@ -8086,6 +9838,17 @@ export default function App() {
                       <IconInsertBlank />
                     </span>
                     <span>{t('insertBlankPage')}</span>
+                  </button>
+                  <button
+                    className="rb-big"
+                    disabled={readOnly || pageCount === 0}
+                    data-tip={t('batesHint')}
+                    onClick={() => setBatesDlg(true)}
+                  >
+                    <span className="rb-big-icon">
+                      <IconBates />
+                    </span>
+                    <span>{t('bates')}</span>
                   </button>
                   <button
                     className="rb-big"
@@ -8181,10 +9944,27 @@ export default function App() {
             <>
               {viewNavGroup}
               <div className="ribbon-sep" />
+              <div className="ribbon-group">
+                <div className="ribbon-group-items">
+                  <button
+                    className="rb-big"
+                    disabled={status !== 'ready' || ocrRunning}
+                    data-tip={t('ocrRecognizeTip')}
+                    onClick={() => startOcrPass(null, 0, Number.POSITIVE_INFINITY)}
+                  >
+                    <span className="rb-big-icon">
+                      <IconEye />
+                    </span>
+                    <span>{t('ocrRecognize')}</span>
+                  </button>
+                </div>
+              </div>
+              <div className="ribbon-sep" />
               {pageZoomGroup}
             </>
           )}
         </div>
+        <RibbonEdgeScroll />
       </div>
       <input
         ref={imageFileRef}
@@ -8248,6 +10028,22 @@ export default function App() {
               <div className="pdf-thumbs pdf-outline-pane" style={{ width: sidebarW }}>
                 <div className="pdf-outline-header">
                   <span>{t('outline')}</span>
+                  {!outlineGenerated && (
+                    <button
+                      type="button"
+                      className="rb-icon"
+                      aria-label={t('outlineEdit')}
+                      data-tip={t('outlineEdit')}
+                      disabled={status !== 'ready' || readOnly}
+                      onClick={() =>
+                        pendingOutline?.editing ? finishBookmarkEdit() : startBookmarkEdit()
+                      }
+                    >
+                      <span style={{ fontSize: 12, fontWeight: 600 }} aria-hidden="true">
+                        {pendingOutline?.editing ? '✓' : '✎'}
+                      </span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="rb-icon"
@@ -8276,13 +10072,113 @@ export default function App() {
                   label={t('outline')}
                   emptyLabel={t('searchNoResults')}
                   onGoToDest={(dest) => void goToDest(dest)}
+                  pending={pendingOutline?.tree ?? null}
+                  editing={pendingOutline?.editing ?? false}
+                  labels={{
+                    add: t('outlineAdd'),
+                    rename: t('outlineRename'),
+                    delete: t('outlineDelete'),
+                  }}
+                  onGoToPage={(pageIndex) => scrollToPage(visList.indexOf(pageIndex) + 1)}
+                  onAdd={addBookmarkForCurrentPage}
+                  onRename={renameBookmarkAt}
+                  onDelete={deleteBookmarkAt}
+                />
+              </div>
+            )}
+            {sidebar === 'comments' && (
+              <div className="pdf-thumbs pdf-outline-pane" style={{ width: sidebarW }}>
+                <div className="pdf-outline-header">
+                  <span>{t('commentsPanel')}</span>
+                  <button
+                    type="button"
+                    className="rb-icon"
+                    aria-label={t('aiCollapsePanel')}
+                    data-tip={t('aiCollapsePanel')}
+                    onClick={() => setSidebar(null)}
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="m14 6-6 6 6 6" />
+                    </svg>
+                  </button>
+                </div>
+                <CommentsPanel
+                  t={t}
+                  entries={commentEntries ?? []}
+                  loading={commentsLoading || commentEntries === null}
+                  onOpen={(e) => {
+                    scrollToPage(visList.indexOf(e.origIdx) + 1)
+                    setNoteDraft(null)
+                    setActiveNote({ origIdx: e.origIdx, rootKey: e.root.key })
+                  }}
+                />
+              </div>
+            )}
+            {sidebar === 'compare' && (
+              <div className="pdf-thumbs" style={{ width: sidebarW }}>
+                <div className="pdf-outline-header">
+                  <span>{t('compare')}</span>
+                  <button
+                    type="button"
+                    className="rb-icon"
+                    aria-label={t('aiCollapsePanel')}
+                    onClick={() => setSidebar(null)}
+                  >
+                    ×
+                  </button>
+                </div>
+                <ComparePanel
+                  t={t}
+                  result={compareResult}
+                  otherName={compareName}
+                  busy={compareBusy}
+                  onPick={() => void runCompare()}
+                  onSwap={() => {
+                    const swapped = !compareSwapped
+                    setCompareSwapped(swapped)
+                    const sides = compareSidesRef.current
+                    setCompareResult(sides ? compareSides(sides.mine, sides.theirs, swapped) : null)
+                  }}
+                  onGoToPage={(pageNo) => scrollToPage(pageNo)}
+                />
+              </div>
+            )}
+            {sidebar === 'attachments' && (
+              <div className="pdf-thumbs" style={{ width: sidebarW }}>
+                <div className="pdf-outline-header">
+                  <span>{t('attachments')}</span>
+                  <button
+                    type="button"
+                    className="rb-icon"
+                    aria-label={t('aiCollapsePanel')}
+                    onClick={() => setSidebar(null)}
+                  >
+                    ×
+                  </button>
+                </div>
+                <AttachmentsPanel
+                  t={t}
+                  rows={attachmentRows()}
+                  onAdd={() => void addAttachment()}
+                  onExport={(row) => void exportAttachment(row)}
+                  onToggleRemove={toggleAttachmentRemove}
                 />
               </div>
             )}
             {sidebar === 'thumbs' && (
               <div
                 ref={thumbsRef}
-                className="pdf-thumbs"
+                className={`pdf-thumbs${nightMode ? ' pdf-night' : ''}`}
                 style={{ width: sidebarW }}
                 onContextMenu={(e) => {
                   // .pdf-thumb's own padding-bottom is the inter-page gap; its handler lets that bubble up
@@ -8365,6 +10261,7 @@ export default function App() {
                             rotationDelta={rotDelta(origIdx)}
                             visible={visibleThumbs.has(v)}
                             rasterW={thumbRasterW}
+                            nightMode={nightMode}
                           />
                         )}
                         {/* Pending erase ops patch the thumb too, so it tracks the canvas */}
@@ -8372,16 +10269,20 @@ export default function App() {
                           (() => {
                             const lp = livePreview.get(origIdx)!
                             return (
-                              <img
+                              <LivePreviewPatch
                                 className="pdf-thumb-livepreview"
-                                src={`data:image/png;base64,${lp.png}`}
-                                alt=""
+                                png={lp.png}
                                 style={{
                                   left: `${(lp.clip.x / size.width) * 100}%`,
                                   top: `${(lp.clip.y / size.height) * 100}%`,
                                   width: `${(lp.clip.width / size.width) * 100}%`,
                                   height: `${(lp.clip.height / size.height) * 100}%`,
                                 }}
+                                night={nightMode}
+                                doc={doc}
+                                pageNo={origIdx + 1}
+                                rotationDelta={rotDelta(origIdx)}
+                                {...livePreviewPictureRects(origIdx, lp.clip)}
                               />
                             )
                           })()}
@@ -8424,12 +10325,22 @@ export default function App() {
                 })}
               </div>
             )}
-            {(sidebar === 'thumbs' || (sidebar === 'outline' && !!outline)) && (
+            {(sidebar === 'thumbs' ||
+              (sidebar === 'outline' && !!outline) ||
+              sidebar === 'comments') && (
               <div className="pdf-side-resizer" onPointerDown={startSidebarResize} />
             )}
             <div
               ref={scrollRef}
-              className={`pdf-scroll${drawTool ? ' pdf-drawing' : ''}${nightMode ? ' pdf-night' : ''}`}
+              className={`pdf-scroll${drawTool ? ' pdf-drawing' : ''}${handActive ? ' pdf-hand' : ''}${nightMode ? ' pdf-night' : ''}`}
+              onContextMenu={(e) => {
+                // a text selection or an editable keeps the native menu (Copy / Paste)
+                if (e.defaultPrevented || !window.getSelection()?.isCollapsed) return
+                if ((e.target as Element).closest?.('input, textarea, [contenteditable="true"]'))
+                  return
+                e.preventDefault()
+                setPageMenu({ x: e.clientX, y: e.clientY })
+              }}
               onScroll={() => {
                 handleScroll()
                 setSelPopup(null)
@@ -8438,7 +10349,7 @@ export default function App() {
                 clearLineHover()
                 clearBlockHover()
               }}
-              onMouseUp={drawTool ? undefined : handleMouseUp}
+              onMouseUp={drawTool || aiRegionMode ? undefined : handleMouseUp}
               onClick={(e) => {
                 // Clicking anywhere that isn't an annotation clears the selection
                 // (markup overlays are pointer-transparent; when hit they stopPropagation
@@ -8562,30 +10473,41 @@ export default function App() {
                             }
                           }}
                         >
-                          {!isBlankPage(origIdx) && (
-                            <PdfPage
-                              doc={doc}
-                              pageNo={origIdx + 1}
-                              scale={scale}
-                              rotationDelta={rotDelta(origIdx)}
-                              visible={rowVisible}
-                              onRenderState={pageRenderState}
-                            />
-                          )}
+                          {!isBlankPage(origIdx) &&
+                            (failedPages.has(origIdx + 1) ? (
+                              <div className="pdf-page-broken">
+                                <span>{t('loadError')}</span>
+                                <span>#{origIdx + 1}</span>
+                              </div>
+                            ) : (
+                              <PdfPage
+                                doc={doc}
+                                pageNo={origIdx + 1}
+                                scale={scale}
+                                rotationDelta={rotDelta(origIdx)}
+                                visible={rowVisible}
+                                nightMode={nightMode}
+                                onRenderState={pageRenderState}
+                              />
+                            ))}
                           {livePreview.has(origIdx) &&
                             (() => {
                               const lp = livePreview.get(origIdx)!
                               return (
-                                <img
+                                <LivePreviewPatch
                                   className="pdf-page-livepreview"
-                                  src={`data:image/png;base64,${lp.png}`}
-                                  alt=""
+                                  png={lp.png}
                                   style={{
                                     left: lp.clip.x * scale,
                                     top: lp.clip.y * scale,
                                     width: lp.clip.width * scale,
                                     height: lp.clip.height * scale,
                                   }}
+                                  night={nightMode}
+                                  doc={doc}
+                                  pageNo={origIdx + 1}
+                                  rotationDelta={rotDelta(origIdx)}
+                                  {...livePreviewPictureRects(origIdx, lp.clip)}
                                 />
                               )
                             })()}
@@ -8622,10 +10544,15 @@ export default function App() {
                             !readOnly &&
                             rowVisible &&
                             (pageBlocks.get(origIdx) ?? []).map((b, i) => {
-                              const drawRect = blockDrawRect(origIdx, b)
+                              const rv =
+                                resizeView?.origIdx === origIdx && resizeView.idx === i
+                                  ? resizeView
+                                  : null
+                              const drawRect = rv ? rv.rect : blockDrawRect(origIdx, b)
                               const box = pdfRectToCss(geom, drawRect, scale)
                               const hovered =
                                 blockHover?.origIdx === origIdx && blockHover.idx === i
+                              const picked = blockSel?.origIdx === origIdx && blockSel.idx === i
                               const dragging = blockDrag?.origIdx === origIdx && blockDrag.idx === i
                               const dragCss: CSSProperties = dragging
                                 ? {
@@ -8634,12 +10561,21 @@ export default function App() {
                                     }px)`,
                                   }
                                 : {}
+                              // The border picks the box (frame, width handles, arrow
+                              // nudges, Delete) and dragging it moves the box
                               const grip = {
                                 onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
                                   if (e.button !== 0) return
                                   e.preventDefault()
                                   e.stopPropagation()
                                   e.currentTarget.setPointerCapture(e.pointerId)
+                                  setSelected(null)
+                                  if (!picked) {
+                                    setBlockSel({ origIdx, idx: i })
+                                    // A handle resize measures its re-wrap in the box's own face
+                                    const fontId = blockFontId(b)
+                                    if (fontId) void resolveDocFont(origIdx, fontId)
+                                  }
                                   setBlockDrag({
                                     origIdx,
                                     idx: i,
@@ -8653,28 +10589,69 @@ export default function App() {
                                   )
                                 },
                                 onPointerUp: (e: React.PointerEvent<HTMLDivElement>) => {
-                                  blockDragReleaseAt.current = Date.now()
                                   const dr = blockDrag
                                   setBlockDrag(null)
                                   if (!dr) return
                                   const dxPx = e.clientX - dr.from[0]
                                   const dyPx = e.clientY - dr.from[1]
+                                  // a press without a drag only picks the box
                                   if (Math.hypot(dxPx, dyPx) < 3) return
+                                  blockDragReleaseAt.current = Date.now()
                                   const [ax, ay] = viewToPdf(geom, 0, 0)
                                   const [bx, by] = viewToPdf(geom, dxPx / scale, dyPx / scale)
                                   commitBlockMove(origIdx, b, [bx - ax, by - ay])
                                 },
                                 onPointerCancel: () => setBlockDrag(null),
+                                // the press's click stays on the border: on the page it
+                                // would open the text for editing
+                                onClick: (e: React.MouseEvent<HTMLDivElement>) =>
+                                  e.stopPropagation(),
                               }
+                              // Width handles (the engine edits axis-aligned text, so
+                              // only on an unrotated page): side and corner handles
+                              // move their own vertical edge; the vertical part of a
+                              // corner drag is ignored, the height follows the text
+                              const handle = (side: 'l' | 'r') => ({
+                                onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
+                                  if (e.button !== 0) return
+                                  e.preventDefault()
+                                  e.stopPropagation()
+                                  e.currentTarget.setPointerCapture(e.pointerId)
+                                  setBlockResize({
+                                    origIdx,
+                                    idx: i,
+                                    side,
+                                    from: e.clientX,
+                                    to: e.clientX,
+                                  })
+                                },
+                                onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
+                                  setBlockResize((cur) => (cur ? { ...cur, to: e.clientX } : cur))
+                                },
+                                onPointerUp: (e: React.PointerEvent<HTMLDivElement>) => {
+                                  blockDragReleaseAt.current = Date.now()
+                                  const rs = blockResize
+                                  setBlockResize(null)
+                                  if (!rs) return
+                                  const dxPx = e.clientX - rs.from
+                                  if (Math.abs(dxPx) < 2) return
+                                  const dxPt =
+                                    viewToPdf(geom, dxPx / scale, 0)[0] - viewToPdf(geom, 0, 0)[0]
+                                  commitBlockResize(origIdx, b, rs.side, dxPt)
+                                },
+                                onPointerCancel: () => setBlockResize(null),
+                              })
+                              const handles =
+                                picked && !textDraft && !dragging && geom.rot % 360 === 0
                               return (
                                 <Fragment key={i}>
                                   <div
                                     className={`pdf-textblock-box${hovered ? ' is-hover' : ''}${
-                                      textDraft ? ' is-faded' : ''
-                                    }`}
+                                      picked && !textDraft ? ' is-picked' : ''
+                                    }${textDraft ? ' is-faded' : ''}`}
                                     style={{ ...box, ...dragCss }}
                                   />
-                                  {(hovered || dragging) && !textDraft && (
+                                  {(hovered || picked || dragging || rv) && !textDraft && (
                                     <div
                                       className="pdf-textblock-frame"
                                       style={{ ...box, ...dragCss }}
@@ -8684,7 +10661,42 @@ export default function App() {
                                       <div className="pdf-textblock-grip grip-b" {...grip} />
                                       <div className="pdf-textblock-grip grip-l" {...grip} />
                                       <div className="pdf-textblock-grip grip-r" {...grip} />
+                                      {handles &&
+                                        (['nw', 'w', 'sw', 'ne', 'e', 'se'] as const).map((h) => (
+                                          <div
+                                            key={h}
+                                            className={`pdf-textblock-handle h-${h}`}
+                                            data-handle={h}
+                                            {...handle(h.endsWith('w') ? 'l' : 'r')}
+                                          />
+                                        ))}
                                     </div>
+                                  )}
+                                  {rv && (
+                                    <>
+                                      {rv.covers.map((c, k) => (
+                                        <div
+                                          key={`cover${k}`}
+                                          className="pdf-textedit-cover pdf-textblock-resize-cover"
+                                          style={{
+                                            ...pdfRectToCss(geom, c, scale),
+                                            ...paperCss(false, rv.paper),
+                                          }}
+                                        />
+                                      ))}
+                                      {rv.te && (
+                                        <div
+                                          className={`pdf-textedit-preview pdf-textblock-resize-preview${
+                                            rv.overflow ? ' is-overflow' : ''
+                                          }`}
+                                          style={
+                                            textEditPreviewParts(rv.te, geom, scale, true).style
+                                          }
+                                        >
+                                          {textEditPreviewContent(rv.te, scale)}
+                                        </div>
+                                      )}
+                                    </>
                                   )}
                                   {dragging &&
                                     (() => {
@@ -8726,7 +10738,7 @@ export default function App() {
                                                   left: lb.left - box.left,
                                                   top: lb.top - box.top,
                                                   height: lb.height,
-                                                  fontSize: l.fontSize * scale * 0.92,
+                                                  fontSize: l.fontSize * scale,
                                                   ...(gf ? { fontFamily: gf.css } : {}),
                                                   ...(gf?.weight ? { fontWeight: gf.weight } : {}),
                                                   ...(gf?.italic
@@ -8755,7 +10767,7 @@ export default function App() {
                                   style={{
                                     left: textInsertPointer.x * scale,
                                     top: (textInsertPointer.y - pendingTextInsert.fontSize) * scale,
-                                    fontSize: pendingTextInsert.fontSize * scale * 0.92,
+                                    fontSize: pendingTextInsert.fontSize * scale,
                                     lineHeight: pendingTextInsert.lineLeading
                                       ? `${pendingTextInsert.lineLeading * scale}px`
                                       : 1.2,
@@ -8867,7 +10879,11 @@ export default function App() {
                                 })}
                               {/* Pending text edits: cover the original run and preview the replacement */}
                               {textEdits
-                                .filter((te) => te.input.pageIndex === origIdx)
+                                .filter(
+                                  (te) =>
+                                    previewsTextEdit(te, origIdx, draftOwnedIds) &&
+                                    !resizeView?.hides.has(te.id),
+                                )
                                 .map((te) => {
                                   const { style, coverStyle } = textEditPreviewParts(
                                     te,
@@ -8941,11 +10957,7 @@ export default function App() {
                                                 )
                                               if (
                                                 block &&
-                                                foldBlockValue(
-                                                  origIdx,
-                                                  block,
-                                                  joinBlockLines(block.lines.map((l) => l.text)),
-                                                )
+                                                foldBlockValue(origIdx, block, blockText(block))
                                               ) {
                                                 startBlockEdit(origIdx, block)
                                                 return
@@ -9008,21 +11020,30 @@ export default function App() {
                                 textDraft.origIdx === origIdx &&
                                 (() => {
                                   // A reopened moved edit edits at its new position; rect
-                                  // itself stays the original (save-time match key + cover)
+                                  // itself stays the original (save-time match key + cover).
+                                  // A box resized by its handles edits at its own width.
+                                  const atRect = textDraft.moveBy
+                                    ? shiftRect(textDraft.rect, textDraft.moveBy)
+                                    : textDraft.rect
                                   const box = pdfRectToCss(
                                     geom,
-                                    textDraft.moveBy
-                                      ? shiftRect(textDraft.rect, textDraft.moveBy)
-                                      : textDraft.rect,
+                                    textDraft.block
+                                      ? [
+                                          atRect[0],
+                                          atRect[1],
+                                          atRect[0] + textDraft.block.widthPt,
+                                          atRect[3],
+                                        ]
+                                      : atRect,
                                     scale,
                                   )
-                                  const fs = (textDraft.size ?? textDraft.fontSize) * scale * 0.92
+                                  const fs = (textDraft.size ?? textDraft.fontSize) * scale
                                   const lines = textDraft.value.split('\n')
                                   // Look-alike of the document's face, so the editor
                                   // reads like the page (until the user picks a font)
                                   const seedF = textDraft.font ? undefined : textDraft.seedFont
                                   const draftCss = textDraft.font
-                                    ? EDIT_FONT_BY_ID.get(textDraft.font)?.css
+                                    ? editFontCss(textDraft.font)
                                     : seedF?.css
                                   const bodyFamily = getComputedStyle(document.body).fontFamily
                                   const blk = textDraft.block
@@ -9066,6 +11087,28 @@ export default function App() {
                                   const draftStyles = textDraft.charStyles?.some((c) => c)
                                     ? textDraft.charStyles
                                     : undefined
+                                  // The box's own looks (a heading in another face,
+                                  // weight or size over its body) go through the same
+                                  // mirror; the textarea keeps the dominant body face,
+                                  // so the caret drifts only beside the other looks
+                                  // (a bolder or bigger run is wider than the caret's
+                                  // glyphs, and may wrap a word earlier than the
+                                  // caret's line) until the draft commits. A
+                                  // draft-level face, weight, slant or size restyles
+                                  // the whole box — in the engine too — so none shows.
+                                  const seedShown =
+                                    !textDraft.font &&
+                                    textDraft.size === undefined &&
+                                    !textDraft.bold &&
+                                    !textDraft.italic
+                                      ? seedDisplayLooks(
+                                          textDraft.value,
+                                          textDraft.seedLooks,
+                                          docFonts,
+                                          { face: seedF, fontSize: textDraft.fontSize },
+                                        )
+                                      : undefined
+                                  const mirrored = !!(draftStyles || seedShown)
                                   const longest = Math.max(
                                     ...lines.map((l) => measureTextWidth(l, editorFont)),
                                   )
@@ -9108,18 +11151,39 @@ export default function App() {
                                         }}
                                       >
                                         <div ref={textEditBarRef} className="pdf-textedit-bar">
-                                          {editFonts.length > 0 && (
+                                          {(editFonts.length > 0 || fontFamilies.length > 0) && (
                                             <Dropdown
                                               className="pdf-textedit-fontsel"
                                               tip={t('texteditFont')}
                                               ariaLabel={t('texteditFont')}
+                                              searchPlaceholder={t('search')}
                                               value={textDraft.font ?? ''}
                                               options={[
-                                                { value: '', label: t('texteditFontOriginal') },
+                                                {
+                                                  value: '',
+                                                  // Names the run's own face, so the menu
+                                                  // says which font an edit keeps
+                                                  label: textDraft.seedFont?.name
+                                                    ? `${t('texteditFontOriginal')} (${textDraft.seedFont.name})`
+                                                    : t('texteditFontOriginal'),
+                                                },
                                                 ...editFonts.map((id) => ({
                                                   value: id,
-                                                  label: EDIT_FONT_BY_ID.get(id)?.label ?? id,
+                                                  label: editFontLabel(id),
                                                 })),
+                                                // Built-in faces listed above are not
+                                                // repeated under their family name
+                                                ...fontFamilies
+                                                  .filter(
+                                                    (f) =>
+                                                      !editFonts.some(
+                                                        (id) => editFontLabel(id) === f,
+                                                      ),
+                                                  )
+                                                  .map((f) => ({
+                                                    value: systemFontId(f),
+                                                    label: f,
+                                                  })),
                                               ]}
                                               onPick={(v) => {
                                                 const id = v || undefined
@@ -9192,6 +11256,29 @@ export default function App() {
                                               />
                                             )}
                                           </span>
+                                          {(textDraft.invisible ||
+                                            ocrPages.has(textDraft.origIdx)) && (
+                                            <button
+                                              className={`pdf-textedit-toggle${
+                                                textDraft.reveal ? ' active' : ''
+                                              }`}
+                                              data-tip={t('texteditReveal')}
+                                              aria-label={t('texteditReveal')}
+                                              aria-pressed={!!textDraft.reveal}
+                                              onClick={() =>
+                                                applyDraftStyle(
+                                                  () => ({}),
+                                                  (d) => ({
+                                                    ...d,
+                                                    reveal: d.reveal ? undefined : true,
+                                                  }),
+                                                  true,
+                                                )
+                                              }
+                                            >
+                                              <IconEye />
+                                            </button>
+                                          )}
                                           <button
                                             className="pdf-textedit-toggle pdf-textedit-trash"
                                             data-tip={t('texteditDeleteRun')}
@@ -9218,7 +11305,7 @@ export default function App() {
                                             ...(textDraft.color || textDraft.seedInk
                                               ? { color: textDraft.color ?? textDraft.seedInk }
                                               : {}),
-                                            ...(draftStyles
+                                            ...(mirrored
                                               ? {
                                                   color: 'transparent',
                                                   caretColor:
@@ -9263,6 +11350,9 @@ export default function App() {
                                                     charStyles: d.charStyles?.some((c) => c)
                                                       ? spliceCharColors(d.value, d.charStyles, v)
                                                       : undefined,
+                                                    seedLooks: d.seedLooks
+                                                      ? spliceSeedLooks(d.value, d.seedLooks, v)
+                                                      : undefined,
                                                   }
                                                 : d,
                                             )
@@ -9289,7 +11379,7 @@ export default function App() {
                                             }
                                           }}
                                         />
-                                        {draftStyles && (
+                                        {mirrored && (
                                           <div
                                             ref={draftGhostRef}
                                             aria-hidden
@@ -9319,21 +11409,42 @@ export default function App() {
                                                 : {}),
                                             }}
                                           >
-                                            {colorSegments(textDraft.value, draftStyles).map(
-                                              (seg, i) => {
-                                                if (!seg.color)
-                                                  return <Fragment key={i}>{seg.text}</Fragment>
-                                                const s = decodeStyle(seg.color)
-                                                return (
-                                                  <span
-                                                    key={i}
-                                                    style={styleSegCss(s, scale, textDraft.font)}
-                                                  >
-                                                    {seg.text}
-                                                  </span>
-                                                )
-                                              },
-                                            )}
+                                            {mirrorSegments(
+                                              textDraft.value,
+                                              draftStyles,
+                                              seedShown,
+                                            ).map((seg, i) => {
+                                              const look = seg.look
+                                                ? seedLookCss(
+                                                    seg.look,
+                                                    docFonts,
+                                                    { face: seedF, fontSize: textDraft.fontSize },
+                                                    scale,
+                                                  )
+                                                : {}
+                                              // A selection style lands on the look
+                                              // beneath it (a bold face stays bold)
+                                              const weight =
+                                                typeof look.fontWeight === 'number'
+                                                  ? look.fontWeight
+                                                  : seedF?.weight
+                                              return (
+                                                <span
+                                                  key={i}
+                                                  style={{
+                                                    ...look,
+                                                    ...styleSegCss(
+                                                      decodeStyle(seg.style),
+                                                      scale,
+                                                      textDraft.font,
+                                                      seg.look ? weight : undefined,
+                                                    ),
+                                                  }}
+                                                >
+                                                  {seg.text}
+                                                </span>
+                                              )
+                                            })}
                                           </div>
                                         )}
                                       </div>
@@ -9470,6 +11581,13 @@ export default function App() {
                                     style={pdfRectToCss(geom, quadToRect(q), scale)}
                                   />
                                 ))}
+                              {selected?.kind === 'savedShape' &&
+                                selected.annot.pageIndex === origIdx && (
+                                  <div
+                                    className="pdf-markup pdf-markup-selected"
+                                    style={pdfRectToCss(geom, selected.annot.rect, scale)}
+                                  />
+                                )}
                               <DrawLayer
                                 geom={geom}
                                 scale={scale}
@@ -9482,11 +11600,12 @@ export default function App() {
                                 }
                                 tool={readOnly ? null : drawTool}
                                 color={drawColor}
-                                strokeWidth={STROKE_WIDTH}
+                                strokeWidth={drawWidth}
                                 selectedId={selected?.kind === 'drawing' ? selected.id : null}
                                 selectTitle={t('removeMarkup')}
                                 noteOpenTitle={t('noteOpen')}
                                 onCommit={(input) => commitDrawing(origIdx, input)}
+                                onErase={(at, start) => eraseAt(origIdx, at, start)}
                                 onNoteAt={(at) => {
                                   setActiveNote(null)
                                   setNoteDraft({ origIdx, at })
@@ -9522,6 +11641,20 @@ export default function App() {
                                   ])
                                 }
                                 onTooSmall={() => showNotice(t('redactHint'))}
+                              />
+                              <AiRegionLayer
+                                active={aiRegionMode && !drawTool}
+                                geom={geom}
+                                scale={scale}
+                                pageWidth={size.width}
+                                pageHeight={size.height}
+                                region={
+                                  aiSelection?.region?.origIdx === origIdx
+                                    ? aiSelection.region.rect
+                                    : null
+                                }
+                                label={t('aiRegionTool')}
+                                onCommit={(rect) => commitAiRegion(origIdx, rect)}
                               />
                               <FormDesignLayer
                                 designing={
@@ -9738,15 +11871,37 @@ export default function App() {
                     else if (e.key === 'Escape') closeSearch()
                   }}
                 />
+                <button
+                  className={`rb-icon pdf-search-opt${searchMatchCase ? ' is-active' : ''}`}
+                  data-tip={t('searchMatchCase')}
+                  aria-label={t('searchMatchCase')}
+                  aria-pressed={searchMatchCase}
+                  onClick={() => setSearchMatchCase((v) => !v)}
+                >
+                  Aa
+                </button>
+                <button
+                  className={`rb-icon pdf-search-opt${searchWholeWord ? ' is-active' : ''}`}
+                  data-tip={t('searchWholeWord')}
+                  aria-label={t('searchWholeWord')}
+                  aria-pressed={searchWholeWord}
+                  onClick={() => setSearchWholeWord((v) => !v)}
+                >
+                  W
+                </button>
                 <span className="pdf-search-count">
-                  {searchQuery.trim()
-                    ? activeMatches.length > 0
-                      ? t('searchCount', {
-                          current: searchCurClamped + 1,
-                          total: activeMatches.length,
-                        })
-                      : t('searchNoResults')
-                    : ''}
+                  {!searchQuery.trim()
+                    ? ''
+                    : !searchIsAnswered
+                      ? searchReading
+                        ? t('searchReading')
+                        : ''
+                      : activeMatches.length > 0
+                        ? t('searchCount', {
+                            current: searchCurClamped + 1,
+                            total: activeMatches.length,
+                          })
+                        : t('searchNoResults')}
                 </span>
                 <button
                   className="rb-icon"
@@ -9807,6 +11962,30 @@ export default function App() {
                       onClick={() => applyMarkup('underline')}
                     >
                       <span className="sel-swatch sel-swatch-ul">U</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={activeMarkupTypes.has('squiggly') ? 'is-active' : undefined}
+                      data-tip={
+                        activeMarkupTypes.has('squiggly') ? t('removeMarkup') : t('squiggly')
+                      }
+                      aria-label={
+                        activeMarkupTypes.has('squiggly') ? t('removeMarkup') : t('squiggly')
+                      }
+                      onClick={() => applyMarkup('squiggly')}
+                    >
+                      {/* Swatch painted inline from the palette so it always matches the applied color */}
+                      <span className="sel-swatch">
+                        <svg width="14" height="10" viewBox="0 0 28 10" fill="none" aria-hidden>
+                          <polyline
+                            points="1,5 4.5,1.5 8,8.5 11.5,1.5 15,8.5 18.5,1.5 22,8.5 25.5,5"
+                            stroke={cssRgb(MARKUP_COLORS.squiggly)}
+                            strokeWidth="2.2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -10037,6 +12216,43 @@ export default function App() {
                 )}
               </div>
             )}
+            {pageMenu && (
+              <div
+                ref={pageMenuRef}
+                className="thumb-menu file-menu pdf-page-menu"
+                role="menu"
+                style={{ left: pageMenu.x, top: pageMenu.y }}
+              >
+                {[false, true].map((hand) => (
+                  <button
+                    key={String(hand)}
+                    role="menuitemradio"
+                    aria-checked={handTool === hand}
+                    onClick={() => {
+                      setHandTool(hand)
+                      setPageMenu(null)
+                    }}
+                  >
+                    <span className="pdf-page-menu-check">{handTool === hand ? '✓' : ''}</span>
+                    {t(hand ? 'handTool' : 'selectTextTool')}
+                  </button>
+                ))}
+                {aiSidebarEnabled && (
+                  <button
+                    role="menuitemcheckbox"
+                    aria-checked={aiRegionMode}
+                    onClick={() => {
+                      setDrawTool(null)
+                      setAiRegionMode((v) => !v)
+                      setPageMenu(null)
+                    }}
+                  >
+                    <span className="pdf-page-menu-check">{aiRegionMode ? '✓' : ''}</span>
+                    {t('aiRegionTool')}
+                  </button>
+                )}
+              </div>
+            )}
             {thumbMenu && (
               <div
                 ref={thumbMenuRef}
@@ -10173,6 +12389,31 @@ export default function App() {
             {stampDlg && (
               <StampDialog t={t} onCancel={() => setStampDlg(false)} onApply={applyStamps} />
             )}
+            {linkDraft && (
+              <LinkDialog
+                t={t}
+                pageCount={pageCount}
+                onCancel={() => setLinkDraft(null)}
+                onApply={(target) => {
+                  const draft = linkDraft
+                  setLinkDraft(null)
+                  if (!draft) return
+                  applyEditOps([
+                    {
+                      op: 'addDrawing',
+                      drawing: {
+                        kind: 'link',
+                        pageIndex: draft.pageIndex,
+                        rect: draft.rect,
+                        ...('destPage' in target
+                          ? { destPage: (visList[target.destPage - 1] ?? target.destPage - 1) + 1 }
+                          : target),
+                      },
+                    },
+                  ])
+                }}
+              />
+            )}
             {imageDialog?.kind === 'crop' && (
               <CropDialog
                 t={t}
@@ -10208,6 +12449,62 @@ export default function App() {
                 onApply={(meta) => {
                   setPropsDlg(false)
                   applyEditOps([{ op: 'setMetadata', metadata: meta }])
+                }}
+              />
+            )}
+            {protectionDlg && (
+              <ProtectionDialog
+                t={t}
+                hasPassword={encryption !== null || documentEncrypted}
+                permissions={
+                  encryption?.permissions ?? {
+                    printing: true,
+                    modifying: true,
+                    annotating: true,
+                    copying: true,
+                  }
+                }
+                onApply={applyProtection}
+                onRemove={removeProtection}
+                onClose={() => setProtectionDlg(false)}
+              />
+            )}
+            {batesDlg && (
+              <BatesDialog
+                t={t}
+                pageCount={pageCount}
+                onApply={applyBates}
+                onClose={() => setBatesDlg(false)}
+              />
+            )}
+            {measureScaleDlg && (
+              <MeasureScaleDialog
+                t={t}
+                drawnPts={measureDrawnPts}
+                onApply={(unitsPerPt, unit) => {
+                  measureScaleRef.current = { unitsPerPt, unit }
+                  setMeasureScaleDlg(false)
+                  measureRecalibrateRef.current = false
+                  const pending = pendingMeasureRef.current
+                  pendingMeasureRef.current = null
+                  if (pending) {
+                    const pts = Math.hypot(
+                      pending.to[0] - pending.from[0],
+                      pending.to[1] - pending.from[1],
+                    )
+                    commitDrawing(pending.pageIndex, {
+                      ...pending,
+                      label: formatLength(pts, measureScaleRef.current),
+                    })
+                  }
+                  showNotice(t('measureCalibrated', { unit }))
+                }}
+                onClose={() => {
+                  // cancelling drops the reference line: committing it would
+                  // label it with a scale the user just refused to set
+                  pendingMeasureRef.current = null
+                  measureRecalibrateRef.current = false
+                  setMeasureScaleDlg(false)
                 }}
               />
             )}
@@ -10404,155 +12701,7 @@ export default function App() {
                 </div>
               </div>
             )}
-            {printDlg && (
-              <div className="pdf-modal-mask" onClick={() => setPrintDlg(false)}>
-                <div className="pdf-modal" onClick={(e) => e.stopPropagation()}>
-                  <div className="pdf-modal-title">{t('print')}</div>
-                  <label className="pdf-modal-row pdf-print-field">
-                    <span>{t('printPrinter')}</span>
-                    <select
-                      className="pdf-modal-input"
-                      value={printDevice}
-                      onChange={(e) => setPrintDevice(e.target.value)}
-                    >
-                      <option value="">{t('printDefaultPrinter')}</option>
-                      {printers.map((p) => (
-                        <option key={p.name} value={p.name}>
-                          {p.displayName}
-                        </option>
-                      ))}
-                      <option value={PRINT_SYSTEM_DIALOG}>{t('printSystemDialog')}</option>
-                    </select>
-                  </label>
-                  <div className="pdf-modal-row pdf-print-field">
-                    <label className="pdf-print-copies">
-                      <span>{t('printCopies')}</span>
-                      <input
-                        className="pdf-modal-input"
-                        type="number"
-                        min={1}
-                        max={999}
-                        value={printCopies}
-                        disabled={printDevice === PRINT_SYSTEM_DIALOG}
-                        onChange={(e) =>
-                          setPrintCopies(
-                            Math.min(999, Math.max(1, Math.round(Number(e.target.value)) || 1)),
-                          )
-                        }
-                      />
-                    </label>
-                    <label className="pdf-modal-check">
-                      <input
-                        type="checkbox"
-                        checked={printCollate}
-                        disabled={printDevice === PRINT_SYSTEM_DIALOG || printCopies < 2}
-                        onChange={(e) => setPrintCollate(e.target.checked)}
-                      />
-                      {t('printCollate')}
-                    </label>
-                  </div>
-                  <label className="pdf-modal-row pdf-print-field">
-                    <span>{t('printDuplex')}</span>
-                    <select
-                      className="pdf-modal-input"
-                      value={printDuplex}
-                      disabled={printDevice === PRINT_SYSTEM_DIALOG}
-                      onChange={(e) => setPrintDuplex(e.target.value as PrintDuplex)}
-                    >
-                      {PRINT_DUPLEX_MODES.map((m) => (
-                        <option key={m} value={m}>
-                          {t(
-                            m === 'simplex'
-                              ? 'printDuplexOff'
-                              : m === 'longEdge'
-                                ? 'printDuplexLong'
-                                : 'printDuplexShort',
-                          )}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <div className="pdf-print-divider" />
-                  <label className="pdf-modal-row">
-                    <input
-                      type="radio"
-                      name="print-range"
-                      checked={printMode === 'all'}
-                      onChange={() => {
-                        setPrintMode('all')
-                        setPrintInvalid(false)
-                      }}
-                    />
-                    <span>{t('printRangeAll')}</span>
-                  </label>
-                  <label className="pdf-modal-row">
-                    <input
-                      type="radio"
-                      name="print-range"
-                      checked={printMode === 'current'}
-                      onChange={() => {
-                        setPrintMode('current')
-                        setPrintInvalid(false)
-                      }}
-                    />
-                    <span>
-                      {t('printRangeCurrent')} ({printCurrentPage})
-                    </span>
-                  </label>
-                  <label className="pdf-modal-row">
-                    <input
-                      type="radio"
-                      name="print-range"
-                      checked={printMode === 'custom'}
-                      onChange={() => setPrintMode('custom')}
-                    />
-                    <span>{t('printRangeCustom')}</span>
-                  </label>
-                  {printMode === 'custom' && (
-                    <input
-                      className={`pdf-modal-input${printInvalid ? ' invalid' : ''}`}
-                      value={printInput}
-                      placeholder={t('printRangeHint')}
-                      autoFocus
-                      onChange={(e) => {
-                        setPrintInput(e.target.value)
-                        setPrintInvalid(false)
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') confirmPrint()
-                        else if (e.key === 'Escape') setPrintDlg(false)
-                      }}
-                    />
-                  )}
-                  <label className="pdf-modal-row pdf-print-field">
-                    <span>{t('printSubset')}</span>
-                    <select
-                      className="pdf-modal-input"
-                      value={printParity}
-                      onChange={(e) => {
-                        setPrintParity(e.target.value as PageParity)
-                        setPrintInvalid(false)
-                      }}
-                    >
-                      <option value="all">{t('printSubsetAll')}</option>
-                      <option value="odd">{t('printSubsetOdd')}</option>
-                      <option value="even">{t('printSubsetEven')}</option>
-                    </select>
-                  </label>
-                  {printInvalid && printMode !== 'custom' && (
-                    <div className="pdf-modal-hint pdf-print-empty">{t('printSubsetEmpty')}</div>
-                  )}
-                  <div className="pdf-modal-actions">
-                    <button className="pdf-modal-btn" onClick={() => setPrintDlg(false)}>
-                      {t('cancel')}
-                    </button>
-                    <button className="pdf-modal-btn primary" onClick={confirmPrint}>
-                      {t('print')}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
+            <PrintDialog print={print} />
             {mergePagesDlg && (
               <div className="pdf-modal-mask" onClick={() => setMergePagesDlg(false)}>
                 <div className="pdf-modal" onClick={(e) => e.stopPropagation()}>

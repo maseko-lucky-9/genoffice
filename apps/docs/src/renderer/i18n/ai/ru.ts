@@ -9,6 +9,7 @@ export const ru = {
   aiStarterContinue: 'Продолжи текст с того места, где он обрывается',
   aiStarterFillTemplate: 'Найди и заполни местозаполнители в документе',
   aiGskLoginBtn: 'Войти в Genspark',
+  aiGskLoginOk: 'Выполнен вход в Genspark',
   aiPanelTitle: 'Genspark',
   aiOpenAssistant: 'Открыть ИИ-помощника',
   aiSummarizeBtn: 'ИИ-резюме',
@@ -20,6 +21,12 @@ export const ru = {
   aiScopeSelectionTip:
     'Инструкции на переписывание по умолчанию применяются к выделению; нажмите для предпросмотра',
   aiScopeClearTitle: 'Снять область выделения',
+  aiScopeOnly: 'Только выделение',
+  aiScopeOnlyOnTitle:
+    '«Только выделение» включено: отправляется только выделение, без остального документа и прежних сообщений, и изменить можно только его',
+  aiScopeOnlyOffTitle:
+    'Отправить только выделение: без остального документа и прежних сообщений; изменения остаются внутри выделения',
+  aiScopeOnlyQuote: 'Только выделение: {words} слов',
   aiAskBtn: 'Спросить ИИ',
   aiAskTitle: 'Запросить правку выделенного',
   aiAskEditTitle: 'Изменить эту инструкцию в очереди',
@@ -100,6 +107,11 @@ export const ru = {
     'Запись исправлений включена: изменения содержимого от ИИ помечаются как исправления (вставки подчеркнуты, удаления зачеркнуты); примите или отклоните их в разделе «Рецензирование»',
   aiTrackOffTitle:
     'Запись исправлений выключена: изменения ИИ применяются сразу (откат по-прежнему возможен через снимки версий)',
+  aiRevisionBarTitle: 'Исправления',
+  aiRevisionCount: 'Изменений: {count}',
+  aiRevisionRejectAll: 'Отклонить все',
+  aiRevisionAcceptAll: 'Принять все',
+  aiRevisionPara: 'Абзац {n}',
   aiTurnLimit:
     '(Достигнут лимит вызовов инструментов для этого запроса; ответ выше основан на уже выполненных шагах и может быть неполным.)',
   aiStopped: '(Остановлено)',
@@ -112,6 +124,8 @@ export const ru = {
   aiUnknownError: 'Неизвестная ошибка',
   aiTimeoutError:
     'Тайм-аут запроса ИИ: сеть не отвечает, выполнение остановлено. Проверьте подключение и повторите попытку',
+  aiRegionError:
+    'Поставщик этой модели не обслуживает ваш текущий регион — выберите другую модель или смените сеть',
   aiOverloadedError: 'Сервис ИИ сейчас перегружен — повторите попытку чуть позже',
   aiNetworkError:
     'Проблема с сетью: не удалось подключиться к сервису ИИ. Проверьте подключение и повторите попытку',
@@ -121,6 +135,9 @@ export const ru = {
   aiSumImageAttachment: 'Вложенное изображение {name}',
   aiSumRead: 'Чтение {name}',
   aiSumReadAttachmentName: 'Чтение вложения {name}',
+  aiSumSkillsList: 'Список установленных навыков',
+  aiSumSkillRead: 'Прочитан навык {name}',
+  aiSumRunCli: 'Выполнено: {args}',
   aiSumWebSearch: 'Поиск в Интернете',
   aiSumWebSearchDone: 'Поиск «{query}» ({count} результатов)',
   aiSumImageSearch: 'Поиск изображений',
@@ -145,6 +162,8 @@ export const ru = {
     'Получено {blocks} блоков, после чего написание прервалось. Оставить эту часть или отменить?',
   aiPartialAdopt: 'Оставить',
   aiPartialDiscard: 'Отменить',
+  aiSumProtectedBlocked: 'Не применено: документ защищён за пределами редактируемых областей',
+  aiSumScopeBlocked: 'Не применено: за пределами выделения',
   aiSumInsertedBlocks: 'Вставлено блоков: {count}',
   aiSumCreateDocument: 'Создание нового документа',
   aiSumCreatedDocument: 'Создан {name}',
@@ -193,7 +212,12 @@ export const ru = {
   aiMindMapAskPrompt: 'Расскажи про «{label}» в этом документе',
   aiMindMapJump: 'Перейти к цитируемому фрагменту',
   aiMindMapExport: 'Экспорт PNG',
+  aiMindMapExportSvg: 'Экспорт SVG',
+  aiMindMapInsert: 'Вставить в документ',
   aiMindMapReset: 'Сбросить вид',
   aiMindMapExpand: 'Развернуть ветку',
   aiMindMapCollapse: 'Свернуть ветку',
+  aiMindMapToggleLayout: 'Сменить макет',
+  aiMindMapLayoutTopDown: 'Переключиться на макет сверху вниз',
+  aiMindMapLayoutLeftRight: 'Переключиться на макет слева направо',
 } satisfies Record<keyof typeof zh, string>

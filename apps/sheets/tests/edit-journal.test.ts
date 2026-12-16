@@ -15,6 +15,7 @@ import {
   journalSize,
   recordPageSetup,
   recordProtectedRangesChange,
+  recordRemoveNumfmt,
   recordSetNumfmt,
   recordSetRangeValues,
   recordThemeColors,
@@ -42,6 +43,7 @@ import {
   toSaveSheetOps,
   toSavePageSetupStates,
   toSaveStructuralOps,
+  recordCellImageAdd,
 } from '../src/renderer/edit-journal'
 
 describe('bulk constant-fill journal', () => {
@@ -512,6 +514,28 @@ describe('recordSetRangeValues', () => {
   })
 })
 
+describe('recordRemoveNumfmt', () => {
+  it('journals a cleared format as General so the save drops the old one', () => {
+    const journal = createEditJournal()
+    const recorded = recordRemoveNumfmt(journal, 'sheet-1', {
+      ranges: [{ startRow: 0, endRow: 1, startColumn: 6, endColumn: 6 }],
+    })
+    expect(recorded).toHaveLength(2)
+    expect(journal.cells.get('sheet-1')?.get('0:6')?.style).toEqual({ numberFormat: 'General' })
+    expect(journal.cells.get('sheet-1')?.get('1:6')?.style).toEqual({ numberFormat: 'General' })
+  })
+
+  it('ignores malformed or unbounded ranges', () => {
+    const journal = createEditJournal()
+    expect(recordRemoveNumfmt(journal, 'sheet-1', {})).toEqual([])
+    expect(
+      recordRemoveNumfmt(journal, 'sheet-1', {
+        ranges: [{ startRow: 0, endRow: Number.NaN, startColumn: 0, endColumn: 0 }],
+      }),
+    ).toEqual([])
+  })
+})
+
 describe('recordSetNumfmt', () => {
   it('expands pattern ranges into per-cell style entries', () => {
     const journal = createEditJournal()
@@ -697,6 +721,96 @@ describe('recordStructuralOp', () => {
     expect(toSaveStructuralOps(journal)).toEqual([
       { sheetId: 'sheet-1', kind: 'set-row-size', start: 0, end: 9, size: 24 },
       { sheetId: 'sheet-1', kind: 'set-cols-hidden', start: 1, end: 1, hidden: true },
+    ])
+  })
+
+  it('sends a whole-range resize undone twice as spans, not one op per row', () => {
+    const journal = createEditJournal()
+    recordStructuralOp(journal, 'sheet-1', { kind: 'set-row-size', start: 0, end: 999, size: 30 })
+    for (let round = 0; round < 2; round += 1) {
+      for (let row = 0; row < 1000; row += 1) {
+        recordStructuralOp(journal, 'sheet-1', {
+          kind: 'set-row-size',
+          start: row,
+          end: row,
+          size: row < 400 ? 15 : 18,
+        })
+      }
+      recordStructuralOp(journal, 'sheet-1', { kind: 'set-row-size', start: 0, end: 999, size: 30 })
+    }
+    recordStructuralOp(journal, 'sheet-1', { kind: 'set-row-size', start: 400, end: 400, size: 18 })
+    for (let row = 0; row < 400; row += 1) {
+      recordStructuralOp(journal, 'sheet-1', {
+        kind: 'set-row-size',
+        start: row,
+        end: row,
+        size: 15,
+      })
+    }
+    expect(toSaveStructuralOps(journal)).toEqual([
+      { sheetId: 'sheet-1', kind: 'set-row-size', start: 0, end: 399, size: 15 },
+      { sheetId: 'sheet-1', kind: 'set-row-size', start: 400, end: 400, size: 18 },
+      { sheetId: 'sheet-1', kind: 'set-row-size', start: 401, end: 999, size: 30 },
+    ])
+    expect(journal.structuralOps.get('sheet-1')).toHaveLength(2404)
+  })
+
+  it('keeps sizes on either side of a row shift apart and compacts hidden flags', () => {
+    const journal = createEditJournal()
+    recordStructuralOp(journal, 'sheet-1', { kind: 'set-row-size', start: 2, end: 2, size: 20 })
+    recordStructuralOp(journal, 'sheet-1', {
+      kind: 'set-rows-hidden',
+      start: 0,
+      end: 4,
+      hidden: true,
+    })
+    recordStructuralOp(journal, 'sheet-1', {
+      kind: 'set-rows-hidden',
+      start: 1,
+      end: 2,
+      hidden: false,
+    })
+    recordStructuralOp(journal, 'sheet-1', { kind: 'insert-rows', index: 0, count: 1 })
+    recordStructuralOp(journal, 'sheet-1', { kind: 'set-row-size', start: 2, end: 2, size: 20 })
+    recordStructuralOp(journal, 'sheet-1', { kind: 'set-row-size', start: 3, end: 3, size: 20 })
+    recordStructuralOp(journal, 'sheet-1', { kind: 'set-col-size', start: 3, end: 3, size: 9 })
+    expect(toSaveStructuralOps(journal)).toEqual([
+      { sheetId: 'sheet-1', kind: 'set-row-size', start: 2, end: 2, size: 20 },
+      { sheetId: 'sheet-1', kind: 'set-rows-hidden', start: 0, end: 0, hidden: true },
+      { sheetId: 'sheet-1', kind: 'set-rows-hidden', start: 1, end: 2, hidden: false },
+      { sheetId: 'sheet-1', kind: 'set-rows-hidden', start: 3, end: 4, hidden: true },
+      { sheetId: 'sheet-1', kind: 'insert-rows', index: 0, count: 1 },
+      { sheetId: 'sheet-1', kind: 'set-row-size', start: 2, end: 3, size: 20 },
+      { sheetId: 'sheet-1', kind: 'set-col-size', start: 3, end: 3, size: 9 },
+    ])
+  })
+
+  it('saves an auto-fitted row with the height the grid fitted', () => {
+    const journal = createEditJournal()
+    recordStructuralOp(journal, 'sheet-1', { kind: 'set-row-size', start: 1, end: 1, size: null })
+    recordStructuralOp(journal, 'sheet-1', { kind: 'insert-rows', index: 0, count: 1 })
+    recordStructuralOp(journal, 'sheet-1', { kind: 'set-row-size', start: 4, end: 8, size: null })
+    const fitted = (_sheetId: string, row: number): number | undefined =>
+      row === 5 || row === 6 ? 20.25 : row === 1 ? 99 : undefined
+    expect(toSaveStructuralOps(journal, fitted)).toEqual([
+      { sheetId: 'sheet-1', kind: 'set-row-size', start: 1, end: 1, size: null },
+      { sheetId: 'sheet-1', kind: 'insert-rows', index: 0, count: 1 },
+      { sheetId: 'sheet-1', kind: 'set-row-size', start: 4, end: 4, size: null },
+      { sheetId: 'sheet-1', kind: 'set-row-size', start: 5, end: 6, size: 20.25, fitted: true },
+      { sheetId: 'sheet-1', kind: 'set-row-size', start: 7, end: 8, size: null },
+    ])
+  })
+
+  it('leaves fitted rows as plain auto rows when they would overflow the save cap', () => {
+    const journal = createEditJournal()
+    recordStructuralOp(journal, 'sheet-1', {
+      kind: 'set-row-size',
+      start: 0,
+      end: 2999,
+      size: null,
+    })
+    expect(toSaveStructuralOps(journal, (_sheetId, row) => 20 + (row % 2))).toEqual([
+      { sheetId: 'sheet-1', kind: 'set-row-size', start: 0, end: 2999, size: null },
     ])
   })
 
@@ -1286,5 +1400,45 @@ describe('right-to-left page-setup journal', () => {
       { sheetId: 'sheet-1', showGridlines: false, rightToLeft: true },
       { sheetId: 'sheet-2', rightToLeft: false },
     ])
+  })
+})
+
+describe('cell picture journal', () => {
+  const png = 'data:image/png;base64,iVBORw0KGgo='
+  it('counts an embedded picture as a pending edit unless its sheet is removed', () => {
+    const journal = createEditJournal()
+    recordCellImageAdd(journal, {
+      sheetId: 's1',
+      row: 1,
+      column: 1,
+      mediaType: 'image/png',
+      dataUrl: png,
+    })
+    recordCellImageAdd(journal, {
+      sheetId: 's2',
+      row: 1,
+      column: 1,
+      mediaType: 'image/png',
+      dataUrl: png,
+    })
+    expect(journalSize(journal)).toBe(2)
+    recordSheetRemove(journal, 's2')
+    expect(journalSize(journal)).toBe(2) // s1 picture + the sheet removal
+  })
+
+  it('a second picture in the same cell displaces the first', () => {
+    const journal = createEditJournal()
+    const first = {
+      sheetId: 's1',
+      row: 3,
+      column: 4,
+      mediaType: 'image/png' as const,
+      dataUrl: png,
+    }
+    expect(recordCellImageAdd(journal, first)).toBeUndefined()
+    expect(
+      recordCellImageAdd(journal, { ...first, dataUrl: 'data:image/gif;base64,R0lGODlh' }),
+    ).toEqual(first)
+    expect(journal.cellImageAdds).toHaveLength(1)
   })
 })

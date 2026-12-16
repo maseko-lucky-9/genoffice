@@ -80,7 +80,10 @@ const sheetNameSchema = z
   .min(1)
   .max(31)
   .refine((name) => !/[:\\/?*[\]]/.test(name))
-const hexColorSchema = z.string().regex(/^#[0-9A-Fa-f]{6}$/)
+const hexColorSchema = z
+  .string()
+  .trim()
+  .regex(/^#[0-9A-Fa-f]{6}$/)
 // "#RRGGBB", a theme slot ("accent1", "accent1+40%", "dk2-25%") or {theme, tint}
 const styleColorSchema = z
   .union([
@@ -214,6 +217,20 @@ const copyRangeSchema = z.object({
   filterValues: z.array(z.string().trim().min(1).max(32_767)).min(1).max(100).optional(),
 })
 
+// Excel's cut → paste as one operation: a copy_range followed by clearing
+// the source block. Exists so "move / cut these rows to that sheet" has a
+// direct op instead of a per-cell rewrite.
+const moveRangeSchema = z.object({
+  op: z.literal('move_range'),
+  sheetId: z.string().min(1),
+  /** block to move, e.g. "A2:V14" (up to 200,000 cells) */
+  source: cellRangeSchema,
+  /** sheet the source lives on; defaults to the target sheet */
+  sourceSheetId: z.string().min(1).optional(),
+  /** destination: its top-left cell, or a range exactly the source's size */
+  target: cellRangeSchema,
+})
+
 // Freezes formulas into their current computed values (Excel's copy →
 // paste-values onto the same cells). Non-formula cells and all formatting
 // stay untouched.
@@ -318,7 +335,10 @@ const editChartSchema = z.object({
 
 // Creates a NEW chart from a data range (imported workbooks only). The range
 // may include a header row and a leading category column — both are detected
-// from the data, matching the ribbon's Insert Chart.
+// from the data, matching the ribbon's Insert Chart. `columns` names the
+// columns of the range to chart instead: first the labels, then one series
+// each, so non-adjacent columns chart without copying data around and the
+// header/direction guesses are settled by the caller.
 const addChartSchema = z.object({
   op: z.literal('add_chart'),
   sheetId: z.string().min(1),
@@ -334,6 +354,12 @@ const addChartSchema = z.object({
     'combo',
   ]),
   dataRange: cellRangeSchema,
+  /** a label column plus up to MAX_CHART_SERIES series columns, within the range */
+  columns: z
+    .array(z.string().regex(/^[A-Za-z]{1,3}$/, 'a column letter like "A" or "XFD"'))
+    .min(2)
+    .max(13)
+    .optional(),
   title: z.string().max(255).optional(),
   /** top-left cell of the chart frame; default: two columns right of the data */
   anchorCell: cellAddressSchema.optional(),
@@ -368,6 +394,8 @@ const addImageSchema = z.object({
   /** absolute path on this machine (~/ allowed) or an http(s) image URL */
   path: z.string().min(1).max(2048),
   anchorCell: cellAddressSchema,
+  /** inCell = Excel's "Place in Cell": the picture becomes anchorCell's content; default floats over the cells */
+  placement: z.enum(['overCells', 'inCell']).optional(),
 })
 
 // Creates a real Excel table (ListObject) over a data range (imported
@@ -502,10 +530,26 @@ const addPivotSchema = z.object({
          * "Show values as" mode: percentOfTotal / percentOfRow / percentOfCol
          * divide by the grand, row, or column total; percentOfParentRow /
          * percentOfParentCol divide by the parent level's total; index =
-         * (cell × grand total) / (row total × column total). Defaults to the
-         * plain aggregate value.
+         * (cell × grand total) / (row total × column total); difference /
+         * percentDiff compare against a base item of a base field (value−base,
+         * (value−base)/base); percentOf = value/base; percentOfParent divides
+         * by the base field's parent-level subtotal; runTotal /
+         * percentOfRunningTotal accumulate along the base field's items;
+         * rankAscending / rankDescending rank the cell among the base field's
+         * items. Defaults to the plain aggregate value.
          */
         showDataAs: z.enum(PIVOT_SHOW_DATA_AS).optional(),
+        /**
+         * Base field of the showDataAs calculation (a row/column dimension
+         * header). Required by the base-field modes above; ignored otherwise.
+         */
+        baseField: z.string().min(1).max(255).optional(),
+        /**
+         * Base item of the showDataAs calculation: a member label of the base
+         * field. Required by difference / percentDiff / percentOf; ignored
+         * otherwise.
+         */
+        baseItem: z.string().max(255).optional(),
         /** Custom caption for the data field; default "Sum of <field>" */
         name: z.string().min(1).max(255).optional(),
         /**
@@ -1040,6 +1084,7 @@ export const workbookOperationSchema = z.discriminatedUnion('op', [
   clearRangeSchema,
   fillRangeSchema,
   copyRangeSchema,
+  moveRangeSchema,
   convertToValuesSchema,
   formatRangeSchema,
   sortRangeSchema,
@@ -1220,6 +1265,7 @@ export type DeleteTableOperation = z.infer<typeof deleteTableSchema>
 export type AddSparklineOperation = z.infer<typeof addSparklineSchema>
 export type FindReplaceOperation = z.infer<typeof findReplaceSchema>
 export type CopyRangeOperation = z.infer<typeof copyRangeSchema>
+export type MoveRangeOperation = z.infer<typeof moveRangeSchema>
 export type ConvertToValuesOperation = z.infer<typeof convertToValuesSchema>
 export type SortRangeOperation = z.infer<typeof sortRangeSchema>
 export type CellContentOperation = SetCellOperation | SetFormulaOperation | ClearCellOperation
@@ -1299,6 +1345,7 @@ const CELL_CONTENT_OPS = new Set([
   'clear_range',
   'fill_range',
   'copy_range',
+  'move_range',
   'convert_to_values',
   'format_range',
   'sort_range',
@@ -1399,7 +1446,7 @@ function validateFillRange(operation: FillRangeOperation): void {
  * the paste anchor and extends to the source's size; a multi-cell target
  * must already match the source exactly.
  */
-export function copyTargetBounds(operation: CopyRangeOperation): {
+export function copyTargetBounds(operation: CopyRangeOperation | MoveRangeOperation): {
   startRow: number
   endRow: number
   startColumn: number
@@ -1541,7 +1588,7 @@ export function convertToValuesBatchError(operations: readonly WorkbookOperation
       } else if (op.op === 'fill_range') {
         if (op.sheetId !== convert.sheetId) continue
         writes = parseRange(op.target)
-      } else if (op.op === 'copy_range') {
+      } else if (op.op === 'copy_range' || op.op === 'move_range') {
         if (op.sheetId !== convert.sheetId) continue
         writes = copyTargetBounds(op)
       } else {
@@ -1566,6 +1613,16 @@ export function convertToValuesBatchError(operations: readonly WorkbookOperation
 
 export function fillOpLabel(op: FillRangeOperation): string {
   return `Fill ${op.source} → ${op.target}`
+}
+
+export function moveRangeToCopy(op: MoveRangeOperation): CopyRangeOperation {
+  return {
+    op: 'copy_range',
+    sheetId: op.sheetId,
+    source: op.source,
+    sourceSheetId: op.sourceSheetId,
+    target: op.target,
+  }
 }
 
 export function copyOpLabel(op: CopyRangeOperation): string {
@@ -1683,8 +1740,21 @@ export function expandToPrimitiveOps(
       throw new Error(`The batch expands to more than ${MAX_EXPANDED_CELL_OPS} cell edits.`)
     }
   }
-  for (const operation of operations) {
-    if (operation.op === 'set_range') {
+  // move_range desugars into copy_range + clear_range of the source; the
+  // queue keeps that order (apply runs range-level ops in op order, and the
+  // clear's per-cell edits land after the copy lane anyway).
+  const queue: WorkbookOperation[] = [...operations]
+  for (let index = 0; index < queue.length; index += 1) {
+    const operation = queue[index] as WorkbookOperation
+    if (operation.op === 'move_range') {
+      const copy = moveRangeToCopy(operation)
+      validateCopyRange(copy)
+      queue.splice(index + 1, 0, copy, {
+        op: 'clear_range',
+        sheetId: operation.sourceSheetId ?? operation.sheetId,
+        range: operation.source,
+      })
+    } else if (operation.op === 'set_range') {
       const origin = setRangeOrigin(operation)
       operation.values.forEach((rowValues, rowOffset) => {
         rowValues.forEach((value, columnOffset) => {
@@ -2113,7 +2183,7 @@ export function layoutOpLabel(op: LayoutOperation): string {
       return `Edit shape ${op.visualId}: ${parts.join(', ')}`
     }
     case 'add_image':
-      return `Insert image ${op.path.split('/').pop() ?? op.path} at ${op.anchorCell}`
+      return `${op.placement === 'inCell' ? 'Place image in cell' : 'Insert image'} ${op.path.split('/').pop() ?? op.path} at ${op.anchorCell}`
     case 'add_table':
       return `Create table${op.name ? ` ${op.name}` : ''} over ${op.range}`
     case 'add_table_row':

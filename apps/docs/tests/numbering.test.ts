@@ -244,14 +244,14 @@ describe('computeListMarkers', () => {
       '<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
       '<w:abstractNum w:abstractNumId="0">' +
       '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="(%1)"/>' +
-      '<w:pPr><w:ind w:left="564" w:hanging="328"/></w:pPr></w:lvl>' +
+      '<w:pPr><w:ind w:left="564" w:right="120" w:hanging="328"/></w:pPr></w:lvl>' +
       '</w:abstractNum>' +
       '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>' +
       '</w:numbering>'
     const numPr = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
     const li = (text: string) => `<w:p><w:pPr>${numPr}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`
     const host =
-      `<w:p><w:pPr>${numPr}<w:ind w:left="537" w:hanging="301"/></w:pPr>` +
+      `<w:p><w:pPr>${numPr}<w:ind w:left="537" w:right="200" w:hanging="301"/></w:pPr>` +
       '<w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" id="s1" type="#_x0000_t202" ' +
       'style="position:absolute;margin-left:300pt;margin-top:1pt;width:77pt;height:15pt">' +
       '<v:textbox><w:txbxContent><w:p><w:r><w:t>$918,600</w:t></w:r></w:p></w:txbxContent></v:textbox>' +
@@ -275,6 +275,10 @@ describe('computeListMarkers', () => {
     expect(stray?.classList.contains('doc-li-stray')).toBe(true)
     expect(stray?.style.getPropertyValue('--li-left')).toBe('26.85pt')
     expect(stray?.style.getPropertyValue('--li-hang')).toBe('15.05pt')
+    // the anchor paragraph's own w:ind right beats the level's end indent
+    expect(stray?.style.getPropertyValue('margin-right')).toBe('10pt')
+    expect(stray?.style.getPropertyValue('margin-inline-end')).toBe('')
+    expect(wrapper?.style.getPropertyValue('margin-inline-end')).toBe('')
     editor.destroy()
   })
 
@@ -418,7 +422,7 @@ describe('computeListMarkers', () => {
     expect(infos[1]).toEqual({ text: '●', symbolChar: '\uF06C', symbolFont: 'Wingdings' })
     expect(infos[2]).toEqual({ text: '•', symbolChar: '\uF07F', symbolFont: 'Symbol' })
     expect(infos[3]).toEqual({ text: '•' })
-    expect(infos[4]).toEqual({ text: '1.', value: 1 })
+    expect(infos[4]).toEqual({ text: '1.', value: 1, number: '1' })
   })
 
   it('routes only solid round substitute glyphs through the size-adjusted aliases', () => {
@@ -426,6 +430,38 @@ describe('computeListMarkers', () => {
     expect(substituteBullet('●')).toEqual({ glyph: '\u25cf', face: 'Wingdings Bullet GO' })
     expect(substituteBullet('▪')).toBeNull()
     expect(substituteBullet('1.')).toBeNull()
+  })
+
+  it('a symbol bullet on an atLeast item lifts the natural single line, without the inherited multiple', async () => {
+    const numberingXml =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n' +
+      '<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      '<w:abstractNum w:abstractNumId="0">' +
+      '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="&#xF0B7;"/>' +
+      '<w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/><w:sz w:val="20"/></w:rPr></w:lvl>' +
+      '</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>' +
+      '</w:numbering>'
+    const face = '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/><w:sz w:val="22"/>'
+    const source = await buildDocx({
+      bodyXml:
+        '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>' +
+        `<w:spacing w:line="27" w:lineRule="atLeast"/><w:rPr>${face}</w:rPr></w:pPr>` +
+        `<w:r><w:rPr>${face}</w:rPr><w:t>item</w:t></w:r></w:p>`,
+      numberingXml,
+    })
+    const parsed = await parseDocx(source)
+    const editor = new Editor({
+      element: document.createElement('div'),
+      extensions: editorExtensions,
+    })
+    editor.storage.listNumbering.defs = parsed.numbering
+    editor.commands.setContent(blocksToPmDoc(parsed.blocks) as never)
+    const style = editor.view.dom.querySelector('.doc-li')!.getAttribute('style') ?? ''
+    // Symbol 10pt ascent 10.05 + Courier New 11pt descent 3.30: Word paces these lines 13.4
+    const lh = /--li-marker-lh: calc\(([\d.]+)pt/.exec(style)
+    expect(Number(lh?.[1])).toBeCloseTo(13.36, 1)
+    expect(style).toContain('(1 - 1) * var(--doc-line-factor,1.2) * 11pt')
+    editor.destroy()
   })
 
   it('substitutes uncovered symbol bullets with the alias glyph at the declared size and follows the paragraph mark size', async () => {
@@ -457,10 +493,59 @@ describe('computeListMarkers', () => {
     expect(style).toContain("--li-marker-font: 'Symbol Bullet GO'")
     expect(style).not.toContain('--li-marker-scale')
     // Symbol's ascent tops the 12pt Calibri text: the bullet box carries Word's
-    // max-ascent + max-descent line (1.0054 + 0.2686 em) and sits on the bottom
-    expect(style).toContain('--li-marker-lh: calc(15.288pt * var(--doc-line-mult,1))')
+    // max-ascent + max-descent line (1.0054 + 0.2686 em) and sits on the bottom;
+    // a line multiple adds (m - 1) x the text face's single line, not m x the lift
+    // (Word: Arial 12 + Symbol 12 at line=360 is 21.5pt, TNR 12 at line=480 28.5pt)
+    expect(style).toContain(
+      '--li-marker-lh: calc(15.288pt + (var(--doc-line-mult,1) - 1) * var(--doc-line-factor,1.2) * 12pt)',
+    )
     expect(style).toContain('--li-marker-va: bottom')
     expect(style).toContain('--li-marker-size: 12pt')
+    editor.destroy()
+  })
+
+  it("paints the number with the paragraph mark's own colour and highlight, the level colour first", async () => {
+    const numberingXml =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n' +
+      '<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/>' +
+      '<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>' +
+      '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/>' +
+      '<w:numFmt w:val="decimal"/><w:lvlText w:val="%1)"/>' +
+      '<w:rPr><w:color w:val="00B050"/></w:rPr></w:lvl></w:abstractNum>' +
+      '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>' +
+      '<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>'
+    const item = (numId: string, mark: string) =>
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="${numId}"/></w:numPr>${mark}</w:pPr>` +
+      '<w:r><w:t>item</w:t></w:r></w:p>'
+    const parsed = await parseDocx(
+      await buildDocx({
+        bodyXml:
+          item('1', '<w:rPr><w:color w:val="auto"/><w:highlight w:val="yellow"/></w:rPr>') +
+          item('1', '<w:rPr><w:color w:val="C00000"/></w:rPr>') +
+          item('1', '') +
+          item('2', '<w:rPr><w:color w:val="C00000"/></w:rPr>'),
+        numberingXml,
+      }),
+    )
+    const editor = new Editor({
+      element: document.createElement('div'),
+      extensions: editorExtensions,
+    })
+    editor.storage.listNumbering.defs = parsed.numbering
+    editor.commands.setContent(blocksToPmDoc(parsed.blocks) as never)
+    const styles = Array.from(editor.view.dom.querySelectorAll('.doc-li')).map(
+      (el) => el.getAttribute('style') ?? '',
+    )
+    expect(styles[0]).toContain('--li-marker-color: var(--docs-paper-ink)')
+    expect(styles[0]).toContain('--li-marker-bg: #FFFF00')
+    expect(styles[0]).toContain('--dk-li-mbg:')
+    expect(styles[0]).not.toContain('--dk-li-mc')
+    expect(styles[1]).toContain('--li-marker-color: #C00000')
+    expect(styles[1]).toContain('--dk-li-mc:')
+    expect(styles[1]).not.toContain('--li-marker-bg')
+    expect(styles[2]).not.toContain('--li-marker-color')
+    expect(styles[3]).toContain('--li-marker-color: #00B050')
     editor.destroy()
   })
 
@@ -523,13 +608,17 @@ describe('computeListMarkers', () => {
     expect(items[0].getAttribute('data-marker')).toBe('▸')
     expect(tri).toContain("--li-marker-font: 'Segoe UI Symbol GO',")
     expect(tri).toContain('--li-marker-size: 11pt')
-    expect(tri).toContain('--li-marker-lh: calc(14.825pt * var(--doc-line-mult,1))')
+    expect(tri).toContain(
+      '--li-marker-lh: calc(14.825pt + (var(--doc-line-mult,1) - 1) * var(--doc-line-factor,1.2) * 11pt)',
+    )
     expect(tri).toContain('--li-marker-va: bottom')
     expect(dot).not.toContain('--li-marker-lh')
     expect(dot).not.toContain('Segoe')
     expect(seg).toContain('--li-marker-font: "Segoe UI Symbol"')
     expect(seg).not.toContain('--li-marker-lh: 0')
-    expect(seg).toContain('--li-marker-lh: calc(14.825pt * var(--doc-line-mult,1))')
+    expect(seg).toContain(
+      '--li-marker-lh: calc(14.825pt + (var(--doc-line-mult,1) - 1) * var(--doc-line-factor,1.2) * 11pt)',
+    )
     editor.destroy()
   })
 
@@ -560,6 +649,43 @@ describe('computeListMarkers', () => {
     expect(style).toContain("--li-marker-font: 'Symbol Bullet GO'")
     expect(style).toContain('--li-marker-lh: 0')
     expect(style).not.toContain('--li-marker-va')
+    editor.destroy()
+  })
+
+  // Calibri 12 text whose runs name only an East Asian face, Symbol 12 bullet:
+  // Word pitches the items 15.1-15.4pt (Symbol ascent + Calibri descent)
+  it('lifts a Symbol bullet line by the inherited Latin face when the run names only an East Asian one', async () => {
+    const numberingXml =
+      '<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/>' +
+      '<w:lvlText w:val="\uF0B7"/><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr>' +
+      '</w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>'
+    const rPr = '<w:rPr><w:rFonts w:eastAsia="Times New Roman"/><w:sz w:val="24"/></w:rPr>'
+    const parsed = await parseDocx(
+      await buildDocx({
+        bodyXml:
+          `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>${rPr}</w:pPr>` +
+          `<w:r>${rPr}<w:t>item</w:t></w:r>` +
+          '<w:r><w:rPr><w:rFonts w:ascii="Verdana" w:hAnsi="Verdana"/></w:rPr><w:t> more</w:t></w:r></w:p>',
+        numberingXml,
+        stylesXml:
+          '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+          '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/>' +
+          '<w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>',
+      }),
+    )
+    const editor = new Editor({
+      element: document.createElement('div'),
+      extensions: editorExtensions,
+    })
+    editor.storage.listNumbering.defs = parsed.numbering
+    editor.storage.listNumbering.styles = parsed.styles
+    editor.storage.listNumbering.docDefaults = parsed.docDefaults
+    editor.commands.setContent(blocksToPmDoc(parsed.blocks) as never)
+    const style = editor.view.dom.querySelector('.doc-li')!.getAttribute('style') ?? ''
+    const linePt = Number(/--li-marker-lh: calc\(([\d.]+)pt/.exec(style)?.[1])
+    expect(linePt).toBeGreaterThan(15.2)
+    expect(linePt).toBeLessThan(15.4)
     editor.destroy()
   })
 
@@ -645,6 +771,40 @@ describe('computeListMarkers', () => {
     // a direct auto rule overrides the style's exact one
     expect(styles[2]).toContain('--li-marker-va: bottom')
     expect(styles[3]).toContain('--li-marker-va: bottom')
+    editor.destroy()
+  })
+
+  it('an East Asian marker face keeps its leading out of exact lines', async () => {
+    const numberingXml =
+      '<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/>' +
+      '<w:lvlText w:val="\u2022"/><w:rPr><w:rFonts w:ascii="Malgun Gothic" w:eastAsia="Malgun Gothic" w:hAnsi="Malgun Gothic"/></w:rPr>' +
+      '<w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum>' +
+      '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>'
+    const rPr =
+      '<w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="22"/></w:rPr>'
+    const item = (pPr: string) =>
+      `<w:p><w:pPr>${pPr}<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>${rPr}</w:pPr>` +
+      `<w:r>${rPr}<w:t>item</w:t></w:r></w:p>`
+    const parsed = await parseDocx(
+      await buildDocx({
+        bodyXml: item('<w:spacing w:line="320" w:lineRule="exact"/>') + item(''),
+        numberingXml,
+      }),
+    )
+    const editor = new Editor({
+      element: document.createElement('div'),
+      extensions: editorExtensions,
+    })
+    editor.storage.listNumbering.defs = parsed.numbering
+    editor.commands.setContent(blocksToPmDoc(parsed.blocks) as never)
+    const [exact, auto] = [...editor.view.dom.querySelectorAll('.doc-li')].map(
+      (el) => el.getAttribute('style') ?? '',
+    )
+    expect(exact).toContain('--li-marker-lh: 0')
+    expect(exact).not.toContain('--li-marker-va')
+    expect(auto).toContain('--li-marker-lh: calc(16.546pt')
+    expect(auto).toContain('--li-marker-va: bottom')
     editor.destroy()
   })
 })
@@ -799,12 +959,13 @@ describe('list marker decorations', () => {
     const render = async (
       lvlTabs: string,
       flags: { indentNotTabStop?: boolean; defaultTabTwips?: number },
+      ind = '<w:ind w:left="300" w:hanging="360"/>',
     ) => {
       const parsed = await parseDocx(
         await buildDocx({
           bodyXml:
             '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>' +
-            '<w:ind w:left="300" w:hanging="360"/></w:pPr><w:r><w:t>list text</w:t></w:r></w:p>',
+            `${ind}</w:pPr><w:r><w:t>list text</w:t></w:r></w:p>`,
           numberingXml: numberingXml(
             '<w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>' +
               `<w:pPr>${lvlTabs}<w:ind w:left="720" w:hanging="360"/></w:pPr>`,
@@ -827,11 +988,16 @@ describe('list marker decorations', () => {
     expect(await render(levelTab, {})).not.toContain('--li-tab')
     // flag on: the level's own tab stop (1080) is the next stop past the marker end (180)
     expect(await render(levelTab, { indentNotTabStop: true })).toContain('--li-tab: 57pt')
-    // no custom stop: the document default grid (420 twips) supplies it
-    expect(await render('', { indentNotTabStop: true, defaultTabTwips: 420 })).toContain(
-      '--li-tab: 24pt',
+    // no custom stop (Word probe 2026-11-03): the hanging indent still stops the
+    // tab when it comes before the next default grid stop (300 < 420 / 720)...
+    expect(await render('', { indentNotTabStop: true, defaultTabTwips: 420 })).not.toContain(
+      '--li-tab',
     )
-    expect(await render('', { indentNotTabStop: true })).toContain('--li-tab: 39pt')
+    expect(await render('', { indentNotTabStop: true })).not.toContain('--li-tab')
+    // ...and the default grid wins when it comes first (marker 360-600, grid 720, indent 1440)
+    const wide = '<w:ind w:left="1440" w:hanging="1080"/>'
+    expect(await render('', { indentNotTabStop: true }, wide)).toContain('--li-tab: 18pt')
+    expect(await render('', {}, wide)).not.toContain('--li-tab')
   })
 
   it('level positive firstLine shifts the marker right of the text indent', async () => {
@@ -986,6 +1152,91 @@ describe('list marker decorations', () => {
     destroy()
   })
 
+  it('a level with only w:left keeps the Normal style firstLine: marker at the first-line position (Word)', async () => {
+    const styles = new Map<string, StyleInfo>([
+      [
+        'Normal',
+        {
+          styleId: 'Normal',
+          name: 'Normal',
+          type: 'paragraph',
+          isDefault: true,
+          display: { indentRightTwips: 142, indentFirstLineTwips: 700 },
+        },
+      ],
+    ])
+    const { el, destroy } = await renderLi(
+      '<w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>' +
+        '<w:pPr><w:ind w:left="0"/></w:pPr>',
+      styles,
+    )
+    const style = el.getAttribute('style') ?? ''
+    expect(style).toContain('--li-left: 0pt')
+    expect(style).toContain('--li-hang: 0pt')
+    expect(style).toContain('text-indent: 35pt')
+    // marker 700..940 twips -> tab to the 1440 stop
+    expect(style).toContain('--li-tab: 37pt')
+    destroy()
+  })
+
+  it('a style hanging survives a level w:ind that declares only w:left', async () => {
+    const styles = new Map<string, StyleInfo>([
+      [
+        'Normal',
+        {
+          styleId: 'Normal',
+          name: 'Normal',
+          type: 'paragraph',
+          isDefault: true,
+          display: { indentLeftTwips: 0, indentFirstLineTwips: -400 },
+        },
+      ],
+    ])
+    const { el, destroy } = await renderLi(
+      '<w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>' +
+        '<w:pPr><w:ind w:left="720"/></w:pPr>',
+      styles,
+    )
+    const style = el.getAttribute('style') ?? ''
+    expect(style).toContain('--li-left: 36pt')
+    expect(style).toContain('--li-hang: 20pt')
+    expect(style).not.toContain('text-indent')
+    destroy()
+  })
+
+  it('a level hanging beats the style firstLine; an oversized marker adds its extra ascent outside the line multiple', async () => {
+    const styles = new Map<string, StyleInfo>([
+      [
+        'Normal',
+        {
+          styleId: 'Normal',
+          name: 'Normal',
+          type: 'paragraph',
+          isDefault: true,
+          display: {
+            font: 'Times New Roman',
+            fontAscii: 'Times New Roman',
+            sizeHalfPoints: 24,
+            indentFirstLineTwips: 700,
+          },
+        },
+      ],
+    ])
+    const { el, destroy } = await renderLi(
+      '<w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>' +
+        '<w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr><w:rPr><w:sz w:val="28"/></w:rPr>',
+      styles,
+    )
+    const style = el.getAttribute('style') ?? ''
+    expect(style).toContain('--li-hang: 18pt')
+    expect(style).not.toContain('text-indent')
+    // TNR 14pt number over 12pt text: (14 - 12) x (1.15 - 0.2163) = 1.867pt (Word +1.8)
+    expect(style).toContain(
+      '--li-marker-lh: calc(var(--doc-line-factor,1.2) * 12pt * var(--doc-line-mult,1) + 1.867pt)',
+    )
+    destroy()
+  })
+
   it('a right-aligned marker without a hanging area still tabs to the next stop', async () => {
     const { el, destroy } = await renderLi(
       '<w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlJc w:val="right"/><w:lvlText w:val="%1."/>' +
@@ -1032,5 +1283,17 @@ describe('list marker decorations', () => {
     expect(bullet.el.getAttribute('style')).toContain('--li-marker-font: "Courier New"')
     expect(bullet.el.getAttribute('style')).toContain('--li-marker-lh: 0')
     bullet.destroy()
+  })
+
+  it('the level rPr bold and italic reach the marker as custom properties', async () => {
+    const { el, destroy } = await renderLi(
+      '<w:start w:val="1"/><w:numFmt w:val="lowerRoman"/><w:lvlText w:val="%1)"/>' +
+        '<w:pPr><w:ind w:left="1440" w:hanging="720"/></w:pPr><w:rPr><w:b/><w:bCs/><w:i/></w:rPr>',
+    )
+    expect(el.getAttribute('data-marker')).toBe('i)')
+    const style = el.getAttribute('style') ?? ''
+    expect(style).toContain('--li-marker-weight: bold')
+    expect(style).toContain('--li-marker-style: italic')
+    destroy()
   })
 })

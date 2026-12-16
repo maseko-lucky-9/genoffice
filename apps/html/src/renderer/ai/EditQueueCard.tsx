@@ -3,8 +3,9 @@
  * sids against the live source on every render, so the excerpt follows the
  * current content instead of the snapshot taken at annotation time.
  */
-import { useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import type { ReactElement } from 'react'
+import { useImeEnterGuard } from '@genoffice/ui'
 import { useI18n } from '../i18n/locale'
 import type { ParseMap } from '../document/parse-map'
 import {
@@ -32,7 +33,7 @@ interface Props {
 /** beyond this the list starts collapsed so it never swallows the transcript */
 const AUTO_COLLAPSE_FROM = 4
 
-export function EditQueueCard({
+export const EditQueueCard = memo(function EditQueueCard({
   items,
   text,
   map,
@@ -47,12 +48,18 @@ export function EditQueueCard({
   /** null = follow the length-based default; set once the user clicks the chevron */
   const [manualFold, setManualFold] = useState<boolean | null>(null)
   const [editingQid, setEditingQid] = useState<string | null>(null)
+  const ime = useImeEnterGuard()
   const [draft, setDraft] = useState('')
   const [confirmDiscard, setConfirmDiscard] = useState(false)
 
+  const resolved = useMemo(() => {
+    if (items.length === 0) return []
+    const proj = buildProjection(text, map)
+    return items.map((item) => resolveQueueItem(proj, map, item))
+  }, [items, text, map])
+
   if (items.length === 0) return null
   const folded = manualFold ?? items.length >= AUTO_COLLAPSE_FROM
-  const resolved = items.map((item) => resolveQueueItem(buildProjection(text, map), map, item))
   const liveCount = resolved.filter((r) => r.target !== null).length
 
   return (
@@ -102,13 +109,15 @@ export function EditQueueCard({
                       autoFocus
                       maxLength={EDIT_INSTRUCTION_MAX}
                       onChange={(e) => setDraft(e.target.value)}
+                      onCompositionStart={ime.handleCompositionStart}
+                      onCompositionEnd={ime.handleCompositionEnd}
                       onBlur={() => {
                         const next = draft.trim()
                         if (next) onEditInstruction(item.qid, next)
                         setEditingQid(null)
                       }}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                        if (e.key === 'Enter' && !ime.isImeConfirm(e.nativeEvent)) {
                           e.preventDefault()
                           e.currentTarget.blur()
                         } else if (e.key === 'Escape') {
@@ -204,4 +213,4 @@ export function EditQueueCard({
       </div>
     </div>
   )
-}
+})

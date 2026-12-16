@@ -1,6 +1,16 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import type { PrintJobOptions } from '../shared/ipc'
 
+/**
+ * Whether a named-printer job may spool the flushed PDF file itself. A
+ * password-protected document stays encrypted on disk, and CUPS' pdftopdf
+ * cannot open it, so those go through the raster path (pdf.js hands the
+ * decrypted pages to the print dialog instead).
+ */
+export function maySpoolOriginal(diskPassword: string | null): boolean {
+  return diskPassword === null
+}
+
 /** Baseline raster density (previous behavior — quality never drops below this). */
 const BASE_DPI = 150
 /** Target raster density for sharper glyph edges on high-DPI printers. */
@@ -90,9 +100,16 @@ export async function printPdf(
   doc: PDFDocumentProxy,
   pages?: number[],
   job?: PrintJobOptions,
+  options: {
+    /** Print in grayscale, for the raster route (a named queue also gets color: false) */
+    grayscale?: boolean
+    /** laid-out sheets (booklet, multiple pages per sheet): the system dialog opens on
+     *  their paper and orientation instead of Letter portrait */
+    sheetPaper?: boolean
+  } = {},
 ): Promise<void> {
   const root = document.createElement('div')
-  root.className = 'pdf-print-root'
+  root.className = options.grayscale ? 'pdf-print-root grayscale' : 'pdf-print-root'
   const canvas = document.createElement('canvas')
   // Integer-only: a float (1.5) passes the range check but pdf.js getPage
   // throws on it, aborting the whole job in the measure pass below.
@@ -113,12 +130,25 @@ export async function printPdf(
   // Stream one page at a time so no PDFPageProxy outlives its render — the
   // previous two-pass held all pages alive plus 2× viewports.
   const areas: number[] = []
+  // the document's own paper for the CUPS print route: the first target
+  // page's size in inches (printToPDF bakes its pages at it instead of
+  // Chromium's Letter default, which would rescale every sheet)
+  let firstPageSizeIn: { width: number; height: number } | undefined
   for (const n of targets) {
     const page = await doc.getPage(n)
     try {
       const unit = page.getViewport({ scale: 1 })
       const area = unit.width * unit.height
       areas.push(Number.isFinite(area) && area > 0 ? area : 0)
+      if (
+        firstPageSizeIn === undefined &&
+        Number.isFinite(unit.width) &&
+        unit.width > 0 &&
+        Number.isFinite(unit.height) &&
+        unit.height > 0
+      ) {
+        firstPageSizeIn = { width: unit.width / 72, height: unit.height / 72 }
+      }
     } finally {
       try {
         page.cleanup()
@@ -170,15 +200,25 @@ export async function printPdf(
   canvas.width = 0
   canvas.height = 0
   document.body.appendChild(root)
+  const paper =
+    options.sheetPaper && !job && firstPageSizeIn ? document.createElement('style') : null
+  if (paper && firstPageSizeIn) {
+    paper.textContent = `@page { size: ${firstPageSizeIn.width}in ${firstPageSizeIn.height}in; margin: 0 }`
+    document.head.appendChild(paper)
+  }
   try {
     await Promise.all([...root.querySelectorAll('img')].map((img) => img.decode()))
     if (job) {
-      const r = await window.pdfApi.print(job)
+      const r = await window.pdfApi.print({
+        ...job,
+        ...(firstPageSizeIn ? { pageSizeIn: firstPageSizeIn } : {}),
+      })
       if (!r.ok && r.error) throw new Error(r.error)
     } else {
       await waitForPrintDialog(PRINT_DIALOG_TIMEOUT_MS)
     }
   } finally {
     root.remove()
+    paper?.remove()
   }
 }

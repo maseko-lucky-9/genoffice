@@ -64,6 +64,22 @@ const savedNote = (objNum: number, contents = 'old') => ({
 })
 
 describe('plan', () => {
+  it('rejects a markup the save appearance builder would drop', () => {
+    // malformed quads/colors used to validate, then vanish at save time with
+    // no failure reported to the caller
+    const badQuad = { ...markup(), quads: [[0, 10, NaN, 10, 0, 0, 50, 0]] }
+    const shortQuad = { ...markup(), quads: [[0, 10, 50, 10]] }
+    const badColor = { ...markup(), color: [1, 2, 0.3] as [number, number, number] }
+    const { plan } = run(empty(), [
+      { op: 'addMarkup', markup: badQuad },
+      { op: 'addMarkup', markup: shortQuad },
+      { op: 'addMarkup', markup: badColor },
+    ])
+    expect(plan.failures.map((f) => f.index)).toEqual([0, 1, 2])
+    expect(plan.failures[0]!.error).toContain('quads')
+    expect(plan.failures[2]!.error).toContain('color')
+  })
+
   it('stamps ids on additive ops and reports them as created', () => {
     const { plan } = run(empty(), [{ op: 'addMarkup', markup: markup() }])
     expect(plan.failures).toEqual([])
@@ -180,15 +196,17 @@ describe('text', () => {
 
   it('putTextEdit appends new records and replaces by id', () => {
     const a = run(empty(), [
-      { op: 'putTextEdit', input: input(), moveBy: [1, 1], paper: '#0b1220' },
+      { op: 'putTextEdit', input: input(), moveBy: [1, 1], boxWidth: 80, paper: '#0b1220' },
     ])
     const id = a.state.textEdits[0]!.id
     expect(a.state.textEdits[0]!.moveBy).toEqual([1, 1])
+    expect(a.state.textEdits[0]!.boxWidth).toBe(80)
     expect(a.state.textEdits[0]!.paper).toBe('#0b1220')
     const b = run(a.state, [{ op: 'putTextEdit', id, input: input(1) }])
     expect(b.state.textEdits).toHaveLength(1)
     expect(b.state.textEdits[0]!.input.pageIndex).toBe(1)
     expect(b.state.textEdits[0]!.moveBy).toBeUndefined()
+    expect(b.state.textEdits[0]!.boxWidth).toBeUndefined()
     expect(b.state.textEdits[0]!.paper).toBeUndefined()
   })
 
@@ -776,5 +794,32 @@ describe('edit-op geometry rejects non-finite numbers', () => {
     )
     expect(plan.ops).toEqual([])
     expect(plan.failures).toHaveLength(1)
+  })
+})
+
+describe('link drawings', () => {
+  const link = (over: Record<string, unknown> = {}) => ({
+    kind: 'link' as const,
+    pageIndex: 0,
+    rect: [10, 10, 100, 40] as [number, number, number, number],
+    ...over,
+  })
+
+  it('accepts a link with exactly one of url or destPage', () => {
+    const a = run(empty(), [{ op: 'addDrawing', drawing: link({ url: 'https://example.com' }) }])
+    expect(a.state.drawings).toHaveLength(1)
+    const b = run(empty(), [{ op: 'addDrawing', drawing: link({ destPage: 2 }) }])
+    expect(b.state.drawings).toHaveLength(1)
+  })
+
+  it('rejects a link with neither or both targets, and non-positive pages', () => {
+    const plan = (drawing: Record<string, unknown>) =>
+      planEditOps([{ op: 'addDrawing', drawing }], ctx(), newId)
+    expect(plan(link()).failures[0]?.error).toMatch(/exactly one/)
+    expect(plan(link({ url: 'https://a.com', destPage: 1 })).failures[0]?.error).toMatch(
+      /exactly one/,
+    )
+    expect(plan(link({ destPage: 0 })).failures[0]?.error).toMatch(/1-based/)
+    expect(plan(link({ destPage: 1.5 })).failures[0]?.error).toMatch(/1-based/)
   })
 })

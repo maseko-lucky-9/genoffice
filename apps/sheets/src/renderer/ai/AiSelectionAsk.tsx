@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useAiPanelPrefs, useImeEnterGuard } from '@genoffice/ui'
 import { useI18n } from '../i18n/locale'
 import {
   selectionAskPosition,
@@ -20,8 +21,14 @@ const EST_HEIGHT = 166
 const MAX_INSTRUCTION = 2000
 
 /** Grid-selection Ask AI trigger and its send-now popover. */
-export function AiSelectionAsk({ anchor, range, onSend, onDismiss }: Props): React.JSX.Element {
+export function AiSelectionAsk({
+  anchor,
+  range,
+  onSend,
+  onDismiss,
+}: Props): React.JSX.Element | null {
   const { t } = useI18n()
+  const showAskTrigger = useAiPanelPrefs().showAiAskTrigger
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
   const [triggerPlacement, setTriggerPlacement] = useState<{
@@ -29,9 +36,10 @@ export function AiSelectionAsk({ anchor, range, onSend, onDismiss }: Props): Rea
     width: number
     height: number
   } | null>(null)
-  const triggerRef = useRef<HTMLButtonElement>(null)
+  const triggerRef = useRef<HTMLDivElement>(null)
   const boxRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const ime = useImeEnterGuard()
   const askLabel = t('aiAskBtn')
 
   useLayoutEffect(() => {
@@ -43,7 +51,7 @@ export function AiSelectionAsk({ anchor, range, onSend, onDismiss }: Props): Rea
       width,
       height,
     })
-  }, [anchor, askLabel, open])
+  }, [anchor, askLabel, open, showAskTrigger])
 
   useEffect(() => {
     if (!open) return
@@ -56,27 +64,36 @@ export function AiSelectionAsk({ anchor, range, onSend, onDismiss }: Props): Rea
   }, [onDismiss, open])
 
   if (!open) {
+    if (!showAskTrigger) return null
     return (
-      <button
+      <div
         ref={triggerRef}
-        type="button"
-        className="ai-ask-trigger"
+        className="ai-ask-entry"
         style={{
           left: triggerPlacement?.position.left ?? anchor.pointer.x,
           top: triggerPlacement?.position.top ?? anchor.pointer.y,
           visibility: triggerPlacement ? 'visible' : 'hidden',
         }}
         onMouseDown={(event) => event.preventDefault()}
-        onClick={() => setOpen(true)}
       >
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden>
-          <path
-            d="M12 3l1.7 4.6L18 9.3l-4.3 1.7L12 15.6l-1.7-4.6L6 9.3l4.3-1.7L12 3zM19 15l.85 2.3L22 18.15l-2.15.85L19 21.3l-.85-2.3-2.15-.85 2.15-.85L19 15z"
-            fill="currentColor"
-          />
-        </svg>
-        {askLabel}
-      </button>
+        <button type="button" className="ai-ask-trigger" onClick={() => setOpen(true)}>
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden>
+            <path
+              d="M12 3l1.7 4.6L18 9.3l-4.3 1.7L12 15.6l-1.7-4.6L6 9.3l4.3-1.7L12 3zM19 15l.85 2.3L22 18.15l-2.15.85L19 21.3l-.85-2.3-2.15-.85 2.15-.85L19 15z"
+              fill="currentColor"
+            />
+          </svg>
+          {askLabel}
+        </button>
+        <button
+          type="button"
+          className="ai-ask-dismiss"
+          aria-label={t('appClose')}
+          onClick={onDismiss}
+        >
+          ×
+        </button>
+      </div>
     )
   }
 
@@ -127,8 +144,10 @@ export function AiSelectionAsk({ anchor, range, onSend, onDismiss }: Props): Rea
         maxLength={MAX_INSTRUCTION}
         placeholder={t('aiComposerPlaceholder')}
         onChange={(event) => setText(event.target.value)}
+        onCompositionStart={ime.handleCompositionStart}
+        onCompositionEnd={ime.handleCompositionEnd}
         onKeyDown={(event) => {
-          if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+          if (event.key === 'Enter' && !ime.isImeConfirm(event.nativeEvent)) {
             event.preventDefault()
             submit()
           }

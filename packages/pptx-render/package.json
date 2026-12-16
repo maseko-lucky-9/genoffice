@@ -18,13 +18,14 @@
   "dependencies": {
     "@genoffice/pptx-engine": "*",
     "opentype.js": "^2.0.0",
-    "bidi-js": "^1.0.3"
+    "bidi-js": "^1.0.3",
+    "polygon-clipping": "^0.15.7"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",
     "@types/opentype.js": "^1.3.8",
     "tsx": "^4.21.0",
     "typescript": "^5.9.3",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
   }
 }

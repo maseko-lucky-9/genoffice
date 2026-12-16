@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { memo, useRef, useState } from 'react'
 import type { Ref } from 'react'
 import { useDismissablePopover } from '@genoffice/ui'
 import { useI18n } from '../i18n/locale'
@@ -15,6 +15,7 @@ import {
 } from '../document/image-style'
 import {
   IconAlignCenter,
+  IconAlignJustify,
   IconAlignLeft,
   IconAlignRight,
   IconCopy,
@@ -180,6 +181,7 @@ function TextTools(p: Props) {
           ['left', 'alignLeft', IconAlignLeft],
           ['center', 'alignCenter', IconAlignCenter],
           ['right', 'alignRight', IconAlignRight],
+          ['justify', 'alignJustify', IconAlignJustify],
         ] as const
       ).map(([value, key, Icon]) => (
         <button
@@ -294,7 +296,7 @@ function ImageTools(p: Props) {
 }
 
 /** floating toolbar over the selected preview element (MaxGen / AI Design style) */
-export function FloatToolbar(p: Props) {
+export const FloatToolbar = memo(function FloatToolbar(p: Props) {
   const { t } = useI18n()
 
   return (
@@ -386,4 +388,4 @@ export function FloatToolbar(p: Props) {
       )}
     </div>
   )
-}
+})

@@ -27,7 +27,10 @@ import type {
   TableCellRender,
   TableRenderNode,
 } from '@genoffice/pptx-render'
-import { extrusionFrontFace } from '@genoffice/pptx-render'
+import { SHADE_FILL, extrusionShadowCaster } from '@genoffice/pptx-render'
+import { projectionOverhang } from './picture-projection'
+import { textTilt } from './text-warp'
+import { textMirrorsBack } from '../shared/text-flip'
 import {
   anchoredTileCanvas,
   averageColor,
@@ -37,6 +40,7 @@ import {
   flatColorImage,
   glyphToDraw,
   hasBlipEffects,
+  imageHasAlpha,
   insetFillTile,
   isDegenerateImage,
   isOverlayShadow,
@@ -56,6 +60,7 @@ import {
   type ShadowGeom,
   displayFontFamily,
 } from './konva-adapter'
+import { originalImageHref } from './export-original-images'
 
 /** Raster of one top-level node in slide px (data URL), for effects SVG cannot express. */
 export interface NodeRaster {
@@ -130,6 +135,9 @@ const hrefCache = new WeakMap<object, string>()
 
 /** data: URL for an image source; non-data sources (blob:, protocol URLs) are re-encoded. */
 function imageHref(src: ImageSource): string | null {
+  const original =
+    src instanceof HTMLCanvasElement ? undefined : originalImageHref(src.currentSrc || src.src)
+  if (original) return original
   const hit = hrefCache.get(src)
   if (hit) return hit
   let out: string | null = null
@@ -500,14 +508,15 @@ class PageBuilder {
     rawShadow: RenderShadow | undefined,
     glow: RenderGlow | undefined,
     region: Bounds,
+    opts: { alone?: boolean; placed?: boolean } = {},
   ): string | undefined {
     const shadow = isOverlayShadow(rawShadow) ? undefined : rawShadow
     const s = shadow
       ? {
           color: shadow.color,
           blur: shadow.blurPx,
-          dx: shadow.offsetX,
-          dy: shadow.offsetY,
+          dx: opts.placed ? 0 : shadow.offsetX,
+          dy: opts.placed ? 0 : shadow.offsetY,
         }
       : glow
         ? { color: glow.color, blur: glow.blurPx, dx: 0, dy: 0 }
@@ -527,13 +536,18 @@ class PageBuilder {
           width: region.w + 2 * pad,
           height: region.h + 2 * pad,
         },
-        el('feDropShadow', {
-          dx: s.dx,
-          dy: s.dy,
-          stdDeviation: s.blur / 2,
-          'flood-color': c.color,
-          'flood-opacity': c.opacity,
-        }),
+        opts.alone
+          ? el('feGaussianBlur', { in: 'SourceAlpha', stdDeviation: s.blur / 2 }) +
+              el('feOffset', { dx: s.dx, dy: s.dy, result: 'cast' }) +
+              el('feFlood', { 'flood-color': c.color, 'flood-opacity': c.opacity }) +
+              el('feComposite', { in2: 'cast', operator: 'in' })
+          : el('feDropShadow', {
+              dx: s.dx,
+              dy: s.dy,
+              stdDeviation: s.blur / 2,
+              'flood-color': c.color,
+              'flood-opacity': c.opacity,
+            }),
       ),
     )
     return `url(#${id})`
@@ -554,6 +568,24 @@ class PageBuilder {
           height: region.h + 2 * pad,
         },
         el('feGaussianBlur', { stdDeviation: blurPx / 2 }),
+      ),
+    )
+    return `url(#${id})`
+  }
+
+  stripBlend(blend: { from: string; to: string; axis: number[] }): string {
+    const id = this.id('lg')
+    const [x1, y1, x2, y2] = blend.axis
+    this.def(
+      el(
+        'linearGradient',
+        { id, gradientUnits: 'userSpaceOnUse', x1, y1, x2, y2 },
+        [blend.from, blend.to]
+          .map((color, offset) => {
+            const c = splitAlpha(normalizeColor(color))
+            return el('stop', { offset, 'stop-color': c.color, 'stop-opacity': c.opacity })
+          })
+          .join(''),
       ),
     )
     return `url(#${id})`
@@ -802,7 +834,41 @@ function glyphText(
       { x: x0, y: y0, w: run.widthPx, h: g.fontSize * 1.5 },
     )
   }
-  return el('text', a, escText(run.text))
+  const cast = extra.fill ? undefined : g.castShadow
+  if (!cast) return el('text', a, escText(run.text))
+  const c = splitAlpha(cast.color)
+  const [ma, mb, mc, md, me, mf] = cast.matrix
+  const copy = el(
+    'text',
+    {
+      ...a,
+      fill: c.color,
+      'fill-opacity': c.opacity,
+      stroke: undefined,
+      'text-decoration': undefined,
+      transform: `translate(${n(x0)} ${n(y0)}) matrix(${cast.matrix.map(n).join(' ')}) translate(${n(-x0)} ${n(-y0)})`,
+    },
+    escText(run.text),
+  )
+  // the blur is on a group around the transformed copy, so it is neither squashed nor cut by it
+  const h = g.fontSize * 1.5
+  const xs = [0, run.widthPx].flatMap((x) => [0, h].map((y) => x0 + ma * x + mc * y + me))
+  const ys = [0, run.widthPx].flatMap((x) => [0, h].map((y) => y0 + mb * x + md * y + mf))
+  const region = {
+    x: Math.min(...xs),
+    y: Math.min(...ys),
+    w: Math.max(...xs) - Math.min(...xs),
+    h: Math.max(...ys) - Math.min(...ys),
+  }
+  const shadow = el(
+    'g',
+    {
+      transform: a.transform,
+      filter: cast.blurPx ? b.blurFilter(cast.blurPx, region) : undefined,
+    },
+    copy,
+  )
+  return shadow + el('text', a, escText(run.text))
 }
 
 /** Highlights, extrusion layers, glyph runs and reflections of one laid-out text body. */
@@ -841,6 +907,7 @@ function textBody(
             y: y0,
             width: g.imageW ?? g.fontSize,
             height: g.imageH ?? g.fontSize,
+            transform: g.rotation ? `rotate(${n(g.rotation)} ${n(x0)} ${n(y0)})` : undefined,
           })
         continue
       }
@@ -863,12 +930,26 @@ function textBody(
         y0,
         text.extrusion ? { fill: normalizeColor(shadeHex(text.extrusion.color, 0.35)) } : {},
       )
+      for (const d of g.decorations ?? [])
+        body += el('polyline', {
+          points: d.points.map((v, i) => n(v + (i % 2 ? y0 : x0))).join(' '),
+          fill: 'none',
+          stroke: d.stroke,
+          'stroke-width': d.strokeWidth,
+          'stroke-dasharray': d.dash?.map(n).join(' '),
+        })
       if (g.reflection) {
         // Konva: a copy top-anchored 1.8em below, scaleY −1 about its own origin
         const yp = y0 + g.fontSize * 1.8
         reflections += `<g transform="translate(0 ${n(2 * yp)}) scale(1 -1)" opacity="0.15">${glyphText(
           b,
-          { ...g, shadowEnabled: false, stroke: undefined, textDecoration: '' },
+          {
+            ...g,
+            shadowEnabled: false,
+            castShadow: undefined,
+            stroke: undefined,
+            textDecoration: '',
+          },
           run,
           x0,
           yp,
@@ -886,7 +967,72 @@ interface FlipParity {
   v: boolean
 }
 
+/**
+ * A picture under a parallel camera: the flat picture inside the camera's matrix, its walls
+ * under it and its bevel over it, the shadow cast from the drawn outline.
+ */
+function emitProjectedPicture(b: PageBuilder, pic: PictureRenderNode): string {
+  const p = pic.projection!
+  if (!p.affine) throw new Error('a perspective picture needs the raster fallback')
+  // the bands lie only on the picture's own pixels, which paths over a cut-out cannot follow
+  const img = pic.dataUrl ? b.images.get(pic.dataUrl) : undefined
+  if (p.veils.length && img && imageHasAlpha(img, processedImageKey(pic.dataUrl ?? '', pic)))
+    throw new Error('a bevel over a cut-out picture needs the raster fallback')
+  const { box } = pic
+  const m = p.matrix
+  const flat = emitPicture(b, {
+    ...pic,
+    projection: undefined,
+    shadow: undefined,
+    glow: undefined,
+    opacity: undefined,
+  })
+  const shadowOv = shapeShadowOverlay(
+    pic.shadow,
+    { kind: 'path', data: p.silhouette },
+    box.w,
+    box.h,
+  )
+  const filter = b.shadowFilter(pic.shadow, pic.glow, p.bounds)
+  const out: string[] = []
+  if (shadowOv?.under) out.push(overlayImage(b, shadowOv))
+  if (filter && p.silhouette)
+    out.push(el('path', { d: p.silhouette, fill: '#ffffff', filter, opacity: pic.opacity }))
+  // walls, picture and bevel fade together, as one drawing
+  const solid: string[] = []
+  for (const f of p.behind)
+    solid.push(
+      el('path', {
+        d: f.path,
+        fill: f.color === 'transparent' ? 'none' : normalizeColor(f.color),
+        ...(f.stroke
+          ? { stroke: normalizeColor(f.stroke), 'stroke-width': f.strokeWidthPx ?? 1 }
+          : {}),
+        'stroke-linejoin': 'round',
+      }),
+    )
+  solid.push(
+    `<g transform="matrix(${[m[0], m[3], m[1], m[4], m[2], m[5]].map((v) => n(v!)).join(' ')})">${flat}</g>`,
+  )
+  for (const v of p.veils)
+    solid.push(
+      el('path', {
+        d: v.path,
+        fill: v.color.slice(0, 7),
+        'fill-opacity': n(parseInt(v.color.slice(7, 9), 16) / 255),
+      }),
+    )
+  out.push(
+    pic.opacity != null && pic.opacity < 1
+      ? `<g opacity="${n(pic.opacity)}">${solid.join('')}</g>`
+      : solid.join(''),
+  )
+  if (shadowOv && !shadowOv.under) out.push(overlayImage(b, shadowOv))
+  return out.join('')
+}
+
 function emitPicture(b: PageBuilder, pic: PictureRenderNode): string {
+  if (pic.projection) return emitProjectedPicture(b, pic)
   const { box } = pic
   const rawImg = pic.dataUrl ? b.images.get(pic.dataUrl) : undefined
   const srcKey = processedImageKey(pic.dataUrl ?? '', pic)
@@ -1244,6 +1390,7 @@ function emitChart(b: PageBuilder, chart: ChartRenderNode): string {
           'font-size': l.fontSizePx,
           'font-weight': l.bold ? 700 : undefined,
           'font-style': l.italic ? 'italic' : undefined,
+          'letter-spacing': l.letterSpacingPx ? n(l.letterSpacingPx) : undefined,
           fill: l.color,
           'xml:space': 'preserve',
           transform: l.rotationDeg ? `rotate(${n(l.rotationDeg)} ${n(l.x)} ${n(l.y)})` : undefined,
@@ -1363,11 +1510,20 @@ function pointsBounds(points: number[]): Bounds {
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
 }
 
+const pathPoints = (d: string): number[] =>
+  (d.match(/-?\d+(?:\.\d+)?(?:e-?\d+)?/g) ?? []).map(Number)
+
+/** Warped or 3-D rotated text is drawn per glyph on the canvas only */
+function textNeedsRaster(shape: ShapeRenderNode): boolean {
+  const t = shape.text
+  if (!t || !t.lines.some((l) => l.runs.length > 0)) return false
+  return !!t.txWarp || textTilt(shape) !== null
+}
+
 function emitShape(b: PageBuilder, shape: ShapeRenderNode, flip: FlipParity): string {
   const { box } = shape
   if (shape.line) return emitLine(b, shape)
-  if (shape.text?.txWarp && shape.text.lines.some((l) => l.runs.length))
-    throw new Error('WordArt warp needs the raster fallback')
+  if (textNeedsRaster(shape)) throw new Error('WordArt warp needs the raster fallback')
 
   const region = { x: 0, y: 0, w: box.w, h: box.h }
   const fill = b.fillPaint(shape.fill, box.w, box.h)
@@ -1379,13 +1535,26 @@ function emitShape(b: PageBuilder, shape: ShapeRenderNode, flip: FlipParity): st
 
   let geometry = ''
   if (shape.extrusion) {
-    const front = extrusionFrontFace(shape.extrusion.faces)
-    if (shape.extrusion.shadowPath && front && filter)
+    const caster = extrusionShadowCaster(shape.extrusion)
+    if (caster && filter) {
+      const cast = caster.alone ? splitAlpha(caster.color!) : undefined
       geometry += el('path', {
-        d: shape.extrusion.shadowPath,
-        ...(front.front ? fillA : { fill: normalizeColor(front.color) }),
-        filter,
+        d: caster.path,
+        ...(cast
+          ? { fill: cast.color, 'fill-opacity': cast.opacity }
+          : caster.color
+            ? { fill: normalizeColor(caster.color) }
+            : fillA),
+        filter: cast
+          ? b.shadowFilter(
+              shape.shadow,
+              shape.glow,
+              caster.placed ? pointsBounds(pathPoints(caster.path)) : region,
+              { alone: true, placed: caster.placed },
+            )
+          : filter,
       })
+    }
     for (const f of shape.extrusion.faces)
       geometry += el('path', {
         d: f.path,
@@ -1393,11 +1562,13 @@ function emitShape(b: PageBuilder, shape: ShapeRenderNode, flip: FlipParity): st
           ? fillA
           : f.color === 'transparent'
             ? { fill: 'none' }
-            : { fill: normalizeColor(f.color) }),
-        ...(f.stroke
-          ? { stroke: normalizeColor(f.stroke), 'stroke-width': f.strokeWidthPx ?? 1 }
-          : {}),
+            : { fill: f.blend ? b.stripBlend(f.blend) : normalizeColor(f.color) }),
         'stroke-linejoin': 'round',
+        ...(f.outline
+          ? strokeA
+          : f.stroke
+            ? { stroke: normalizeColor(f.stroke), 'stroke-width': f.strokeWidthPx ?? 1 }
+            : {}),
       })
   } else if (shape.pathData || shape.fillPathData || shape.strokePathData) {
     if (shape.fillPathData) geometry += el('path', { d: shape.fillPathData, ...fillA, filter })
@@ -1413,6 +1584,14 @@ function emitShape(b: PageBuilder, shape: ShapeRenderNode, flip: FlipParity): st
       geometry += el('path', {
         d: shape.strokePathData,
         fill: 'none',
+        ...strokeA,
+        'stroke-linejoin': strokeA['stroke-linejoin'] ?? 'round',
+      })
+    if (shape.shadePathData)
+      geometry += el('path', {
+        d: shape.shadePathData,
+        fill: SHADE_FILL,
+        'fill-rule': 'evenodd',
         ...strokeA,
         'stroke-linejoin': strokeA['stroke-linejoin'] ?? 'round',
       })
@@ -1468,13 +1647,8 @@ function emitShape(b: PageBuilder, shape: ShapeRenderNode, flip: FlipParity): st
 
   const text = textBody(b, shape.text)
   if (text) {
-    // PowerPoint flips geometry only: counter-flip the text layer like NodeBody
-    const fh = !!box.flipH !== flip.h
-    const fv = !!box.flipV !== flip.v
-    if (fh || fv)
-      out.push(
-        `<g transform="translate(${n(fh ? box.w : 0)} ${n(fv ? box.h : 0)}) scale(${fh ? -1 : 1} ${fv ? -1 : 1})">${text}</g>`,
-      )
+    if (textMirrorsBack(!!box.flipH !== flip.h, !!box.flipV !== flip.v))
+      out.push(`<g transform="translate(${n(box.w)} 0) scale(-1 1)">${text}</g>`)
     else out.push(text)
   }
   return out.join('')
@@ -1518,7 +1692,9 @@ function reflectionCopy(
 ): string {
   const { w, h } = node.box
   if (w < 1 || h < 1) return ''
-  const pad = Math.ceil(refl.blurPx) + 2
+  // a picture under a camera is drawn around its flat frame: the copy takes all of it
+  const reach = projectionOverhang(node)
+  const pad = Math.ceil(refl.blurPx + reach) + 2
   const gradId = b.id('rf')
   const maskId = b.id('rm')
   // kept at the touching edge (local y = h), fully erased past the fade extent
@@ -1557,7 +1733,9 @@ function reflectionCopy(
       }),
     ),
   )
-  const filter = refl.blurPx ? b.blurFilter(refl.blurPx, { x: 0, y: 0, w, h }) : undefined
+  const filter = refl.blurPx
+    ? b.blurFilter(refl.blurPx, { x: -reach, y: -reach, w: w + 2 * reach, h: h + 2 * reach })
+    : undefined
   const body = nodeBody(b, node, flip)
   return `<g${attrs({
     transform: `translate(0 ${n(2 * h + refl.distPx)}) scale(1 -1)`,
@@ -1575,10 +1753,21 @@ function staticNode(b: PageBuilder, node: RenderNode, flip: FlipParity): string 
 function needsRaster(node: RenderNode): boolean {
   if (node.type === 'group') return (node as GroupRenderNode).children.some(needsRaster)
   if (node.type === 'shape' || node.type === 'text') {
-    const t = (node as ShapeRenderNode).text
-    return !!t?.txWarp && t.lines.some((l) => l.runs.length > 0)
+    return textNeedsRaster(node as ShapeRenderNode)
+  }
+  // SVG has no perspective transform for an image, and none of the bitmap's relief under a bevel
+  if (node.type === 'picture') {
+    const p = (node as PictureRenderNode).projection
+    return !!p && (!p.affine || !!p.relief)
   }
   return false
+}
+
+/** How far past its box the raster fallback must reach: a camera's drawing, and a reflection's fade below it. */
+export function drawnOverhang(node: RenderNode): number {
+  const refl = (node as ShapeRenderNode | PictureRenderNode).reflection
+  const below = refl ? refl.distPx + node.box.h * refl.endPos + refl.blurPx : 0
+  return projectionOverhang(node) + below
 }
 
 function rasterElement(r: NodeRaster): string {

@@ -1,5 +1,6 @@
 import {
   PAGE_MARK,
+  SECTION_PAGES_MARK,
   TOTAL_PAGES_MARK,
   type HeaderFooter,
   type HfCellParaProps,
@@ -12,17 +13,66 @@ import {
   type SectionSettings,
 } from '@genoffice/docx-engine'
 import {
-  cssLineHeight,
-  cssRunFontFamily,
+  cssAutoLineMult,
+  estimateHfAnchorFloorPx,
   estimateHfHeight,
   runLetterSpacingCss,
-  runsLineFactor,
 } from '../line-metrics'
+import { cssRunFontFamily } from '../text-layout/font-rules'
+import {
+  anchorXBand,
+  anchorYBand,
+  resolveAnchor,
+  xAlignOf,
+  xOriginOf,
+  yOriginOf,
+  type AnchorFrame,
+} from './anchor-geometry'
 import { borderCssStyle, borderDrawnPx, cellDiagonalCss, isDrawnBorder } from './border-metrics'
+import { effectivePPrStyle, effectiveRPrStyle } from './effective-css'
 import { setDkBackground, setDkBackgroundImage, setDkBorder, setDkColor } from './dark-page'
 import { INLINE_RULE_CLASS, inlineRuleDecls } from './inline-rule'
+import { runPictureCropDecls } from './image-rotation'
 import { hfParasOf } from './hf-text'
+import { docHyphenationSig } from './hyphenation'
+import {
+  STATIC_HYPH_CLASS,
+  appendPieces,
+  enforceStaticLineRules,
+  hyphenPieces,
+  scheduleStaticLineRules,
+  staticHyphenationOn,
+} from './hyphenation-static'
+import { underlineDecls } from './run-typography'
+import { currentRevisionDisplay, runHiddenIn } from './revision-view'
 import { borderMergeFlags, type ParaBorderAttrs } from './para-border-merge'
+import {
+  fromHfParagraph,
+  hfLineFactorNumber,
+  hfParaLineHeightCss,
+  hfRunFace,
+  toStyleRecord,
+} from './para-layout-spec'
+export { hfRunFace } from './para-layout-spec'
+import {
+  paraBorderCss,
+  paraBorderLinesWithPad,
+  paraBorderOutset,
+  paraBorderPadding,
+  paraBorderShadowDecls,
+  type ParaBorderOutset,
+} from './para-border-css'
+export {
+  PARA_BORDER_SHADOW,
+  paraBorderCss,
+  paraBorderDropColor,
+  paraBorderLinesWithPad,
+  paraBorderPadding,
+  paraBorderPaddingDecls,
+  paraBorderShadowDecls,
+  type ParaBorderPadding,
+  type ParaBorderSideLines,
+} from './para-border-css'
 
 /**
  * Plain-DOM header/footer rendering for the canvas page gaps (M4 always-on
@@ -30,72 +80,6 @@ import { borderMergeFlags, type ParaBorderAttrs } from './para-border-merge'
  * same PAGE_MARK / NUMPAGES substitution — but built imperatively because page gaps
  * are ProseMirror widget decorations, not React children.
  */
-
-/** w:pBdr line CSS: declared color/width when present, legacy 1px #444 otherwise (document content color) */
-export function paraBorderCss(line?: { color?: string; szPt?: number }): string {
-  const widthPx = line?.szPt ? Math.max(1, Math.round((line.szPt * 96) / 72)) : 1
-  return `${widthPx}px solid #${line?.color ?? '444'}`
-}
-
-export type ParaBorderPadding = Partial<
-  Record<'paddingTop' | 'paddingRight' | 'paddingBottom' | 'paddingLeft', string>
->
-
-export type ParaBorderSideLines = Partial<
-  Record<
-    't' | 'b' | 'l' | 'r',
-    { color?: string; szPt?: number; spacePt?: number; none?: true } | null
-  >
->
-
-/** the model's drawn lines plus the reset sides whose w:space still pads (borderPad) */
-export function paraBorderLinesWithPad(
-  lines?: ParaBorderSideLines | null,
-  pad?: Partial<Record<'t' | 'b' | 'l' | 'r', number>> | null,
-): ParaBorderSideLines {
-  const out: ParaBorderSideLines = { ...lines }
-  for (const ch of ['t', 'b', 'l', 'r'] as const) {
-    if (pad?.[ch]) out[ch] = { none: true, spacePt: pad[ch] }
-  }
-  return out
-}
-
-/**
- * Padding for the drawn w:pBdr sides and the none sides that keep a w:space
- * (Word pads those too), as longhands so a direct side and a style-level side
- * on different edges layer per side (Word merges pBdr per side). Top/bottom:
- * the line sits w:space pt from the text and the gap is part of the paragraph
- * height; drawn left/right keep the legacy 4px text inset, none left/right
- * only widen the shading box (paraBorderShadowDecls).
- */
-export function paraBorderPadding(drawn: string, lines?: ParaBorderSideLines): ParaBorderPadding {
-  const out: ParaBorderPadding = {}
-  const v = (ch: 't' | 'b') => {
-    const space = lines?.[ch]?.spacePt
-    return space ? `${space}pt` : '0'
-  }
-  const padded = (ch: 't' | 'b') => drawn.includes(ch) || lines?.[ch]?.none === true
-  if (padded('t')) out.paddingTop = v('t')
-  if (drawn.includes('r')) out.paddingRight = '4px'
-  if (padded('b')) out.paddingBottom = v('b')
-  if (drawn.includes('l')) out.paddingLeft = '4px'
-  return out
-}
-
-/** the shading box extended by the none-side left/right w:space; the text never moves */
-export const PARA_BORDER_SHADOW =
-  'calc(-1 * var(--pbdr-l, 0pt)) 0 0 var(--pbdr-fill), var(--pbdr-r, 0pt) 0 0 var(--pbdr-fill)'
-
-/** `--pbdr-l/r` for none left/right sides with a w:space (plus the shadow that paints them) */
-export function paraBorderShadowDecls(lines?: ParaBorderSideLines): string[] {
-  const out: string[] = []
-  for (const ch of ['l', 'r'] as const) {
-    const line = lines?.[ch]
-    if (line?.none && line.spacePt) out.push(`--pbdr-${ch}:${line.spacePt}pt`)
-  }
-  if (out.length > 0) out.push(`box-shadow:${PARA_BORDER_SHADOW}`)
-  return out
-}
 
 export type ParaBorderMergeFlags = { suppressTop: boolean; suppressBottom: boolean }
 
@@ -136,6 +120,16 @@ export function hfParaBorderStyle(
   if (flags?.suppressTop) delete padding.paddingTop
   if (flags?.suppressBottom) delete padding.paddingBottom
   Object.assign(style, padding)
+  // a drawn side stands w:space out from the text, which stays where the indent puts it
+  const outset = hfParaBorderOutset(para)
+  for (const ch of ['l', 'r'] as const) {
+    const space = outset?.[ch]
+    if (!space) continue
+    const start = (ch === 'l') !== !!para.bidi
+    const indent = (start ? para.indentLeft : para.indentRight) ?? 0
+    style[start ? 'marginInlineStart' : 'marginInlineEnd'] = px(indent - space * 20)
+    style[start ? 'paddingInlineStart' : 'paddingInlineEnd'] = `${space}pt`
+  }
   const shdBg = para.shadingDisplay ?? para.shadingFill
   if (shdBg) style['--pbdr-fill'] = `#${shdBg}`
   for (const decl of paraBorderShadowDecls(lines)) {
@@ -146,17 +140,51 @@ export function hfParaBorderStyle(
   return { style, borders }
 }
 
-const PADDING_PROP = {
-  paddingTop: 'padding-top',
-  paddingRight: 'padding-right',
-  paddingBottom: 'padding-bottom',
-  paddingLeft: 'padding-left',
-} as const
+/** a strip paragraph's runs as they flow: in a right-to-left paragraph a tab
+ *  with nothing after it draws nothing, so it does not start a tab layout */
+export function hfFlowRuns(para: Pick<HfParagraph, 'runs' | 'bidi'>): Run[] {
+  const runs = para.runs
+  if (!para.bidi || !runs.some((r) => r.text.includes('\t'))) return runs
+  const out = [...runs]
+  for (let i = out.length - 1; i >= 0; i--) {
+    if (out[i].image) break
+    const text = out[i].text.replace(/\t+$/, '')
+    if (text === out[i].text) break
+    if (text !== '') {
+      out[i] = { ...out[i], text }
+      break
+    }
+    out.splice(i, 1)
+  }
+  return out
+}
 
-export function paraBorderPaddingDecls(padding: ParaBorderPadding): string[] {
-  return (Object.keys(PADDING_PROP) as Array<keyof typeof PADDING_PROP>)
-    .filter((k) => padding[k] !== undefined)
-    .map((k) => `${PADDING_PROP[k]}:${padding[k]}`)
+const hfParaHasTab = (para: Pick<HfParagraph, 'runs' | 'bidi'>) =>
+  hfFlowRuns(para).some((r) => r.text.includes('\t'))
+
+/** w:space (pt) of the drawn left/right sides; a tab-laid line keeps the column edge */
+function hfParaBorderOutset(para: HfParagraph): ParaBorderOutset | null {
+  if (hfParaHasTab(para)) return null
+  return paraBorderOutset(
+    para.borders ?? '',
+    paraBorderLinesWithPad(para.borderLines, para.borderPad),
+  )
+}
+
+/** how far stacked paragraphs reach past the strip column on each side (a
+ *  negative w:ind, a side border's w:space), px */
+export function hfParaOverhangPx(paras: readonly HfParagraph[]): { left: number; right: number } {
+  let left = 0
+  let right = 0
+  for (const p of paras) {
+    if (p.cells || p.box || p.boxAnchored || hfParaHasTab(p)) continue
+    const outset = hfParaBorderOutset(p)
+    const start = -(p.indentLeft ?? 0) / TWIPS_PER_PX
+    const end = -(p.indentRight ?? 0) / TWIPS_PER_PX
+    left = Math.max(left, (p.bidi ? end : start) + ((outset?.l ?? 0) * 96) / 72)
+    right = Math.max(right, (p.bidi ? start : end) + ((outset?.r ?? 0) * 96) / 72)
+  }
+  return { left, right }
 }
 
 /** One OOXML border → CSS border value; 'none' means explicitly borderless */
@@ -232,15 +260,180 @@ export function hfCellGeometry(cell: HfTableCell): HfCellGeometry {
   }
 }
 
-/** Layout-table row box: left offset of the table edge and the declared w:trHeight */
-export function hfRowStyle(row: HfTableRow | undefined): Record<string, string> {
+/** strip geometry a positioned layout-table row (w:tblpPr / w:jc) is placed against, px */
+export interface HfRowGeom {
+  kind: 'header' | 'footer'
+  /** strip column width */
+  columnPx?: number
+  /** page x of the strip's left edge */
+  stripLeftPx?: number
+  pageWPx?: number
+  marginRightPx?: number
+  marginTopPx?: number
+  /** header strip top on the page: origin of page-anchored w:tblpY */
+  headerStripTopPx?: number
+}
+
+export function hfRowGeomOf(
+  kind: 'header' | 'footer',
+  geom: HfStripGeom | undefined,
+  columnPx = hfStripColumnPx(geom),
+): HfRowGeom {
+  if (!geom) return { kind, ...(columnPx != null ? { columnPx } : {}) }
+  return {
+    kind,
+    ...(columnPx != null ? { columnPx } : {}),
+    stripLeftPx: geom.stripLeft ?? geom.marginLeft,
+    pageWPx: geom.pageW,
+    marginRightPx: geom.marginRight,
+    marginTopPx: geom.marginTop,
+    headerStripTopPx: geom.headerStripTop,
+  }
+}
+
+/** Left edge (px from the strip column's left edge) of a w:tblpPr-positioned
+ *  row; null = the row stays in the strip flow (text-anchored, or the geometry
+ *  it positions against is unknown). Word measures w:tblpX from the page edge
+ *  or the margin per w:horzAnchor; w:tblpXSpec centring needs the table width. */
+export function hfRowFloatLeftPx(row: HfTableRow, geom?: HfRowGeom): number | null {
+  const f = row.float
+  if (!f || !geom) return null
+  const x = (f.xTwips ?? 0) / TWIPS_PER_PX
+  const width = row.widthTwips ? row.widthTwips / TWIPS_PER_PX : undefined
+  const align = xAlignOf(f.xSpec)
+  const fromPage = f.horzAnchor === 'page'
+  // numeric X (and the left / inside keyword): from the page edge or the column edge
+  if (!align || align === 'left') {
+    if (!fromPage) return x
+    return geom.stripLeftPx == null ? null : x - geom.stripLeftPx
+  }
+  if (width == null) return null
+  if (fromPage ? geom.stripLeftPx == null : geom.columnPx == null) return null
+  const a = resolveAnchor(
+    { relH: f.horzAnchor ?? null, xSpec: f.xSpec, widthPx: width },
+    hfRowFrame(geom),
+    HF_ROW_CTX,
+  )
+  return a.pageX == null ? null : a.pageX - (geom.stripLeftPx ?? 0)
+}
+
+const HF_ROW_CTX = { kind: 'hf', surface: 'static' } as const
+
+/** page frame of a strip row: the margin band is the strip column (inherited widths included) */
+function hfRowFrame(geom: HfRowGeom): AnchorFrame {
+  const stripLeft = geom.stripLeftPx ?? 0
+  return {
+    ...(geom.pageWPx != null ? { page: { w: geom.pageWPx, h: Number.POSITIVE_INFINITY } } : {}),
+    ...(geom.columnPx != null ? { column: { x: stripLeft, w: geom.columnPx } } : {}),
+    // the margin band is the strip column (inherited widths included)
+    ...(geom.marginTopPx != null
+      ? {
+          margins: {
+            left: stripLeft,
+            right:
+              geom.pageWPx != null && geom.columnPx != null
+                ? geom.pageWPx - stripLeft - geom.columnPx
+                : 0,
+            top: geom.marginTopPx,
+            bottom: 0,
+          },
+        }
+      : {}),
+  }
+}
+
+/** page-anchored w:tblpY of the first row of a header table, as a gap below the
+ *  strip top (px); the footer strip grows upward, so its tables stay in flow */
+function hfRowFloatTopPx(row: HfTableRow, geom: HfRowGeom | undefined, first: boolean): number {
+  const f = row.float
+  if (!f || !geom || !first || geom.kind !== 'header' || f.yTwips == null) return 0
+  if (geom.headerStripTopPx == null) return 0
+  if (f.vertAnchor !== 'page' && f.vertAnchor !== 'margin') return 0
+  const band = anchorYBand(f.vertAnchor, hfRowFrame(geom))
+  if (!band) return 0
+  return Math.max(0, band[0] + f.yTwips / TWIPS_PER_PX - geom.headerStripTopPx)
+}
+
+/** left edge and width (px, strip-column relative) a row's box occupies */
+function hfRowExtentPx(row: HfTableRow, geom?: HfRowGeom): { left: number; width?: number } {
+  const width = row.widthTwips ? row.widthTwips / TWIPS_PER_PX : undefined
+  const floated = hfRowFloatLeftPx(row, geom)
+  if (floated != null) return { left: floated, width }
+  if (row.align && width != null && geom?.columnPx != null) {
+    const free = geom.columnPx - width
+    return { left: row.align === 'center' ? free / 2 : free, width }
+  }
+  return { left: (row.indentTwips ?? 0) / TWIPS_PER_PX, width }
+}
+
+/** how far layout-table rows hang into the start margin (negative tblInd, w:tblpPr past the margin), px */
+export function hfIndentOverhangPx(paras: readonly HfParagraph[], geom?: HfRowGeom): number {
+  return Math.max(
+    hfParaOverhangPx(paras).left,
+    ...paras.map((p) => (p.row ? -hfRowExtentPx(p.row, geom).left : 0)),
+  )
+}
+
+/** glyph overhang of strip paragraphs whose auto line multiple is below 1: the
+ *  line box shrinks around the centred glyphs (Word paints them whole, probe
+ *  2026-11-02: line 14 = 0.058 keeps the full 8 pt glyph at the strip top), so
+ *  the strip's clip edge has to give that much room, px */
+export function hfInkOverhangPx(paras: readonly HfParagraph[]): number {
+  let over = 0
+  for (const p of paras) {
+    if (p.cells || p.boxAnchored) continue
+    const m = cssAutoLineMult(p.lineRule, p.lineRawTwips, p.lineSpacing)
+    if (m == null || m >= 1) continue
+    const sized = p.runs.filter((r) => r.text.trim() !== '')
+    const half = Math.max(
+      0,
+      ...sized.map((r) => hfRunFace(r).sizeHalfPoints ?? 0),
+      sized.length === 0 ? (p.emptyRunSizeHalfPoints ?? 0) : 0,
+    )
+    const naturalPx =
+      (((half || p.markSizeHalfPoints || 21) / 2) * 96 * (hfLineFactorNumber(p.runs) ?? 1.3)) / 72
+    over = Math.max(over, (naturalPx * (1 - m)) / 2)
+  }
+  return over > 0 ? Math.ceil(over) + 1 : 0
+}
+
+/** how far layout-table rows run past the strip column's right edge (an
+ *  over-wide positioned table), px; capped at the paper edge like tab tails */
+export function hfRowRightOverhangPx(paras: readonly HfParagraph[], geom?: HfRowGeom): number {
+  let over = hfParaOverhangPx(paras).right
+  if (geom?.columnPx != null) {
+    for (const p of paras) {
+      if (!p.row) continue
+      const { left, width } = hfRowExtentPx(p.row, geom)
+      if (width != null) over = Math.max(over, left + width - geom.columnPx)
+    }
+  }
+  return Math.min(over, geom?.marginRightPx ?? over)
+}
+
+/** Layout-table row box: left offset of the table edge (w:tblInd, or the
+ *  w:tblpPr / w:jc placement), the declared w:trHeight and a page-anchored
+ *  table's gap below the strip top */
+export function hfRowStyle(
+  row: HfTableRow | undefined,
+  geom?: HfRowGeom,
+  first = false,
+): Record<string, string> {
   const style: Record<string, string> = {}
   if (!row) return style
-  // the strip clips at its edge, so a legacy table hanging into the margin
-  // (tblInd below the cell margin) starts flush with it instead
-  if (row.indentTwips && row.indentTwips > 0) {
+  const floated = hfRowFloatLeftPx(row, geom)
+  if (floated != null) {
+    style.marginLeft = `${floated.toFixed(1)}px`
+  } else if (row.align) {
+    // Word aligns the table in the column; an over-wide one overflows both sides
+    style.justifyContent = row.align === 'center' ? 'center' : 'flex-end'
+  } else if (row.indentTwips) {
+    // a negative indent hangs the table into the margin (the strip widens its
+    // clip box by --hf-ind-over) and the auto-width row grows by the overhang
     style[row.bidiVisual ? 'marginRight' : 'marginLeft'] = px(row.indentTwips)
   }
+  const top = hfRowFloatTopPx(row, geom, first)
+  if (top > 0.5) style.marginTop = `${top.toFixed(1)}px`
   if (row.bidiVisual) style.flexDirection = 'row-reverse'
   if (row.heightTwips) {
     if (row.heightRule === 'exact') {
@@ -258,45 +451,56 @@ export function hfParaIndentStyle(para: {
   indentLeft?: number
   indentRight?: number
   indentFirstLine?: number
-  runs?: Array<{ text: string }>
+  runs?: Run[]
+  bidi?: boolean
 }): Record<string, string> {
-  const style: Record<string, string> = {}
-  if (para.runs?.some((r) => r.text.includes('\t'))) return style
-  if (para.indentLeft) style.marginInlineStart = px(para.indentLeft)
-  if (para.indentRight) style.marginInlineEnd = px(para.indentRight)
-  if (para.indentFirstLine) style.textIndent = px(para.indentFirstLine)
-  return style
+  if (para.runs && hfParaHasTab({ runs: para.runs, bidi: para.bidi })) return {}
+  return effectivePPrStyle(
+    {
+      indentLeftTwips: para.indentLeft || null,
+      indentRightTwips: para.indentRight || null,
+      indentFirstLineTwips: para.indentFirstLine || null,
+    },
+    { length: px },
+  )
 }
 
 /** cell paragraph box; a tab-wrapped paragraph spans several line boxes, so
  *  first-line-only (indent, space before) and last-line-only (space after)
  *  props land on the matching line */
-export function hfCellParaStyle(
+export function hfCellParaBox(
   props: HfCellParaProps | undefined,
   line: { first: boolean; last: boolean } = { first: true, last: true },
   runs?: Run[],
-): Record<string, string> {
-  const style: Record<string, string> = {}
-  // runs declaring a face size the line by Word's factor for that face, not
-  // by the browser metrics of whatever substitute renders it
-  if (runs?.some((r) => r.fontAscii)) {
-    style['--doc-line-factor'] = runsLineFactor(runs, runs.map((r) => r.text).join(''))
-    style.lineHeight = 'calc(var(--doc-line-factor, 1.2) * 1)'
-  }
-  if (!props) return style
+  row?: Pick<HfTableRow, 'additiveSpacing'>,
+): { style: Record<string, string>; classes: string[] } {
+  const box = fromHfParagraph(props ?? {}, runs ?? [])
+  const style = toStyleRecord(box)
+  if (!props) return { style, classes: box.classes }
   if (props.align) {
     style.textAlign =
       props.align === 'left' || props.align === 'center' || props.align === 'right'
         ? props.align
         : 'justify'
   }
-  if (props.indentLeft) style.paddingLeft = px(props.indentLeft)
-  if (line.first && props.indentFirstLine) style.textIndent = px(props.indentFirstLine)
-  if (line.first && props.spaceBefore) style.marginTop = px(props.spaceBefore)
-  if (line.last && props.spaceAfter) style.marginBottom = px(props.spaceAfter)
-  const lh = hfParaLineHeightCss(props)
-  if (lh) style.lineHeight = lh
-  return style
+  Object.assign(
+    style,
+    effectivePPrStyle(
+      {
+        spaceBeforeTwips: props.spaceBefore || null,
+        spaceAfterTwips: props.spaceAfter || null,
+        indentLeftTwips: props.indentLeft || null,
+        indentFirstLineTwips: props.indentFirstLine || null,
+        additiveSpacing: row?.additiveSpacing === true,
+      },
+      { length: px, indentLeftAsPadding: true, line },
+    ),
+  )
+  return { style, classes: box.classes }
+}
+
+export function hfCellParaStyle(...args: Parameters<typeof hfCellParaBox>): Record<string, string> {
+  return hfCellParaBox(...args).style
 }
 
 /** Object.assign for style records that may carry custom properties */
@@ -308,20 +512,43 @@ function assignStyle(el: HTMLElement, style: Record<string, string>): void {
 }
 
 function applyRunStyle(span: HTMLElement, run: Run): void {
-  if (run.bold) span.style.fontWeight = '600'
-  else if (run.bold === false) span.style.fontWeight = 'normal'
-  if (run.italic) span.style.fontStyle = 'italic'
-  else if (run.italic === false) span.style.fontStyle = 'normal'
+  if (run.ins) span.classList.add('doc-ins')
+  if (run.del) span.classList.add('doc-del')
+  const eff = run.effective
+  const cs = eff?.cs ? eff : undefined
+  const face = hfRunFace(run)
+  const bold = face.bold ?? cs?.bold ?? (eff?.styleXor?.includes('bold') ? eff.bold : undefined)
+  const italic =
+    face.italic ?? cs?.italic ?? (eff?.styleXor?.includes('italic') ? eff.italic : undefined)
+  assignStyle(
+    span,
+    effectiveRPrStyle(
+      {
+        sizeHalfPoints: face.sizeHalfPoints ?? cs?.sizeHalfPoints ?? null,
+        fontFamily: face.font || face.fontAscii ? (face.fontAscii ?? face.font ?? null) : null,
+        bold: bold === true,
+      },
+      { boldWeight: '600', fontFamilyCss: () => cssRunFontFamily(face.fontAscii, face.font) },
+    ),
+  )
+  if (bold === false) span.style.fontWeight = 'normal'
+  if (italic) span.style.fontStyle = 'italic'
+  else if (italic === false) span.style.fontStyle = 'normal'
   const deco = [run.underline && 'underline', run.strike && 'line-through'].filter(Boolean)
   if (deco.length > 0) span.style.textDecoration = deco.join(' ')
-  if (run.color) {
-    span.style.color = `#${run.color}`
-    setDkColor(span, run.color) // dark-page twin; the authored color stays the declaration
+  // one declaration styles every line of the span: a struck run keeps plain lines
+  if (run.underline && !run.strike) {
+    for (const decl of underlineDecls(run.underlineStyle, run.underlineColor)) {
+      const at = decl.indexOf(':')
+      span.style.setProperty(decl.slice(0, at), decl.slice(at + 1))
+    }
   }
-  if (run.sizeHalfPoints) span.style.fontSize = `${run.sizeHalfPoints / 2}pt`
+  if (face.color) {
+    span.style.color = `#${face.color}`
+    setDkColor(span, face.color) // dark-page twin; the authored color stays the declaration
+  }
   const letterSpacing = runLetterSpacingCss(run)
   if (letterSpacing) span.style.letterSpacing = letterSpacing
-  if (run.font || run.fontAscii) span.style.fontFamily = cssRunFontFamily(run.fontAscii, run.font)
   if (run.caps === 'all') span.style.textTransform = 'uppercase'
   else if (run.caps === 'small') span.style.fontVariantCaps = 'small-caps'
   else if (run.caps === 'none') {
@@ -350,6 +577,10 @@ export interface HfTabLayout {
   shift?: { align: 'center' | 'right'; lineEndPx: number }
   /** runs a cell-edge tab pushed onto the next line (Word 2013+ wrap) */
   rest?: Run[]
+  /** text after the last tab that does not fit before the column edge: Word
+   *  wraps it like body text, so it stays in flow (gapPx = the tab's width)
+   *  and its continuation lines start at the paragraph indent */
+  flow?: { runs: Run[]; gapPx: number }
 }
 
 /** tab layout inside a table cell: stops measure from the cell text edge,
@@ -391,14 +622,15 @@ function hfRunsWidthPx(runs: Run[], display: (text: string) => string): number {
     if (!run.text) continue
     const shown = display(run.text)
     const text = run.caps === 'all' ? shown.toUpperCase() : shown
-    const sizePt = run.sizeHalfPoints ? run.sizeHalfPoints / 2 : basePt
+    const face = hfRunFace(run)
+    const sizePt = face.sizeHalfPoints ? face.sizeHalfPoints / 2 : basePt
     if (hfMeasureCtx) {
       const family =
-        run.font || run.fontAscii ? cssRunFontFamily(run.fontAscii, run.font) : 'sans-serif'
+        face.font || face.fontAscii ? cssRunFontFamily(face.fontAscii, face.font) : 'sans-serif'
       // Detached-canvas font parsing cannot resolve var() (no element style context —
       // the whole assignment would be ignored): inline each var's fallback chain
       const canvasFamily = family.replace(/var\(--[\w-]+,([^)]*)\)/g, '$1')
-      hfMeasureCtx.font = `${run.italic ? 'italic ' : ''}${run.bold ? '600 ' : ''}${(sizePt * 4) / 3}px ${canvasFamily}`
+      hfMeasureCtx.font = `${face.italic ? 'italic ' : ''}${face.bold ? '600 ' : ''}${(sizePt * 4) / 3}px ${canvasFamily}`
       w += hfMeasureCtx.measureText(text).width
     } else {
       w += text.length * sizePt * 0.5 * (4 / 3)
@@ -417,14 +649,36 @@ function hfRunsWidthPx(runs: Run[], display: (text: string) => string): number {
  * has no tab. Without any stops the implicit header stops apply (center at
  * half the column, then its right edge).
  */
+/** the paragraph's runs as the current Markup view shows them, ptabAligns
+ *  re-indexed to the tabs that remain (it indexes every authored tab) */
+function shownTabPara<T extends Pick<HfParagraph, 'runs' | 'ptabAligns'>>(para: T): T {
+  const mode = currentRevisionDisplay()
+  if (mode === 'all' || !para.runs.some((r) => runHiddenIn(mode, r))) return para
+  const runs: Run[] = []
+  const ptabAligns: HfParagraph['ptabAligns'] = []
+  let tab = 0
+  for (const run of para.runs) {
+    const tabs = run.text.split('\t').length - 1
+    if (!runHiddenIn(mode, run)) {
+      runs.push(run)
+      for (let k = 0; k < tabs; k++) ptabAligns.push(para.ptabAligns?.[tab + k])
+    }
+    tab += tabs
+  }
+  return { ...para, runs, ...(para.ptabAligns ? { ptabAligns } : {}) }
+}
+
 export function hfTabSegments(
-  para: Pick<HfParagraph, 'runs' | 'tabStops' | 'ptabAligns' | 'align'>,
+  rawPara: Pick<HfParagraph, 'runs' | 'tabStops' | 'ptabAligns' | 'align'>,
   display: (text: string) => string = (t) => t,
   cell?: HfCellTabOpts,
+  columnPx?: number,
 ): HfTabLayout | null {
-  if (!para.runs.some((r) => r.text.includes('\t'))) return null
+  const para = shownTabPara(rawPara)
+  const shown = para.runs
+  if (!shown.some((r) => r.text.includes('\t'))) return null
   const chunks: Run[][] = [[]]
-  for (const run of para.runs) {
+  for (const run of shown) {
     const pieces = run.text.split('\t')
     chunks[chunks.length - 1].push({ ...run, text: pieces[0] })
     for (const piece of pieces.slice(1)) chunks.push([{ ...run, text: piece }])
@@ -441,6 +695,7 @@ export function hfTabSegments(
   const segments: HfTabSegment[] = []
   let usedPct = false
   let rest: Run[] | undefined
+  let flow: HfTabLayout['flow']
   let x = (cell?.startPx ?? 0) + hfRunsWidthPx(chunks[0], display)
   for (let k = 1; k < chunks.length; k++) {
     const runs = chunks[k].filter((r) => r.text !== '' || r.image)
@@ -491,6 +746,20 @@ export function hfTabSegments(
       x,
       val === 'center' ? target - segW / 2 : val === 'left' ? target : target - segW,
     )
+    // the tail of a strip paragraph overflowing the column (an explicit stop may
+    // sit in the margin and carry its text that far) wraps like body text
+    if (
+      !cell &&
+      columnPx != null &&
+      k === chunks.length - 1 &&
+      segments.length === 0 &&
+      !usedPct &&
+      runs.length > 0 &&
+      placed + segW > Math.max(columnPx, stop?.x ?? 0) + 0.5
+    ) {
+      flow = { runs, gapPx: Math.max(0, placed - x) }
+      break
+    }
     // only an explicit stop may carry text past the column (a default-grid tab wraps in Word)
     if (runs.length > 0) {
       segments.push({
@@ -504,30 +773,45 @@ export function hfTabSegments(
   }
   // absolutely positioned segments add no flow height: an oversized run after a
   // tab (or an empty lead) would collapse to the strip's min-height and clip
-  const maxHalfPoints = Math.max(0, ...para.runs.map((r) => r.sizeHalfPoints ?? 0))
+  const maxHalfPoints = Math.max(0, ...shown.map((r) => r.sizeHalfPoints ?? 0))
+  const faceFactor = hfLineFactorNumber(shown) ?? 1.3
   const align = para.align
   return {
     lead: chunks[0].filter((r) => r.text !== '' || r.image),
     segments,
-    ...(maxHalfPoints > 0 ? { minHeightPt: (maxHalfPoints / 2) * 1.3 } : {}),
-    ...(!usedPct && !cell && (align === 'center' || align === 'right')
+    ...(maxHalfPoints > 0 ? { minHeightPt: (maxHalfPoints / 2) * faceFactor } : {}),
+    ...(!usedPct && !cell && !flow && (align === 'center' || align === 'right')
       ? { shift: { align, lineEndPx: x } }
       : {}),
     ...(rest?.length ? { rest } : {}),
+    ...(flow ? { flow } : {}),
   }
 }
+
+const MIRRORED_ALIGN: Record<string, HfParagraph['align']> = { left: 'right', right: 'left' }
 
 /** Tab layouts of a strip paragraph, one per w:br line: every line lays its
  *  tabs out from the column edge again, w:ptab alignments keep their overall
  *  order across lines. Null when the paragraph has no tab. */
 export function hfTabLines(
-  para: Pick<HfParagraph, 'runs' | 'tabStops' | 'ptabAligns' | 'align'>,
+  rawPara: Pick<HfParagraph, 'runs' | 'tabStops' | 'ptabAligns' | 'align' | 'bidi'>,
   display: (text: string) => string = (t) => t,
+  columnPx?: number,
 ): HfTabLayout[] | null {
-  if (!para.runs.some((r) => r.text.includes('\t'))) return null
-  if (!para.runs.some((r) => r.text.includes('\n'))) return [hfTabSegments(para, display)!]
+  const shownPara = shownTabPara(rawPara)
+  // a right-to-left line lays out in the same space mirrored: stops measure
+  // from the right edge, so its visual jc swaps sides going in
+  const para = shownPara.bidi
+    ? { ...shownPara, align: MIRRORED_ALIGN[shownPara.align ?? ''] ?? shownPara.align }
+    : shownPara
+  const shown = hfFlowRuns(para)
+  if (!shown.some((r) => r.text.includes('\t'))) return null
+  if (!shown.some((r) => r.text.includes('\n'))) {
+    const single = hfTabSegments({ ...para, runs: shown }, display, undefined, columnPx)
+    return single ? [single] : null
+  }
   const lines: Run[][] = [[]]
-  for (const run of para.runs) {
+  for (const run of shown) {
     const pieces = run.text.split('\n')
     lines[lines.length - 1].push({ ...run, text: pieces[0] })
     for (const piece of pieces.slice(1)) lines.push([{ ...run, text: piece }])
@@ -537,7 +821,7 @@ export function hfTabLines(
     const line = { ...para, runs, ptabAligns: para.ptabAligns?.slice(tabsBefore) }
     tabsBefore += runs.reduce((n, r) => n + r.text.split('\t').length - 1, 0)
     return (
-      hfTabSegments(line, display) ?? {
+      hfTabSegments(line, display, undefined, columnPx) ?? {
         lead: runs.filter((r) => r.text !== '' || r.image),
         segments: [],
       }
@@ -560,16 +844,26 @@ export function hfSegHasImage(seg: HfTabSegment): boolean {
   return seg.runs.some((r) => !!r.image && !r.image.rule)
 }
 
+/** text-column width (px) strip tabs lay out against */
+export function hfStripColumnPx(geom: HfStripGeom | undefined): number | undefined {
+  return geom ? (geom.columnW ?? geom.pageW - geom.marginLeft - geom.marginRight) : undefined
+}
+
 /** How far (px) tab segments run past the text column: Word keeps a stop set
  *  beyond the right margin and lets its text reach into the margin (a footer's
  *  right stop at 9360 twips on a 9070-twip column), so the strip's clip box
- *  widens by that much, never past the paper edge */
-export function hfTabOverflowPx(lines: HfTabLayout[], geom: HfStripGeom | undefined): number {
+ *  widens by that much, never past the paper edge. A right-to-left line runs
+ *  past the left margin instead (`bidi`). */
+export function hfTabOverflowPx(
+  lines: HfTabLayout[],
+  geom: HfStripGeom | undefined,
+  bidi = false,
+): number {
   if (!geom) return 0
-  const column = geom.pageW - geom.marginLeft - geom.marginRight
+  const column = hfStripColumnPx(geom)!
   let end = 0
   for (const line of lines) for (const seg of line.segments) end = Math.max(end, seg.endPx ?? 0)
-  return Math.min(Math.max(0, end - column), Math.max(0, geom.marginRight))
+  return Math.min(Math.max(0, end - column), Math.max(0, bidi ? geom.marginLeft : geom.marginRight))
 }
 
 /** a tab line whose lead shows nothing (footer starting with a tab) has no
@@ -622,6 +916,17 @@ export function hfCellSegStyle(seg: HfTabSegment): Record<string, string> {
   return { left: `${left.toFixed(1)}px`, maxWidth: `calc(100% - ${left.toFixed(1)}px)` }
 }
 
+/** where a tab segment sits on its line: from the left edge, or from the right
+ *  edge of a right-to-left paragraph (the line carries page-hf-tabbed-rtl) */
+export function hfSegPosStyle(
+  seg: HfTabSegment,
+  layout: HfTabLayout,
+  bidi: boolean | undefined,
+): { left: string } | { right: string } {
+  const offset = hfSegLeftCss(seg, layout)
+  return bidi ? { right: offset } : { left: offset }
+}
+
 /** CSS left of a tab segment, including the line's w:jc shift (never left of its laid-out spot) */
 export function hfSegLeftCss(seg: HfTabSegment, layout: HfTabLayout): string {
   if ('pct' in seg.left) return `${seg.left.pct}%`
@@ -642,54 +947,6 @@ export function hfLeadIndentCss(layout: HfTabLayout): string | null {
     : `max(0px, calc(50% - ${(s.lineEndPx / 2).toFixed(1)}px))`
 }
 
-/**
- * Largest declared run size (pt) when every text-bearing run of the strip
- * declares one, else null (some run inherits the strip base). Whitespace-only
- * runs don't size lines in Word and only count when nothing else does (an
- * empty paragraph is sized by its mark).
- */
-/** strip paragraph line-height from its (style-resolved) w:spacing; strips sit
- *  outside the body grid, so multiples stay plain unitless factors */
-export function hfParaLineHeightCss(para: {
-  lineRule?: 'auto' | 'atLeast' | 'exact'
-  lineRawTwips?: number
-  lineSpacing?: number
-}): string | null {
-  if (para.lineRule === 'exact' || para.lineRule === 'atLeast') {
-    return cssLineHeight(para.lineRule, para.lineRawTwips, para.lineSpacing)
-  }
-  const m =
-    para.lineSpacing ??
-    (para.lineRule === 'auto' && para.lineRawTwips ? para.lineRawTwips / 240 : undefined)
-  return m ? `calc(var(--doc-line-factor,1.2) * ${m})` : null
-}
-
-export function hfDeclaredStrutPt(paras: HfParagraph[]): number | null {
-  let text: number | null = null
-  let blank: number | null = null
-  const scan = (runs: Run[]): boolean => {
-    for (const run of runs) {
-      if (!run.text && run.image) continue
-      const sz = run.sizeHalfPoints
-      if (!(run.text ?? '').trim()) {
-        if (sz) blank = Math.max(blank ?? 0, sz)
-        continue
-      }
-      if (!sz) return false
-      text = Math.max(text ?? 0, sz)
-    }
-    return true
-  }
-  for (const p of paras) {
-    if (p.boxAnchored) continue
-    if (p.cells) {
-      for (const c of p.cells) for (const runs of c.paras) if (!scan(runs)) return null
-    } else if (!scan(p.runs)) return null
-  }
-  const half = text ?? blank
-  return half ? half / 2 : null
-}
-
 /** parsed parts carry PAGE fields as PAGE_MARK; only mark-free values fall back to the user-typed '#' (mirrors HeaderFooterArea) */
 function paraHasPageMark(p: HfParagraph): boolean {
   return [p.runs, ...(p.cells?.flatMap((c) => c.paras) ?? [])].some((rs) =>
@@ -701,6 +958,11 @@ export function hfUsesLegacyHash(value: HeaderFooter): boolean {
   if (!value.pageNumber) return false
   if (value.text.includes(PAGE_MARK)) return false
   return !value.paras?.some(paraHasPageMark)
+}
+
+/** Word's page-number gallery: the area's content becomes a single paragraph holding the PAGE field */
+export function hfPageNumberOnly(align: 'left' | 'center' | 'right'): HeaderFooter {
+  return { text: PAGE_MARK, pageNumber: true, paras: [{ align, runs: [{ text: PAGE_MARK }] }] }
 }
 
 export function hfHasPageField(value: HeaderFooter | null | undefined): boolean {
@@ -860,15 +1122,87 @@ function mountedDocCssSig(): string {
  * value computed before a new document's CSS commits is re-measured on the
  * caller's post-commit pass (App's hfMeasureEpoch) instead of going stale.
  */
+/** probe geometry a floating header table's w:tblpY resolves against; only
+ *  strips that carry one are keyed on it so plain strips still share entries */
+export function hfProbeGeomKey(
+  value: HeaderFooter | null,
+  geom: { marginTopPx: number; headerDistPx: number } | undefined,
+): string {
+  if (!geom || !value?.paras?.some((p) => p.row?.float?.yTwips != null)) return ''
+  return `${Math.round(geom.headerDistPx)}:${Math.round(geom.marginTopPx)}`
+}
+
+/** header geometry the estimate's anchored-drawing floor measures in */
+export interface HfProbeGeom {
+  marginTopPx: number
+  headerDistPx: number
+  /** page x of the strip column: page-relative drawings' side room */
+  marginLeftPx?: number
+  /** compatibilityMode < 15 band rule (HfStripGeom.legacyBands) */
+  legacyBands?: boolean
+}
+
+const isStripGeom = (g: HfStripGeom | HfProbeGeom): g is HfStripGeom => 'pageW' in g
+
+/** the estimate floor is a header rule (the body sits under a header's wrapTopAndBottom drawing) */
+function hfEstimateGeom(
+  kind: 'header' | 'footer',
+  geom: HfStripGeom | HfProbeGeom | undefined,
+): HfProbeGeom | undefined {
+  if (!geom) return undefined
+  if (!isStripGeom(geom)) return geom
+  if (kind !== 'header') return undefined
+  return {
+    marginTopPx: geom.marginTop,
+    headerDistPx: geom.headerStripTop,
+    marginLeftPx: geom.stripLeft ?? geom.marginLeft,
+    ...(geom.legacyBands ? { legacyBands: true } : {}),
+  }
+}
+
+/** flow height of a strip element: the sentinel after the last flow block sits
+ *  under the collapsed bottom margin and ignores floats hanging below the text
+ *  (a side-wrapped drawing below the header lines reserves nothing, L260) */
+function hfFlowHeightPx(el: HTMLElement): number {
+  const end = document.createElement('div')
+  end.className = 'page-hf-flow-end'
+  el.append(end)
+  const h = end.getBoundingClientRect().top - el.getBoundingClientRect().top
+  end.remove()
+  return h > 0 ? h : el.getBoundingClientRect().height
+}
+
+/** the part as the current Markup view shows it: view-hidden tracked runs leave
+ *  the strip model so they neither reserve height nor place tab segments */
+export function hfValueInView(value: HeaderFooter | null): HeaderFooter | null {
+  const mode = currentRevisionDisplay()
+  if (mode === 'all' || !value?.paras) return value
+  const shown = (runs: Run[]) => runs.filter((r) => !runHiddenIn(mode, r))
+  return {
+    ...value,
+    paras: value.paras.map((p) => ({
+      ...shownTabPara(p),
+      ...(p.cells ? { cells: p.cells.map((c) => ({ ...c, paras: c.paras.map(shown) })) } : {}),
+    })),
+  }
+}
+
 export function hfReservedHeightPx(
   kind: 'header' | 'footer',
-  value: HeaderFooter | null,
+  rawValue: HeaderFooter | null,
   contentWidthPx: number,
   images?: HfImage[] | null,
-  geom?: { marginTopPx: number; headerDistPx: number },
+  /** full strip geometry lays the probe out like the canvas gap strip (floating
+   *  drawings as flow shapers at their page position); the header-only pair
+   *  keeps the positioned-row and floor maths of callers without a page */
+  geom?: HfStripGeom | HfProbeGeom,
 ): number {
-  const est = estimateHfHeight(value, contentWidthPx, images, geom)
-  const inline = (images ?? []).filter((img) => !img.floating)
+  const value = hfValueInView(rawValue)
+  const estGeom = hfEstimateGeom(kind, geom)
+  const est = estimateHfHeight(value, contentWidthPx, images, estGeom)
+  const stripGeom = geom && isStripGeom(geom) ? { ...geom, columnW: contentWidthPx } : undefined
+  const probeImages = stripGeom ? (images ?? []) : (images ?? []).filter((img) => !img.floating)
+  const inline = probeImages.filter((img) => !img.floating)
   // blank paragraphs hold their line and spacing like any other strip paragraph
   // (Word probes 2026-09-06/17): the rendered strip decides for them too
   const blankParas = !!value?.paras?.some((p) => !p.boxAnchored && !p.cells)
@@ -876,10 +1210,15 @@ export function hfReservedHeightPx(
   if (typeof document === 'undefined' || !document.body) return est
   // cell-run images can carry megabytes of base64: key on the dataUrl length only
   const noDataUrl = (k: string, v: unknown) => (k === 'dataUrl' ? String(v).length : v)
+  const geomKey = stripGeom
+    ? `s${[stripGeom.marginLeft, stripGeom.marginRight, stripGeom.marginTop, stripGeom.marginBottom, stripGeom.headerStripTop, stripGeom.footerDist, stripGeom.pageW, stripGeom.pageH, stripGeom.stripLeft ?? ''].map((v) => Math.round(Number(v))).join(':')}${stripGeom.legacyBands ? 'L' : ''}`
+    : hfProbeGeomKey(value, estGeom)
   const key =
-    `${kind}|${Math.round(contentWidthPx)}|${mountedDocCssSig()}|${hfProbeFontEpoch}|` +
+    `${kind}|${Math.round(contentWidthPx)}|${geomKey}|${mountedDocCssSig()}|${hfProbeFontEpoch}|${docHyphenationSig()}|` +
     `${JSON.stringify(value, noDataUrl)}|` +
-    inline.map((im) => `${im.widthPx ?? ''}x${im.heightPx ?? ''}:${im.dataUrl.length}`).join(',')
+    probeImages
+      .map((im) => `${JSON.stringify({ ...im, dataUrl: im.dataUrl.length, wordArt: undefined })}`)
+      .join(',')
   let dom = hfHeightCache.get(key)
   if (dom !== undefined) {
     // re-insert: Map iteration order is insertion order, so the oldest entry is first
@@ -891,9 +1230,22 @@ export function hfReservedHeightPx(
     const el = makeGapHfEl({
       kind,
       value: value ?? { text: '' },
-      images: inline,
+      images: probeImages,
       pageNo: 88,
       pageTotal: 88,
+      columnPx: contentWidthPx,
+      ...(stripGeom
+        ? { geom: stripGeom }
+        : estGeom
+          ? {
+              rowGeom: {
+                kind,
+                columnPx: contentWidthPx,
+                marginTopPx: estGeom.marginTopPx,
+                headerStripTopPx: estGeom.headerDistPx,
+              },
+            }
+          : {}),
     })
     el.style.position = 'static'
     el.style.left = 'auto'
@@ -907,7 +1259,8 @@ export function hfReservedHeightPx(
       }
     }
     host.replaceChildren(el)
-    dom = el.getBoundingClientRect().height
+    enforceStaticLineRules(el)
+    dom = hfFlowHeightPx(el)
     host.replaceChildren()
     if (hfHeightCache.size >= HF_HEIGHT_CACHE_MAX) {
       const oldest = hfHeightCache.keys().next().value
@@ -916,7 +1269,154 @@ export function hfReservedHeightPx(
     hfHeightCache.set(key, dom)
   }
   if (dom <= 0) return est
-  return Math.max(dom, estimateHfHeight(null, contentWidthPx, images, geom))
+  return Math.max(dom, estimateHfAnchorFloorPx(value, contentWidthPx, images, estGeom))
+}
+
+/** a side-wrapped drawing's box in strip coordinates, as the float that shapes the strip's lines */
+export interface HfObstacle {
+  side: 'left' | 'right'
+  top: number
+  height: number
+  /** float width from the strip edge on `side` to the drawing's far edge */
+  width: number
+}
+
+const SIDE_WRAPS = new Set(['square', 'tight', 'through'])
+/** narrowest gap that still takes a word (the body wrap engine's sliver, L462 approximation) */
+const HF_SIDE_WRAP_SLIVER_PX = 36
+
+/**
+ * Side-wrapped (wrapSquare / tight / through) floating drawings of a strip as
+ * flow shapers: Word lays header paragraphs around them with the body rule
+ * (L462, "the next word fits"; a blocked line lands at the drawing's bottom),
+ * and never pushes the body below them (L260). A footer strip grows upward,
+ * so only its paragraph-relative anchors have a known strip position.
+ * A header wrapTopAndBottom band is a column-wide obstacle under
+ * compatibilityMode 15: the lines it cuts into move below it (probe
+ * 2026-11-03; legacy layout leaves them at the strip top under the band).
+ */
+export function hfSideWrapObstacles(
+  kind: 'header' | 'footer',
+  images: readonly HfImage[] | undefined,
+  geom: HfStripGeom,
+): HfObstacle[] {
+  const column = hfStripColumnPx(geom)
+  if (!images?.length || column === undefined || column <= 0) return []
+  const stripLeft = geom.stripLeft ?? geom.marginLeft
+  const out: HfObstacle[] = []
+  for (const img of images) {
+    if (!img.floating || img.behind || !img.wrap) continue
+    const band = img.wrap === 'topBottom'
+    if (band ? kind !== 'header' || geom.legacyBands : !SIDE_WRAPS.has(img.wrap)) continue
+    if (hfImageHangsOnPara(img)) continue
+    const w = img.widthPx ?? 0
+    const h = Math.max(1, img.heightPx ?? 0)
+    if (w <= 0) continue
+    if (kind === 'footer' && (img.posVRel !== 'paragraph' || img.posYPx == null)) continue
+    const pos = hfFloatPagePos(img, {
+      pageW: geom.pageW,
+      pageH: geom.pageH,
+      marginLeft: geom.marginLeft,
+      marginRight: geom.marginRight,
+      marginTop: geom.marginTop,
+      marginBottom: geom.marginBottom,
+      headerDist: geom.headerStripTop,
+      sectMarginTop: geom.marginTop,
+      sectMarginBottom: geom.marginBottom,
+      ...(kind === 'footer' ? { paraOriginY: 0 } : {}),
+    })
+    const left = pos.x + (pos.translateX / 100) * w - stripLeft
+    const right = left + w
+    let top = pos.y + (pos.translateY / 100) * h - (kind === 'header' ? geom.headerStripTop : 0)
+    let height = h
+    if (top < 0) {
+      height += top
+      top = 0
+    }
+    if (height <= 0 || right <= 0 || left >= column) continue
+    if (band) {
+      out.push({ side: 'left', top, height, width: column })
+      continue
+    }
+    // text order: the gap on the left takes the line when it holds a word,
+    // otherwise the line moves past the drawing (probe 2026-10-29 CASE02/04)
+    const side: HfObstacle['side'] = left >= HF_SIDE_WRAP_SLIVER_PX ? 'right' : 'left'
+    const width = Math.min(column, side === 'left' ? right : column - left)
+    out.push({ side, top, height, width })
+  }
+  return out.sort((a, b) => a.top - b.top)
+}
+
+/** a header drawing's wrap rectangle in the body: column px, y from the page's body top */
+export interface HfBodyObstacle {
+  left: number
+  right: number
+  top: number
+  bottom: number
+}
+
+/**
+ * Side-wrapped header drawings that reach below the body top are obstacles
+ * for the body's lines (probe 2026-11-03: a wrapTight / wrapSquare banner
+ * anchored in the header, behindDoc or not, has the first body lines flow
+ * beside it on every page; the body top itself does not move, L851).
+ */
+export function hfBodyObstacles(
+  images: readonly HfImage[] | undefined,
+  geom: HfStripGeom,
+  bodyTopPx: number,
+): HfBodyObstacle[] {
+  const column = hfStripColumnPx(geom)
+  if (!images?.length || column === undefined || column <= 0) return []
+  const stripLeft = geom.stripLeft ?? geom.marginLeft
+  const out: HfBodyObstacle[] = []
+  for (const img of images) {
+    if (!img.floating || !img.wrap || !SIDE_WRAPS.has(img.wrap)) continue
+    if (hfImageHangsOnPara(img)) continue
+    const w = img.widthPx ?? 0
+    const h = img.heightPx ?? 0
+    if (w <= 0 || h <= 0) continue
+    const pos = hfFloatPagePos(img, {
+      pageW: geom.pageW,
+      pageH: geom.pageH,
+      marginLeft: geom.marginLeft,
+      marginRight: geom.marginRight,
+      marginTop: geom.marginTop,
+      marginBottom: geom.marginBottom,
+      headerDist: geom.headerStripTop,
+      sectMarginTop: geom.marginTop,
+      sectMarginBottom: geom.marginBottom,
+    })
+    const d = img.wrapDistPx ?? { l: 0, r: 0, t: 0, b: 0 }
+    const left = pos.x + (pos.translateX / 100) * w - stripLeft - d.l
+    const top = pos.y + (pos.translateY / 100) * h - bodyTopPx - d.t
+    const rect = { left, right: left + w + d.l + d.r, top, bottom: top + h + d.t + d.b }
+    if (rect.bottom <= 0 || rect.right <= 0 || rect.left >= column) continue
+    out.push(rect)
+  }
+  return out
+}
+
+/** inline styles of the obstacle floats, in document order: a zero-width
+ *  spacer float lowers each box to its top (a margin would be part of the
+ *  float's margin box and shorten the lines above it); each side stacks under
+ *  its own `clear`, so a spacer bridges from the previous box's bottom */
+export function hfObstacleStyles(obstacles: readonly HfObstacle[]): Array<Record<string, string>> {
+  const bottom = { left: 0, right: 0 }
+  const out: Array<Record<string, string>> = []
+  for (const o of obstacles) {
+    const gap = o.top - bottom[o.side]
+    if (gap > 0)
+      out.push({ float: o.side, clear: o.side, width: '0px', height: `${gap.toFixed(1)}px` })
+    bottom[o.side] = Math.max(bottom[o.side], o.top) + o.height
+    out.push({
+      float: o.side,
+      clear: o.side,
+      width: `${o.width.toFixed(1)}px`,
+      height: `${o.height.toFixed(1)}px`,
+    })
+  }
+  return out
 }
 
 /** page (paper) geometry a floating header image positions against, px */
@@ -952,15 +1452,25 @@ export function hfFloatPagePos(
   img: HfImage | HfTextBox,
   box: HfFloatBox,
 ): { x: number; y: number; translateX: 0 | -50 | -100; translateY: 0 | -50 | -100 } {
-  // horizontal band the offset/alignment measures in (relativeFrom)
-  const [bandL, bandR]: [number, number] =
-    img.posHRel === 'page'
-      ? [0, box.pageW]
-      : img.posHRel === 'leftMargin'
-        ? [0, box.marginLeft]
-        : img.posHRel === 'rightMargin'
-          ? [box.pageW - box.marginRight, box.pageW]
-          : [box.marginLeft, box.pageW - box.marginRight]
+  const vRel = img.posVRel
+  // paragraph/margin-rel wrapped images use the same origins the body
+  // push-down estimate measures from (header strip top / raw sectPr margin),
+  // so the image never chases the pushed-down margin; watermarks keep the
+  // effective margin
+  const wrapped = img.wrap && img.wrap !== 'none' && !img.behind
+  const frame: AnchorFrame = {
+    page: { w: box.pageW, h: box.pageH },
+    margins: {
+      left: box.marginLeft,
+      right: box.marginRight,
+      top: img.posYPx != null && vRel === 'margin' && wrapped ? box.sectMarginTop : box.marginTop,
+      bottom: box.marginBottom,
+    },
+    sectMargins: { top: box.sectMarginTop, bottom: box.sectMarginBottom ?? box.marginBottom },
+    paragraph: { top: box.paraOriginY ?? box.headerDist },
+  }
+  // no relativeFrom (legacy VML) measures in the margin band
+  const [bandL, bandR] = anchorXBand(img.posHRel ? xOriginOf(img.posHRel) : 'margin', frame)!
   let x: number
   let translateX: 0 | -50 | -100 = 0
   if (img.posXPx != null) {
@@ -975,29 +1485,13 @@ export function hfFloatPagePos(
   } else {
     x = bandL
   }
-  const vRel = img.posVRel
-  const [bandT, bandB]: [number, number] =
-    vRel === 'page'
-      ? [0, box.pageH]
-      : vRel === 'topMargin'
-        ? [0, box.sectMarginTop]
-        : vRel === 'bottomMargin'
-          ? [box.pageH - (box.sectMarginBottom ?? box.marginBottom), box.pageH]
-          : [box.marginTop, box.pageH - box.marginBottom]
+  // a paragraph-relative alignment keyword measures in the margin band
+  const yOrigin = !vRel || (vRel === 'paragraph' && img.posYPx == null) ? 'margin' : yOriginOf(vRel)
+  const [bandT, bandB] = anchorYBand(yOrigin, frame)!
   let y: number
   let translateY: 0 | -50 | -100 = 0
   if (img.posYPx != null) {
-    // paragraph/margin-rel wrapped images use the same origins the body
-    // push-down estimate measures from (header strip top / raw sectPr margin),
-    // so the image never chases the pushed-down margin; watermarks keep the
-    // effective margin
-    const wrapped = img.wrap && img.wrap !== 'none' && !img.behind
-    y =
-      vRel === 'paragraph'
-        ? (box.paraOriginY ?? box.headerDist) + img.posYPx
-        : vRel === 'margin' && wrapped
-          ? box.sectMarginTop + img.posYPx
-          : bandT + img.posYPx
+    y = bandT + img.posYPx
   } else if (img.posV === 'center') {
     y = vRel && vRel !== 'paragraph' ? (bandT + bandB) / 2 : box.pageH / 2
     translateY = -50
@@ -1088,7 +1582,9 @@ function hfRunNodes(
   display: (text: string) => string,
   imgClass: string,
 ): void {
-  for (const run of runs) {
+  const texts = runs.map((run) => display(run.text))
+  const pieces = hyphenPieces(texts)
+  runs.forEach((run, k) => {
     if (run.image?.rule) {
       const rule = document.createElement('span')
       rule.className = INLINE_RULE_CLASS
@@ -1097,18 +1593,41 @@ function hfRunNodes(
         sizeHalfPoints: run.sizeHalfPoints,
       }).join(';')
       host.append(rule)
-      if (!run.text) continue
+      if (!run.text) return
     } else if (run.image) {
       const im = hfImgNode(run.image)
+      const crop = runPictureCropDecls(run.image)
+      if (crop.length) im.setAttribute('style', `${im.style.cssText};${crop.join(';')}`)
       im.classList.add(imgClass)
       host.append(im)
-      if (!run.text) continue
+      if (!run.text) return
     }
     const span = document.createElement('span')
-    span.textContent = display(run.text)
+    if (pieces && pieces[k].length > 1) appendPieces(span, pieces[k])
+    else span.textContent = texts[k]
     applyRunStyle(span, run)
     host.append(span)
-  }
+  })
+}
+
+/** the spanning cell's overlay box: inside the cell margins, top-aligned */
+export function hfVSpanBodyStyle(cell: HfTableCell): Record<string, string> {
+  const mar = { ...HF_CELL_MAR, ...cell.marTwips }
+  return { inset: `${px(mar.top)} ${px(mar.right)} auto ${px(mar.left)}` }
+}
+
+/** inline pictures with nothing but whitespace beside them: Word sizes the
+ *  line to the tallest picture alone (probe 2026-11-03; visible text adds its
+ *  descent below the picture bottom as usual) */
+export function hfPictureOnlyLine(runs: Run[]): boolean {
+  return runs.some((r) => r.image && !r.image.rule) && runs.every((r) => r.text.trim() === '')
+}
+
+function hfTabGapNode(widthPx: number): HTMLElement {
+  const gap = document.createElement('span')
+  gap.className = 'page-hf-tab-gap'
+  gap.style.width = `${widthPx.toFixed(1)}px`
+  return gap
 }
 
 function hfTabStrutNode(heightPx: number): HTMLElement {
@@ -1147,9 +1666,22 @@ function hfImgNode(img: {
     win.append(im)
     return win
   }
-  if (img.widthPx) im.style.width = `${img.widthPx}px`
+  if (img.widthPx) {
+    im.style.width = `${img.widthPx}px`
+    // the size the file gives is the size drawn: Word keeps an in-line picture
+    // wider than the text area at its own width, past the right margin
+    im.style.maxWidth = 'none'
+    im.style.flexShrink = '0'
+  }
   if (img.heightPx) im.style.height = `${img.heightPx}px`
   return im
+}
+
+/** stacking level of a floating strip picture: none behind text, in front of
+ *  text (wrapNone) above the strip's paragraphs and their shading, else level with them */
+export function hfFloatZIndex(img: Pick<HfImage, 'behind' | 'wrap'>): number | undefined {
+  if (img.behind) return undefined
+  return img.wrap === 'none' ? 2 : 1
 }
 
 export function makeHfFloatImgEl(img: HfImage, box: HfFloatBox, host: 'gap' | 'lead'): HTMLElement {
@@ -1161,7 +1693,9 @@ export function makeHfFloatImgEl(img: HfImage, box: HfFloatBox, host: 'gap' | 'l
     el = hfImgNode(img)
   }
   el.className = 'page-hf-float-img'
-  if (!img.behind) el.style.zIndex = '1'
+  // behind text: below the body, and picked only in header editing (hf-float-edit)
+  if (img.behind) el.dataset.hfBehind = 'true'
+  else el.style.zIndex = String(hfFloatZIndex(img))
   // a crop wrapper carries an inline position:relative for the strip hosts;
   // the float path must stay absolute (inline style beats the class)
   el.style.position = 'absolute'
@@ -1181,6 +1715,15 @@ export function makeHfFloatImgEl(img: HfImage, box: HfFloatBox, host: 'gap' | 'l
   if (img.widthPx) el.style.width = `${img.widthPx}px`
   // hairline shapes (a 0.25pt rule) still get one device pixel, as in Word
   if (img.heightPx) el.style.height = `${Math.max(1, img.heightPx)}px`
+  if (img.drawing != null && img.widthPx && img.heightPx) {
+    // header editing moves and resizes it (hf-float-edit): its page box,
+    // the anchor translate resolved
+    el.dataset.hfDrawing = String(img.drawing)
+    el.dataset.pageX = (p.x + (img.widthPx * p.translateX) / 100).toFixed(2)
+    el.dataset.pageY = (p.y + (img.heightPx * p.translateY) / 100).toFixed(2)
+    el.dataset.boxW = String(img.widthPx)
+    el.dataset.boxH = String(img.heightPx)
+  }
   if (img.washout) el.style.filter = hfWashoutFilter(img.washout)
   return el
 }
@@ -1194,17 +1737,24 @@ export interface HfStripGeom {
   /** raw sectPr margins: origins of margin-relative offsets */
   marginTop: number
   marginBottom: number
-  /** where the header strip's top edge sits on the page (w:headerDist unless the strip is pinned higher) */
+  /** where the header strip's top edge sits on the page: w:headerDist, also under a fixed top margin above it (probe 2026-10-30) */
   headerStripTop: number
   /** w:footerDist: the footer strip's bottom edge sits this far above the page bottom */
   footerDist: number
   /** page x of the strip's left edge; absent = the left margin (a centered strip on unequal side margins sits elsewhere) */
   stripLeft?: number
+  /** column width the part is laid out at when it differs from the page's own
+   *  (a part inherited from a section of another width keeps that width) */
+  columnW?: number
+  /** compatibilityMode < 15: a header wrapTopAndBottom drawing clamps to the
+   *  page top and leaves the strip's lines in place (probe 2026-11-03) */
+  legacyBands?: boolean
 }
 
-export function hfStripGeom(set: SectionSettings): HfStripGeom {
+export function hfStripGeom(set: SectionSettings, legacyBands?: boolean): HfStripGeom {
   const px = (twips: number) => (twips / 1440) * 96
   return {
+    ...(legacyBands ? { legacyBands: true } : {}),
     pageW: px(set.pageWidth),
     pageH: px(set.pageHeight),
     marginLeft: px(set.marginLeft),
@@ -1279,7 +1829,19 @@ export function hfTextBoxStyle(
     // Word clips a fixed-size box's overflow (a wrapped tail past the declared height is not drawn)
     if (!box.autofit) style.overflow = 'hidden'
   }
-  if (tx || ty) style.transform = `translate(${tx}%, ${ty}%)`
+  // the anchor-point translate composes ahead of the rotation: centering
+  // shifts stay axis-aligned while the box itself turns about its centre
+  const transforms = [
+    tx || ty ? `translate(${tx}%, ${ty}%)` : '',
+    box.rotDeg ? `rotate(${box.rotDeg}deg)` : '',
+  ].filter(Boolean)
+  if (transforms.length > 0) style.transform = transforms.join(' ')
+  // the shape's own outline (a:ln / VML stroke): Word draws header shapes
+  // with their authored stroke, not as bare text rectangles
+  if (box.borderColor) {
+    style.border = `${box.borderWidthPx ?? 1}px solid #${box.borderColor}`
+    style.boxSizing = 'border-box'
+  }
   if (box.vAlign === 'center') style.justifyContent = 'center'
   else if (box.vAlign === 'bottom') style.justifyContent = 'flex-end'
   // behindDoc: under the body text (a strip hosting boxes forms no stacking context)
@@ -1294,8 +1856,27 @@ export function hfImageHangsOnPara(img: HfImage): boolean {
   )
 }
 
+/** what a row-anchored picture's strip x subtracts to become row-local: the row box's start-edge
+ *  offset, or for a cell-measured x under a floated row only the tblInd the parser baked in */
+export function hfRowBoxLeftPx(
+  row: HfTableRow | undefined,
+  geom?: HfRowGeom,
+  cellMeasured = false,
+): number {
+  if (!row || row.bidiVisual) return 0
+  const indent = (row.indentTwips ?? 0) / TWIPS_PER_PX
+  if (row.float && cellMeasured) return indent
+  const floated = hfRowFloatLeftPx(row, geom)
+  if (floated != null) return floated
+  return row.align ? 0 : indent
+}
+
 /** placement of such an image inside its (position: relative) anchor row */
-export function hfAnchoredImgStyle(img: HfImage, geom?: HfStripGeom): Record<string, string> {
+export function hfAnchoredImgStyle(
+  img: HfImage,
+  geom?: HfStripGeom,
+  rowLeftPx = 0,
+): Record<string, string> {
   const style: Record<string, string> = { position: 'absolute', top: `${img.posYPx ?? 0}px` }
   if (geom) {
     const pos = hfFloatPagePos(img, {
@@ -1309,7 +1890,7 @@ export function hfAnchoredImgStyle(img: HfImage, geom?: HfStripGeom): Record<str
       sectMarginTop: geom.marginTop,
       sectMarginBottom: geom.marginBottom,
     })
-    style.left = `${pos.x - (geom.stripLeft ?? geom.marginLeft)}px`
+    style.left = `${pos.x - (geom.stripLeft ?? geom.marginLeft) - rowLeftPx}px`
     if (pos.translateX) style.transform = `translateX(${pos.translateX}%)`
   } else style.left = `${img.posXPx ?? 0}px`
   if (img.widthPx) style.width = `${img.widthPx}px`
@@ -1339,28 +1920,42 @@ export function makeGapHfEl(opts: {
   pageNo: number | string
   /** total page count shown for the NUMPAGES marker */
   pageTotal: number
+  /** page count of the page's section shown for the SECTIONPAGES marker (absent: pageTotal) */
+  sectionPages?: number
   /** page geometry: floating textboxes render at their anchor position (absent: stacked) */
   geom?: HfStripGeom
+  /** text-column width tab tails wrap at when no geom is given (the height probe) */
+  columnPx?: number
+  /** positioned-row geometry when only part of the page geometry is known (the height probe) */
+  rowGeom?: HfRowGeom
 }): HTMLElement {
-  const { kind, value, images, pageNo, pageTotal, geom } = opts
+  const { kind, images, pageNo, pageTotal, sectionPages, geom } = opts
+  const value = hfValueInView(opts.value)!
+  const columnPx = opts.columnPx ?? hfStripColumnPx(geom)
+  const rowGeom = opts.rowGeom ?? hfRowGeomOf(kind, geom, columnPx)
   const legacyHash = hfUsesLegacyHash(value)
   const display = (text: string) => {
     const substituted = text
       .replaceAll(TOTAL_PAGES_MARK, String(pageTotal))
+      .replaceAll(SECTION_PAGES_MARK, String(sectionPages ?? pageTotal))
       .replaceAll(PAGE_MARK, String(pageNo))
     return legacyHash ? substituted.replace('#', String(pageNo)) : substituted
   }
   const wrap = document.createElement('div')
   wrap.className = `page-hf page-hf-${kind} page-gap-hf`
+  if (staticHyphenationOn()) {
+    wrap.classList.add(STATIC_HYPH_CLASS)
+    scheduleStaticLineRules()
+  }
   wrap.contentEditable = 'false'
-  // Word sizes strip lines by their runs — the strip base is only the fallback
-  // for runs without w:sz. When every text run declares a size, the strip font
-  // (the em behind every strut/empty-line line-height) takes it, shrink-only
-  // (growth would over-reserve push-down, prod_008/091). SAS prod_043: an
-  // all-8pt header measured at the 10.5pt strut pushed the body top ~1px and
-  // cost every two-column page its 42nd grid row (+1 page).
-  const strutPt = hfDeclaredStrutPt(hfParasOf(value, images))
-  if (strutPt != null) wrap.style.fontSize = `min(${strutPt}pt, var(--hf-default-fs, 10.5pt))`
+  if (geom) {
+    for (const style of hfObstacleStyles(hfSideWrapObstacles(kind, images, geom))) {
+      const ob = document.createElement('div')
+      ob.className = 'page-hf-obstacle'
+      assignStyle(ob, style)
+      wrap.append(ob)
+    }
+  }
   const stacked = (images ?? []).filter((img) => !img.floating)
   if (stacked.length > 0) {
     const imgWrap = document.createElement('div')
@@ -1380,6 +1975,7 @@ export function makeGapHfEl(opts: {
   const spacing = hfStackedSpacingPx(paras)
   const mergeFlags = hfBorderMergeFlags(paras)
   let tabOver = 0
+  let tabOverLeft = 0
   for (const [index, para] of paras.entries()) {
     if (para.box?.id !== boxId) {
       boxId = para.box?.id
@@ -1400,8 +1996,14 @@ export function makeGapHfEl(opts: {
     const p = document.createElement('div')
     paraEls[index] = p
     p.className = 'page-hf-para'
-    const lh = hfParaLineHeightCss(para)
-    if (lh) p.style.lineHeight = lh
+    if (para.cells) {
+      const lh = hfParaLineHeightCss(para)
+      if (lh) p.style.lineHeight = lh
+    } else {
+      const box = fromHfParagraph(para)
+      assignStyle(p, toStyleRecord(box))
+      p.classList.add(...box.classes)
+    }
     // floating-box content: displayed in the strip, but the push-down probe
     // excludes it (Word draws it at the anchor, off the strip flow)
     if (para.boxAnchored) p.classList.add('page-hf-box-anchored')
@@ -1411,7 +2013,7 @@ export function makeGapHfEl(opts: {
     if (para.cells) {
       // layout-table row: flex columns sized by the cell widths
       p.classList.add('page-hf-row')
-      Object.assign(p.style, hfRowStyle(para.row))
+      Object.assign(p.style, hfRowStyle(para.row, rowGeom, index === 0))
       for (const cell of para.cells) {
         const cellEl = document.createElement('div')
         cellEl.className = 'page-hf-cell'
@@ -1426,6 +2028,21 @@ export function makeGapHfEl(opts: {
           setDkBorder(cellEl, side as 't' | 'b' | 'l' | 'r', css)
         }
         if (geom.diagonals) setDkBackgroundImage(cellEl, geom.diagonals)
+        // a w:vMerge continuation holds nothing (Word ignores its paragraphs);
+        // the spanning cell's content lies over the merged rows without
+        // sizing its own row, like Word
+        if (cell.vMergeContinue) {
+          p.append(cellEl)
+          continue
+        }
+        let paraHost = cellEl
+        if (cell.vSpan && cell.vSpan > 1) {
+          cellEl.classList.add('page-hf-cell-vspan')
+          paraHost = document.createElement('div')
+          paraHost.className = 'page-hf-cell-vspan-body'
+          Object.assign(paraHost.style, hfVSpanBodyStyle(cell))
+          cellEl.append(paraHost)
+        }
         const spansOf = (runs: Run[], host: HTMLElement) =>
           hfRunNodes(runs, host, display, 'page-hf-cell-img')
         // one block line per cell paragraph (Word stacks them; a lone empty
@@ -1437,17 +2054,21 @@ export function makeGapHfEl(opts: {
           if (!tabLines) {
             const paraEl = document.createElement('div')
             paraEl.className = 'page-hf-cell-para'
-            assignStyle(paraEl, hfCellParaStyle(props, undefined, runs))
+            const box = hfCellParaBox(props, undefined, runs, para.row)
+            assignStyle(paraEl, box.style)
+            paraEl.classList.add(...box.classes)
             if (runs.length === 0) paraEl.textContent = ' '
             spansOf(runs, paraEl)
-            cellEl.append(paraEl)
+            paraHost.append(paraEl)
             return
           }
           tabLines.forEach((line, m) => {
             const paraEl = document.createElement('div')
             paraEl.className = 'page-hf-cell-para page-hf-tabbed'
             const pos = { first: m === 0, last: m === tabLines.length - 1 }
-            assignStyle(paraEl, hfCellParaStyle(props, pos, runs))
+            const box = hfCellParaBox(props, pos, runs, para.row)
+            assignStyle(paraEl, box.style)
+            paraEl.classList.add(...box.classes)
             paraEl.style.textAlign = 'left'
             if (line.minHeightPt) paraEl.style.minHeight = `${line.minHeightPt}pt`
             spansOf(line.lead, paraEl)
@@ -1458,7 +2079,7 @@ export function makeGapHfEl(opts: {
               spansOf(seg.runs, segEl)
               paraEl.append(segEl)
             }
-            cellEl.append(paraEl)
+            paraHost.append(paraEl)
           })
         })
         p.append(cellEl)
@@ -1466,7 +2087,6 @@ export function makeGapHfEl(opts: {
       host.append(p)
       continue
     }
-    if (para.bidi) p.style.direction = 'rtl'
     Object.assign(p.style, hfParaIndentStyle(para))
     if (para.align) {
       p.style.textAlign =
@@ -1482,9 +2102,10 @@ export function makeGapHfEl(opts: {
     }
     /* document content colors (w:shd / w:pBdr); mirrors the body paragraph path,
        including the --dk-* twins the dark page reads */
-    if (para.shadingFill) {
-      p.style.backgroundColor = `#${para.shadingFill}`
-      setDkBackground(p, `#${para.shadingFill}`)
+    const shdBg = para.shadingDisplay ?? para.shadingFill
+    if (shdBg) {
+      p.style.backgroundColor = `#${shdBg}`
+      setDkBackground(p, `#${shdBg}`)
     }
     {
       const bs = hfParaBorderStyle(para, mergeFlags[index])
@@ -1493,9 +2114,10 @@ export function makeGapHfEl(opts: {
         setDkBorder(p, side as 't' | 'b' | 'l' | 'r', css)
       }
     }
-    const tabLines = hfTabLines(para, display)
+    const tabLines = hfTabLines(para, display, columnPx)
     if (tabLines) {
-      tabOver = Math.max(tabOver, hfTabOverflowPx(tabLines, geom))
+      if (para.bidi) tabOverLeft = Math.max(tabOverLeft, hfTabOverflowPx(tabLines, geom, true))
+      else tabOver = Math.max(tabOver, hfTabOverflowPx(tabLines, geom))
       // a w:br paragraph stacks one positioned line per break inside the
       // paragraph block (which keeps the spacing and borders)
       const single = tabLines.length === 1
@@ -1503,19 +2125,26 @@ export function makeGapHfEl(opts: {
         const line = single ? p : document.createElement('div')
         line.classList.add('page-hf-tabbed')
         if (tabbed.minHeightPt) line.style.minHeight = `${tabbed.minHeightPt}pt`
-        // tab layout happens in left-aligned space; w:jc becomes an explicit shift
-        line.style.textAlign = 'left'
+        // tab layout happens in left-aligned space; w:jc becomes an explicit
+        // shift (a wrapping tail keeps the paragraph's own jc per line)
+        if (para.bidi) line.classList.add('page-hf-tabbed-rtl')
+        if (tabbed.flow) line.classList.add('page-hf-tabbed-flow')
+        else line.style.textAlign = para.bidi ? 'right' : 'left'
         const leadIndent = hfLeadIndentCss(tabbed)
         if (leadIndent) line.style.textIndent = leadIndent
         if (hfTabLeadNeedsStrut(tabbed)) line.append('\u200b')
         const segImgH = hfTabSegImageHeightPx(tabbed)
         if (segImgH > 0) line.append(hfTabStrutNode(segImgH))
         hfRunNodes(tabbed.lead, line, display, 'page-hf-run-img')
+        if (tabbed.flow) {
+          if (tabbed.flow.gapPx > 0) line.append(hfTabGapNode(tabbed.flow.gapPx))
+          hfRunNodes(tabbed.flow.runs, line, display, 'page-hf-run-img')
+        }
         for (const seg of tabbed.segments) {
           const segEl = document.createElement('span')
           segEl.className = `page-hf-tabseg page-hf-tabseg-${seg.anchor}`
           if (hfSegHasImage(seg)) segEl.classList.add('page-hf-tabseg-img')
-          segEl.style.left = hfSegLeftCss(seg, tabbed)
+          Object.assign(segEl.style, hfSegPosStyle(seg, tabbed, para.bidi))
           hfRunNodes(seg.runs, segEl, display, 'page-hf-run-img')
           line.append(segEl)
         }
@@ -1524,20 +2153,25 @@ export function makeGapHfEl(opts: {
       host.append(p)
       continue
     }
-    if (para.runs.length === 0) {
-      p.textContent = ' '
-      if (para.emptyRunSizeHalfPoints) p.style.fontSize = `${para.emptyRunSizeHalfPoints / 2}pt`
-    }
-    hfRunNodes(para.runs, p, display, 'page-hf-run-img')
+    if (para.runs.length === 0) p.textContent = ' '
+    if (hfPictureOnlyLine(para.runs)) p.classList.add('page-hf-pic-line')
+    hfRunNodes(hfFlowRuns(para), p, display, 'page-hf-run-img')
     host.append(p)
   }
-  if (tabOver > 0) wrap.style.setProperty('--hf-tab-over', `${tabOver.toFixed(1)}px`)
+  const rightOver = Math.max(tabOver, hfRowRightOverhangPx(paras, rowGeom))
+  if (rightOver > 0) wrap.style.setProperty('--hf-tab-over', `${rightOver.toFixed(1)}px`)
+  // only the clip box grows into the start margin: the content box stays on the column
+  const indOver = Math.max(tabOverLeft, hfIndentOverhangPx(paras, rowGeom))
+  if (indOver > 0) wrap.style.setProperty('--hf-ind-over', `${indOver.toFixed(1)}px`)
+  const inkOver = hfInkOverhangPx(paras)
+  if (inkOver > 0) wrap.style.setProperty('--hf-ink-over', `${inkOver}px`)
   for (const img of (images ?? []).filter(hfImageHangsOnPara)) {
     const anchor = paraEls[img.anchorPara!]
     if (!anchor) continue
     anchor.classList.add('page-hf-anchor')
     const el = hfImgNode(img)
-    assignStyle(el, hfAnchoredImgStyle(img, geom))
+    const rowLeft = hfRowBoxLeftPx(paras[img.anchorPara!]?.row, rowGeom, img.posHRel === 'margin')
+    assignStyle(el, hfAnchoredImgStyle(img, geom, rowLeft))
     anchor.append(el)
   }
   return wrap

@@ -25,7 +25,7 @@ import type { LocalImageEdit } from '../ImageEditLayer'
 import { imageRectKey } from '../ImageEditLayer'
 import type { LocalTextEdit, LocalTextInsert } from '../text-edit-preview'
 import type { SavedNoteAnnot } from '../note-threads'
-import type { LocalBlankPage, LocalFormField, SavedMarkupAnnot, StampConfig } from '../edit-state'
+import type { LocalBlankPage, LocalFormField, SavedAnnot, StampConfig } from '../edit-state'
 import { GuidedError, register, type Op, type OpContext } from './registry'
 
 type Rect = [number, number, number, number]
@@ -63,6 +63,22 @@ const rect = (v: unknown, field: string): Rect => {
   return v as Rect
 }
 
+// The PDF spec caps user-space coordinates at 14400 units per axis; anything beyond
+// cannot land on a page and would poison the writer's bbox math.
+const MAX_COORD = 14400
+
+const point = (v: unknown, field: string): [number, number] => {
+  if (
+    !Array.isArray(v) ||
+    v.length !== 2 ||
+    v.some((n) => typeof n !== 'number' || !Number.isFinite(n))
+  )
+    throw new GuidedError(`"${field}" must be [x, y] in PDF user space`)
+  if ((v as number[]).some((n) => Math.abs(n) > MAX_COORD))
+    throw new GuidedError(`"${field}" must be within the PDF coordinate range (±${MAX_COORD})`)
+  return v as [number, number]
+}
+
 const id = (op: Op): string => str(op.id, 'id')
 
 // ── annotate ──────────────────────────────────────────────────────────
@@ -74,10 +90,31 @@ register({
   validate(op, ctx) {
     const m = obj<MarkupInput>(op.markup, 'markup')
     pageIndex(m.pageIndex, ctx, 'markup.pageIndex')
-    if (!['highlight', 'underline', 'strikeout'].includes(m.type))
-      throw new GuidedError('markup.type must be highlight | underline | strikeout')
-    if (!Array.isArray(m.quads) || m.quads.length === 0)
+    if (!['highlight', 'underline', 'strikeout', 'squiggly'].includes(m.type))
+      throw new GuidedError('markup.type must be highlight | underline | strikeout | squiggly')
+    // save-pdf's validMarkup() refuses a malformed quad/color while building
+    // the appearance stream, but it only skipped the markup: the op reported
+    // success and the save silently dropped it. Fail in the plan instead.
+    const color = m.color
+    if (
+      !Array.isArray(color) ||
+      color.length !== 3 ||
+      !color.every((c) => typeof c === 'number' && Number.isFinite(c) && c >= 0 && c <= 1)
+    ) {
+      throw new GuidedError('markup.color must be three numbers in 0..1')
+    }
+    if (
+      !Array.isArray(m.quads) ||
+      m.quads.length === 0 ||
+      !m.quads.every(
+        (q) =>
+          Array.isArray(q) &&
+          q.length === 8 &&
+          q.every((v) => typeof v === 'number' && Number.isFinite(v)),
+      )
+    ) {
       throw new GuidedError('markup.quads must hold at least one 8-number quad')
+    }
   },
   apply(op, s) {
     const m = op.markup as MarkupInput
@@ -102,12 +139,12 @@ register({
   touches: ['annotDeletes', 'noteEdits'],
   additive: true,
   validate(op, ctx) {
-    const a = obj<SavedMarkupAnnot | SavedNoteAnnot>(op.annot, 'annot')
+    const a = obj<SavedAnnot>(op.annot, 'annot')
     pageIndex(a.pageIndex, ctx, 'annot.pageIndex')
     if (typeof a.objNum !== 'number') throw new GuidedError('annot.objNum must be a number')
   },
   apply(op, s) {
-    const annot = op.annot as SavedMarkupAnnot | SavedNoteAnnot
+    const annot = op.annot as SavedAnnot
     return {
       annotDeletes: [...s.annotDeletes, { id: id(op), annot }],
       noteEdits: s.noteEdits.filter((e) => e.annot.objNum !== annot.objNum),
@@ -144,12 +181,40 @@ register({
   validate(op, ctx) {
     const d = obj<DrawingInput>(op.drawing, 'drawing')
     pageIndex(d.pageIndex, ctx, 'drawing.pageIndex')
-    if (!['ink', 'rect', 'ellipse', 'line', 'arrow', 'image', 'note'].includes(d.kind))
+    if (
+      ![
+        'ink',
+        'rect',
+        'ellipse',
+        'line',
+        'arrow',
+        'image',
+        'note',
+        'link',
+        'measure',
+        'caret',
+        'polygon',
+      ].includes(d.kind)
+    )
       throw new GuidedError(
-        'drawing.kind must be ink | rect | ellipse | line | arrow | image | note',
+        'drawing.kind must be ink | rect | ellipse | line | arrow | image | note | link | measure | caret | polygon',
       )
     if (d.kind === 'note' && typeof d.contents !== 'string')
       throw new GuidedError('a note drawing needs string contents')
+    if (d.kind === 'caret') point(d.point, 'drawing.point')
+    if (d.kind === 'polygon') {
+      if (!Array.isArray(d.vertices) || d.vertices.length < 3)
+        throw new GuidedError('a polygon drawing needs at least 3 vertices')
+      d.vertices.forEach((v, i) => point(v, `drawing.vertices[${i}]`))
+    }
+    if (d.kind === 'link') {
+      const hasUrl = typeof d.url === 'string' && d.url.length > 0
+      const page = d.destPage
+      if (hasUrl === (page !== undefined))
+        throw new GuidedError('a link drawing needs exactly one of url or destPage')
+      if (page !== undefined && (typeof page !== 'number' || !Number.isInteger(page) || page < 1))
+        throw new GuidedError('a link drawing destPage is a 1-based page number')
+    }
   },
   apply(op, s) {
     const drawing = op.drawing as DrawingInput
@@ -238,12 +303,29 @@ register({
             }
           case 'line':
           case 'arrow':
+          case 'measure':
             return {
               ...d,
               input: {
                 ...input,
                 from: [input.from[0] + dx, input.from[1] + dy] as [number, number],
                 to: [input.to[0] + dx, input.to[1] + dy] as [number, number],
+              },
+            }
+          case 'caret':
+            return {
+              ...d,
+              input: {
+                ...input,
+                point: [input.point[0] + dx, input.point[1] + dy] as [number, number],
+              },
+            }
+          case 'polygon':
+            return {
+              ...d,
+              input: {
+                ...input,
+                vertices: input.vertices.map(([x, y]) => [x + dx, y + dy] as [number, number]),
               },
             }
           default:
@@ -290,8 +372,10 @@ register({
       input: op.input as TextEditInput,
       ...(op.cover ? { cover: op.cover as Rect } : {}),
       ...(op.moveBy ? { moveBy: op.moveBy as [number, number] } : {}),
+      ...(typeof op.boxWidth === 'number' && op.boxWidth > 0 ? { boxWidth: op.boxWidth } : {}),
       ...(op.baseInk ? { baseInk: op.baseInk as string } : {}),
       ...(op.baseFont ? { baseFont: op.baseFont as LocalTextEdit['baseFont'] } : {}),
+      ...(op.baseLooks ? { baseLooks: op.baseLooks as LocalTextEdit['baseLooks'] } : {}),
       ...(op.paper ? { paper: op.paper as string } : {}),
     }
     const i = s.textEdits.findIndex((e) => e.id === edit.id)

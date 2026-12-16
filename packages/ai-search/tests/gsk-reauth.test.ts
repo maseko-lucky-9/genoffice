@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-// the shared gsk CLI login (~/.genspark-tool-cli) is a key fallback: point
-// homedir at an empty dir so the developer's real login cannot leak in
+// Keep credential tests isolated from the developer's real home directory.
 const home = vi.hoisted(() => ({ dir: '' }))
 vi.mock('node:os', async (importOriginal) => {
   const os = await importOriginal<typeof import('node:os')>()
@@ -13,14 +12,13 @@ vi.mock('node:os', async (importOriginal) => {
 
 import {
   FRESH_AUTH_REQUIRED,
-  genofficeApiKey,
+  genofficeLogout,
   resetGenofficeAuthCache,
   setGenofficeLoginOpener,
 } from '../src/genoffice-auth'
 import {
   GskAuthError,
   gskApiKey,
-  gskSlideGenerate,
   gskWebSearch,
   hasGskAuth,
   isGskUnauthorizedText,
@@ -80,7 +78,6 @@ function stubServer(create: () => Response) {
       const key = (init?.headers as Record<string, string>)['X-Api-Key']!
       toolKeys.push(key)
       if (key === 'gsk-expired') return response('{"detail":"invalid api key"}', 401)
-      if (url.endsWith('/slide_generate')) return ndjsonOk({ pptx_url: 'https://x/api/files/1' })
       return ndjsonOk({ download_url: 'https://93.184.216.34/deck.pptx' })
     }
     if (url.includes('/office_addin_auth/session')) {
@@ -92,7 +89,6 @@ function stubServer(create: () => Response) {
     }
     if (url.includes('/office_addin_auth/token')) return response({ status: 'pending' })
     if (url.includes('/api_tokens/revoke')) return response({ status: 0 })
-    if (url.endsWith('/deck.pptx')) return response('PK')
     throw new Error(`unexpected fetch: ${url}`)
   })
   vi.stubGlobal('fetch', fetchMock)
@@ -106,46 +102,6 @@ describe('isGskUnauthorizedText', () => {
     expect(isGskUnauthorizedText('Claude HTTP 401: {"error":"invalid key"}')).toBe(true)
     expect(isGskUnauthorizedText('HTTP 4011')).toBe(false)
     expect(isGskUnauthorizedText('HTTP 403: forbidden')).toBe(false)
-  })
-})
-
-describe('tool_cli 401 recovery', () => {
-  it('drops the key, re-mints with the stored session and retries once', async () => {
-    const { toolKeys } = stubServer(() =>
-      response({ status: 0, data: { key_id: 'kid-2', token: 'gsk-new' } }),
-    )
-    const opener = vi.fn()
-    setGenofficeLoginOpener(opener)
-    await expect(gskSlideGenerate({ brief: 'x' })).resolves.toMatchObject({
-      bytes: expect.any(Uint8Array),
-    })
-    expect(toolKeys).toEqual(['gsk-expired', 'gsk-new', 'gsk-new'])
-    expect(genofficeApiKey()).toBe('gsk-new')
-    expect(opener).not.toHaveBeenCalled()
-  })
-
-  it('signs out and opens the device-code login once when the re-mint needs a fresh login', async () => {
-    const { toolKeys } = stubServer(() => response({ detail: FRESH_AUTH_REQUIRED }, 403))
-    const opener = vi.fn()
-    setGenofficeLoginOpener(opener)
-    await expect(gskSlideGenerate({ brief: 'x' })).rejects.toBeInstanceOf(GskAuthError)
-    // the expired key is not retried and ai:gsk-status now reports signed-out
-    expect(toolKeys).toEqual(['gsk-expired'])
-    expect(gskApiKey()).toBe('')
-    expect(hasGskAuth()).toBe(false)
-    await vi.waitFor(() => expect(opener).toHaveBeenCalledWith(AUTH_URL))
-    // with no key left, the next action fails fast instead of looping
-    await expect(gskSlideGenerate({ brief: 'x' })).rejects.toThrow(/Not logged in/)
-    expect(opener).toHaveBeenCalledTimes(1)
-  })
-
-  it('leaves non-401 failures alone', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => response('boom', 500)),
-    )
-    await expect(gskSlideGenerate({ brief: 'x' })).rejects.toThrow(/HTTP 500/)
-    expect(genofficeApiKey()).toBe('gsk-expired')
   })
 })
 
@@ -169,6 +125,64 @@ describe('gsk CLI 401 recovery', () => {
     process.env.GSK_CLI_PATH = script
     return log
   }
+
+  function sharedLogin(): string {
+    const config = join(dir, '.genspark-tool-cli', 'config.json')
+    mkdirSync(join(dir, '.genspark-tool-cli'), { recursive: true })
+    writeFileSync(config, JSON.stringify({ api_key: 'gsk-other-app', key_name: 'other app' }))
+    return config
+  }
+
+  it('stays signed out with only a shared CLI login and never spawns the CLI', async () => {
+    const config = sharedLogin()
+    const before = readFileSync(config, 'utf-8')
+    const log = fakeCli()
+    rmSync(join(dir, 'auth.json'))
+    resetGenofficeAuthCache()
+
+    expect(gskApiKey()).toBe('')
+    expect(hasGskAuth()).toBe(false)
+    await expect(gskWebSearch('q')).rejects.toBeInstanceOf(GskAuthError)
+    expect(existsSync(log)).toBe(false)
+    expect(readFileSync(config, 'utf-8')).toBe(before)
+  })
+
+  it('does not resume billing through the shared login after GenOffice sign-out', async () => {
+    const config = sharedLogin()
+    const before = readFileSync(config, 'utf-8')
+    const log = fakeCli()
+    stubServer(() => response({ status: 0 }))
+
+    await genofficeLogout()
+
+    expect(gskApiKey()).toBe('')
+    expect(hasGskAuth()).toBe(false)
+    await expect(gskWebSearch('q')).rejects.toBeInstanceOf(GskAuthError)
+    expect(existsSync(log)).toBe(false)
+    expect(readFileSync(config, 'utf-8')).toBe(before)
+  })
+
+  it('never spawns an unauthenticated CLI even without a shared config file', async () => {
+    const log = fakeCli()
+    rmSync(join(dir, 'auth.json'))
+    resetGenofficeAuthCache()
+
+    await expect(gskWebSearch('q')).rejects.toBeInstanceOf(GskAuthError)
+
+    expect(existsSync(log)).toBe(false)
+  })
+
+  it('does not switch to another app key when reauthentication fails', async () => {
+    sharedLogin()
+    const log = fakeCli()
+    stubServer(() => response({ detail: FRESH_AUTH_REQUIRED }, 403))
+
+    await expect(gskWebSearch('q')).rejects.toBeInstanceOf(GskAuthError)
+
+    expect(gskApiKey()).toBe('')
+    expect(hasGskAuth()).toBe(false)
+    expect(readFileSync(log, 'utf-8').trim().split('\n')).toEqual(['gsk-expired'])
+  })
 
   it('re-mints after a CLI 401 and reruns the command with the new key', async () => {
     const log = fakeCli()

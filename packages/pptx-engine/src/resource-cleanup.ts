@@ -229,6 +229,14 @@ function removeUnreferencedOwnedParts(
   }
 }
 
+/** Collect the given owned parts that no retained package part points at any more. */
+export function collectUnreferencedOwnedParts(
+  archive: PackageArchive,
+  candidates: Iterable<string>,
+): ResourceCleanupStats {
+  return removeUnreferencedOwnedParts(archive, candidates)
+}
+
 /**
  * Remove selected relationship rows and collect their now-unreferenced owned
  * targets. The package graph is rebuilt after the rows are removed, so another
@@ -284,6 +292,19 @@ export function cleanupSupersededSlideResources(
   const rels = archive.readRels(slide.path)
   const previousValues = attributeValues(previousXml)
   const currentValues = attributeValues(currentXml)
+  // a diagram's cached drawing is related to the slide but named by its data part: it
+  // leaves with the frame that named the data part
+  for (const [, , dataRid] of previousXml.matchAll(/\br:dm\s*=\s*(["'])(.*?)\1/g)) {
+    const rel = dataRid && !currentValues.has(dataRid) ? rels.get(dataRid) : undefined
+    const data =
+      rel && rel.targetMode !== 'External'
+        ? archive.readText(resolveTarget(slide.path, rel.target))
+        : null
+    const drawingRid = data
+      ? /<dsp:dataModelExt\b[^>]*\brelId="([^"]+)"/.exec(data)?.[1]
+      : undefined
+    if (drawingRid) previousValues.add(drawingRid)
+  }
   const liveSlideXml = new Map(
     opened.deck.slides.map((deckSlide) => [deckSlide.path, currentSlideXml(deckSlide)]),
   )

@@ -83,6 +83,7 @@ describe('runsToInline image runs', () => {
         marks: [{ type: 'bold' }],
         attrs: {
           dataUrl: 'data:image/png;base64,QUJD',
+          vector: null,
           widthPx: 96,
           heightPx: null,
           xml: '<w:drawing/>',
@@ -91,15 +92,22 @@ describe('runsToInline image runs', () => {
           offsetYEmu: null,
           relV: null,
           relH: null,
+          posH: null,
+          posV: null,
           wrapDistTopEmu: null,
           wrapDistBottomEmu: null,
           wrapDistLeftEmu: null,
           wrapDistRightEmu: null,
           border: null,
           lineCenterV: false,
+          link: null,
           rotDeg: null,
           flipH: false,
           flipV: false,
+          zOrder: null,
+          zOrderWas: null,
+          zNormalized: false,
+          layers: null,
           rule: null,
           rawRPr: null,
         },
@@ -130,6 +138,7 @@ describe('runsToInline image runs', () => {
         type: 'docInlineImage',
         attrs: {
           dataUrl: 'data:image/png;base64,QUJD',
+          vector: null,
           widthPx: null,
           heightPx: null,
           xml: '<w:drawing/>',
@@ -138,15 +147,22 @@ describe('runsToInline image runs', () => {
           offsetYEmu: null,
           relV: null,
           relH: null,
+          posH: null,
+          posV: null,
           wrapDistTopEmu: null,
           wrapDistBottomEmu: null,
           wrapDistLeftEmu: null,
           wrapDistRightEmu: null,
           border: null,
           lineCenterV: false,
+          link: null,
           rotDeg: null,
           flipH: false,
           flipV: false,
+          zOrder: null,
+          zOrderWas: null,
+          zNormalized: false,
+          layers: null,
           rule: null,
           rawRPr: null,
         },
@@ -183,6 +199,25 @@ describe('paragraph format signatures', () => {
     const ltr = signatureOfBlock(base)
     const rtl = signatureOfBlock({ ...base, format: { bidi: true } })
     expect(ltr).not.toBe(rtl)
+  })
+
+  it('keeps a bare <w:br/> run between formatted runs its own run (genoffice#524)', () => {
+    const runs = [
+      { text: 'First line', bold: true },
+      { text: '\n' },
+      { text: 'Second line', bold: true },
+    ]
+    const roundtripped = inlineToRuns(runsToInline(runs))
+    expect(roundtripped).toEqual(runs)
+    expect(signatureOfGenerated({ type: 'paragraph', runs: roundtripped })).toBe(
+      signatureOfBlock({ ...base, runs }),
+    )
+  })
+
+  it('still folds a bare break into a plain neighbour', () => {
+    expect(inlineToRuns(runsToInline([{ text: 'a' }, { text: '\n' }, { text: 'b' }]))).toEqual([
+      { text: 'a\nb' },
+    ])
   })
 })
 
@@ -366,6 +401,118 @@ describe('oversize floating tables (w:tblpPr) lose the float', () => {
     const node = tableModelToPmNode(model, null, null, null, 10390, 10390, 11910)
     expect(node.attrs!.tblFloat).toBeNull()
     expect(node.attrs!.tblFloatSuppressed).toBe(true)
+  })
+
+  it('a narrow-room text-anchored float stays wrapped when nothing beside it has words', () => {
+    const model: TableModel = {
+      rows: [row],
+      colWidthsTwips: [9074],
+      floatSide: 'left',
+      floatPos: { xTwips: 0, yTwips: -27, horzAnchor: 'margin', vertAnchor: 'text' },
+    }
+    const para = (text: string): Block => ({
+      id: 'p',
+      type: 'paragraph',
+      docxIndex: 1,
+      originalXml: '<w:p/>',
+      runs: [{ text }],
+    })
+    const picture = (imageWidthPx: number): Block => ({
+      id: 'i',
+      type: 'image',
+      docxIndex: 2,
+      originalXml: '<w:p/>',
+      imageWidthPx,
+    })
+    const nextTable: Block = { id: 't', type: 'table', docxIndex: 3, originalXml: '<w:tbl/>' }
+    const floating: Block = {
+      ...nextTable,
+      table: {
+        rows: [row],
+        floatSide: 'left',
+        floatPos: { xTwips: 0, yTwips: 7840, vertAnchor: 'page' },
+      },
+    }
+    const convert = (followers: Block[]) =>
+      tableModelToPmNode(model, null, null, null, 10390, 10390, 11910, false, undefined, followers)
+    // blank lines and a 15px icon fit the 1316-twip room up to the next table
+    expect(convert([para(''), para(' '), picture(15), nextTable]).attrs!.tblFloat).toBe('left')
+    // a floating table in between is no flow stop (the icon still wraps)
+    expect(convert([para(''), floating, para(''), picture(15), nextTable]).attrs!.tblFloat).toBe(
+      'left',
+    )
+    // a word or a wide picture beside it flows the table inline as before,
+    // and so do blank lines alone (nothing visible sits beside the float)
+    expect(convert([para(''), para('text'), picture(15), nextTable]).attrs!.tblFloat).toBeNull()
+    expect(convert([picture(200), nextTable]).attrs!.tblFloat).toBeNull()
+    expect(convert([para(''), para(' '), nextTable]).attrs!.tblFloat).toBeNull()
+    expect(convert([]).attrs!.tblFloat).toBeNull()
+  })
+
+  it('a column-wide text-anchored float with a 1-twip w:tblpY flows inline at its w:tblpX (probe 2026-11-26)', () => {
+    const convert = (yTwips: number, followers: Block[]) =>
+      tableModelToPmNode(
+        {
+          rows: [row, row],
+          colWidthsTwips: [2386, 6640],
+          floatSide: 'left',
+          floatPos: {
+            xTwips: 180,
+            yTwips,
+            vertAnchor: 'text',
+            distanceTwips: { left: 180, right: 180 },
+          },
+        },
+        null,
+        null,
+        null,
+        9026,
+        9026,
+        11906,
+        false,
+        undefined,
+        followers,
+      )
+    const blank = { type: 'paragraph', runs: [{ text: '' }] } as Block
+    const text = { type: 'paragraph', runs: [{ text: 'after' }] } as Block
+    // no band above the table: the empty anchor line and the text follow it like an in-flow table
+    const node = convert(1, [blank, text])
+    expect(node.attrs!.tblFloatSuppressed).toBe(true)
+    expect(node.attrs!.tblFloatXTwips).toBe(180)
+    // a band of a line or more still hosts the anchor's lines above the float
+    expect(convert(300, [blank, text]).attrs!.tblFloat).toBe('left')
+  })
+
+  it('a 1-twip w:tblpY float with word room beside it, or placed by a keyword, keeps floating (truths L853)', () => {
+    const convert = (grid: number, xSpec?: 'center') =>
+      tableModelToPmNode(
+        {
+          rows: [row, row],
+          colWidthsTwips: [grid],
+          floatSide: 'left',
+          floatPos: {
+            xTwips: 0,
+            yTwips: 1,
+            vertAnchor: 'text',
+            horzAnchor: 'margin',
+            xSpec,
+            distanceTwips: { right: 180 },
+          },
+        },
+        null,
+        null,
+        null,
+        10080,
+        10080,
+        12240,
+        false,
+        undefined,
+        [{ type: 'paragraph', runs: [{ text: 'a longer word' }] } as Block],
+      )
+    // 39pt of room: Word sets a fitting first word beside the table
+    expect(convert(9120).attrs!.tblFloat).toBe('left')
+    expect(convert(9600).attrs!.tblFloatSuppressed).toBe(true)
+    expect(convert(11000, 'center').attrs!.tblFloat).toBe('left')
   })
 
   it('a text-anchored float with at least 1in beside it keeps floating', () => {

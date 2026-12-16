@@ -2,10 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   DROP_OPEN_CHANNEL,
+  USER_FILE_PATHS_SEEN_CHANNEL,
   droppableFilePaths,
   installDropOpenBridge,
   partitionDropPayload,
 } from '../src/drop-open'
+import { OPENABLE_EXTENSIONS } from '../src/openable-files'
 
 // ---- electron mock (module under test imports ipcRenderer/webUtils eagerly) ----
 
@@ -144,9 +146,32 @@ describe('partitionDropPayload', () => {
   })
 
   it('collects known-unsupported extensions uniquely, first-seen order', () => {
-    const result = partitionDropPayload(['old.doc', 'x.pages', 'y.rtf', 'z.doc'])
+    const result = partitionDropPayload(['old.xlsb', 'x.pages', 'y.rtf', 'z.XLSB'])
     expect(result.supported).toEqual([])
-    expect(result.unsupportedExts).toEqual(['doc', 'pages', 'rtf'])
+    expect(result.unsupportedExts).toEqual(['xlsb', 'pages', 'rtf'])
+  })
+
+  it('opens everything the open route takes, Visio drawings included', () => {
+    const dropped = OPENABLE_EXTENSIONS.map((extension) => `/x/file.${extension}`)
+    expect(dropped).toEqual(expect.arrayContaining(['/x/file.vsdx', '/x/file.vsdm']))
+    expect(dropped.length).toBeGreaterThan(20)
+    for (const path of dropped) {
+      expect(partitionDropPayload([path]), path).toEqual({ supported: [path], unsupportedExts: [] })
+    }
+    expect(partitionDropPayload(['/x/FLOW.VSDX']).supported).toEqual(['/x/FLOW.VSDX'])
+  })
+
+  it('reports a legacy .vsd so the shell can say how to convert it', () => {
+    expect(partitionDropPayload(['/x/old.vsd', '/x/shapes.vssx'])).toEqual({
+      supported: [],
+      unsupportedExts: ['vsd'],
+    })
+  })
+
+  it('treats a dropped legacy .ppt as openable: Slides converts it', () => {
+    const result = partitionDropPayload(['/decks/legacy.ppt', 'show.pps'])
+    expect(result.supported).toEqual(['/decks/legacy.ppt'])
+    expect(result.unsupportedExts).toEqual(['pps'])
   })
 
   it('caps the number of openable files at 20', () => {
@@ -174,10 +199,10 @@ describe('installDropOpenBridge', () => {
     resetInstallFlag()
   }
 
-  it('registers exactly one dragover and one drop listener', () => {
+  it('registers one dragover, a capture drop, a capture paste, and the open drop', () => {
     const win = install()
     try {
-      expect(win.recorded.map((r) => r.type)).toEqual(['dragover', 'drop'])
+      expect(win.recorded.map((r) => r.type)).toEqual(['dragover', 'drop', 'paste', 'drop'])
     } finally {
       uninstall(win)
     }
@@ -187,7 +212,7 @@ describe('installDropOpenBridge', () => {
     const win = install()
     try {
       installDropOpenBridge()
-      expect(win.recorded.length).toBe(2)
+      expect(win.recorded.length).toBe(4)
     } finally {
       uninstall(win)
     }
@@ -241,14 +266,35 @@ describe('installDropOpenBridge', () => {
     }
   })
 
-  it('stays silent when the page already handled the drop', async () => {
+  it('forwards the tab id resolved from the drop target with the file paths', () => {
+    electronMocks.getPathForFile.mockReturnValue('/tmp/report.docx')
+    const win = fakeWindow()
+    const target = new EventTarget()
+    const getTargetTabId = vi.fn(() => 't1')
+    ;(globalThis as GlobalWithWindow).window = win
+    installDropOpenBridge(getTargetTabId)
+    try {
+      win.fire('drop', { ...fileDrag(['report.docx']), target })
+      expect(getTargetTabId).toHaveBeenCalledWith(target)
+      expect(electronMocks.send).toHaveBeenCalledWith(DROP_OPEN_CHANNEL, ['/tmp/report.docx'], 't1')
+    } finally {
+      uninstall(win)
+    }
+  })
+
+  it('records a page-claimed drop in the ledger but never opens it', async () => {
     electronMocks.getPathForFile.mockImplementation((f: { name: string }) => `/tmp/${f.name}`)
     const win = install()
     try {
       const ev = fileDrag(['report.docx'], true)
       win.fire('drop', ev)
       await Promise.resolve()
-      expect(electronMocks.send).not.toHaveBeenCalled()
+      // the capture-phase ledger record must not depend on where the drop
+      // landed; the open bridge stays out of the way
+      expect(electronMocks.send).toHaveBeenCalledWith(USER_FILE_PATHS_SEEN_CHANNEL, [
+        '/tmp/report.docx',
+      ])
+      expect(electronMocks.send).not.toHaveBeenCalledWith(DROP_OPEN_CHANNEL, expect.anything())
     } finally {
       uninstall(win)
     }
@@ -274,11 +320,32 @@ describe('installDropOpenBridge', () => {
     electronMocks.getPathForFile.mockImplementation((f: { name: string }) => `/tmp/${f.name}`)
     const win = install()
     try {
-      const ev = fileDrag(['legacy.doc'])
+      const ev = fileDrag(['legacy.vsd', 'flow.vsdx', 'photo.png'])
       win.fire('drop', ev)
       await vi.waitFor(() =>
-        expect(electronMocks.send).toHaveBeenCalledWith(DROP_OPEN_CHANNEL, ['/tmp/legacy.doc']),
+        expect(electronMocks.send).toHaveBeenCalledWith(DROP_OPEN_CHANNEL, [
+          '/tmp/legacy.vsd',
+          '/tmp/flow.vsdx',
+        ]),
       )
+    } finally {
+      uninstall(win)
+    }
+  })
+
+  it('records pasted OS files in the ledger without opening them', async () => {
+    electronMocks.getPathForFile.mockImplementation((f: { name: string }) => `/tmp/${f.name}`)
+    const win = install()
+    try {
+      win.fire('paste', {
+        clipboardData: { files: [{ name: 'report.docx' }, { name: 'photo.png' }] },
+      })
+      await Promise.resolve()
+      expect(electronMocks.send).toHaveBeenCalledWith(USER_FILE_PATHS_SEEN_CHANNEL, [
+        '/tmp/report.docx',
+        '/tmp/photo.png',
+      ])
+      expect(electronMocks.send).not.toHaveBeenCalledWith(DROP_OPEN_CHANNEL, expect.anything())
     } finally {
       uninstall(win)
     }

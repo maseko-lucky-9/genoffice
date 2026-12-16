@@ -21,9 +21,15 @@ import {
 } from '../../../slides/src/main/slides-main'
 import { pdfIsDirty, requestPdfClose } from '../../../pdf/src/main/pdf-main'
 import { markdownIsDirty, requestMarkdownClose } from '../../../markdown/src/main/markdown-main'
+import {
+  whiteboardIsDirty,
+  requestWhiteboardClose,
+} from '../../../whiteboard/src/main/whiteboard-main'
 import { htmlIsDirty, requestHtmlClose } from '../../../html/src/main/html-main'
+import { fileTitle } from './app-routing'
 import { canonicalPath } from './tab-manager'
 import type { DetachedTab } from './tab-manager'
+import { shellQuitTracker } from './window-close-guard'
 import type { OpenDocumentTab, TabKind } from '../shared/tabs-api'
 import {
   DOCK_BAND_SLACK,
@@ -118,6 +124,7 @@ const DEFAULT_SIZE: Record<string, { width: number; height: number }> = {
   pdf: { width: 1200, height: 900 },
   markdown: { width: 1200, height: 850 },
   html: { width: 1200, height: 850 },
+  whiteboard: { width: 1200, height: 850 },
 }
 
 /** where the pointer sits inside a freshly torn-off window's title bar */
@@ -155,9 +162,67 @@ export function findDetachedTabByPath(
 
 /** the detached window hosting this webContents (dialog parenting: fromWebContents
  *  cannot resolve a WebContentsView's host) */
+export function detachedFileForWebContents(wcId: number): string | undefined {
+  return detached.get(wcId)?.filePath
+}
+
+export function describeDetachedWebContents(
+  wcId: number,
+): { kind: TabKind; title: string; filePath?: string } | null {
+  const rec = detached.get(wcId)
+  if (!rec || rec.released || rec.window.isDestroyed()) return null
+  return {
+    kind: rec.kind,
+    title: rec.window.getTitle(),
+    ...(rec.filePath ? { filePath: rec.filePath } : {}),
+  }
+}
+
+export function closeDetachedForWebContents(wcId: number): boolean {
+  return closeDetachedWithoutPrompt(ID_PREFIX + wcId)
+}
+
 export function detachedWindowForWebContents(wcId: number): BrowserWindow | undefined {
   const rec = detached.get(wcId)
   return rec && !rec.window.isDestroyed() ? rec.window : undefined
+}
+
+export function detachedWindowsOf(kind: TabKind): BrowserWindow[] {
+  const out: BrowserWindow[] = []
+  for (const rec of detached.values())
+    if (rec.kind === kind && !rec.released && !rec.window.isDestroyed()) out.push(rec.window)
+  return out
+}
+
+/** the detached windows of a kind as window-switching sees them, oldest first */
+export function detachedTabsOf(kind: TabKind): { id: string; title: string; focused: boolean }[] {
+  const out: { id: string; title: string; focused: boolean }[] = []
+  for (const [wcId, rec] of detached) {
+    if (rec.kind !== kind || rec.released || rec.window.isDestroyed()) continue
+    out.push({
+      id: ID_PREFIX + wcId,
+      title: rec.window.getTitle(),
+      focused: rec.window.isFocused(),
+    })
+  }
+  return out
+}
+
+/** takes the documents out of every detached window of a kind, closing the windows, for the shell to make tabs of */
+export function releaseDetachedOf(kind: TabKind): DetachedTab[] {
+  const out: DetachedTab[] = []
+  for (const rec of [...detached.values()]) {
+    if (rec.kind !== kind || rec.released || rec.window.isDestroyed() || torn?.rec === rec) continue
+    out.push(releaseDetached(rec))
+  }
+  return out
+}
+
+let dockingHeldUntil = 0
+
+/** a window moved by the app must not dock when it lands under the pointer */
+export function holdDocking(ms = 1500): void {
+  dockingHeldUntil = Date.now() + ms
 }
 
 /** editor kind of the focused detached window, if a detached window has focus */
@@ -230,6 +295,8 @@ async function detachedIsDirty(rec: DetachedRecord): Promise<boolean> {
       return markdownIsDirty(wc.id)
     case 'html':
       return htmlIsDirty(wc.id)
+    case 'whiteboard':
+      return whiteboardIsDirty(wc.id)
     default:
       return false
   }
@@ -254,6 +321,8 @@ async function confirmDetachedClose(rec: DetachedRecord): Promise<boolean> {
       return requestMarkdownClose(wc, win)
     case 'html':
       return requestHtmlClose(wc, win)
+    case 'whiteboard':
+      return requestWhiteboardClose(wc, win)
     default:
       return true
   }
@@ -305,7 +374,7 @@ export function detachedRenameFile(
   for (const rec of detached.values()) {
     if (rec.filePath && canonicalPath(rec.filePath) === wanted) {
       rec.filePath = newPath
-      if (!rec.window.isDestroyed()) rec.window.setTitle(basename(newPath))
+      if (!rec.window.isDestroyed()) rec.window.setTitle(fileTitle(newPath))
       onChanged()
       return { kind: rec.kind, webContents: rec.view.webContents }
     }
@@ -366,7 +435,7 @@ function dockDetachedWindow(rec: DetachedRecord): void {
  * outside → clear both.
  */
 function trackDockHover(rec: DetachedRecord): void {
-  if (rec.released || !dockHost) return
+  if (rec.released || !dockHost || Date.now() < dockingHeldUntil) return
   const band = dockHost.band()
   const cursor = screen.getCursorScreenPoint()
   if (!band || !pointInRect(cursor.x, cursor.y, band)) {
@@ -534,22 +603,41 @@ export function createDetachedEditorWindow(options: {
   // a second close event while the prompt is open must not re-enter the
   // prompt (the same double-trigger the main window guards against)
   let promptInFlight = false
+  let holdingQuit = false
+  const vetoQuit = (): void => {
+    resetSheetsShuttingDown()
+    shellQuitTracker().reset()
+  }
   win.on('close', (event) => {
     if (closeConfirmed || rec.released) return
+    const quitTracker = shellQuitTracker()
+    // cancelling the close also cancels an in-flight app.quit(): the quit is
+    // held here and issued again once this window may close, or the app is
+    // left running with no window (macOS)
     event.preventDefault()
+    if (quitTracker.quitting() && !holdingQuit) {
+      holdingQuit = true
+      quitTracker.hold()
+    }
     if (promptInFlight) return
     promptInFlight = true
     void (async () => {
       try {
         // a denied close vetoes any quit that was in flight: the sheets close
         // guard must prompt again on later closes instead of silently proceeding
-        if (await confirmDetachedClose(rec)) tearDown()
-        else resetSheetsShuttingDown()
+        if (await confirmDetachedClose(rec)) {
+          tearDown()
+          if (quitTracker.quitting()) quitTracker.quit()
+        } else vetoQuit()
       } catch (err) {
         console.error('[shell] detached window close prompt failed:', err)
-        resetSheetsShuttingDown()
+        vetoQuit()
       } finally {
         promptInFlight = false
+        if (holdingQuit) {
+          holdingQuit = false
+          quitTracker.release()
+        }
       }
     })()
   })

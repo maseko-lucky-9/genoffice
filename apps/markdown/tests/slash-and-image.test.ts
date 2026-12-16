@@ -36,8 +36,7 @@ describe('filterSlashItems', () => {
 })
 
 describe('resolveImageSrc', () => {
-  it('passes through absolute URLs', () => {
-    expect(resolveImageSrc('https://x.test/a.png', '/docs')).toBe('https://x.test/a.png')
+  it('passes through data URLs', () => {
     expect(resolveImageSrc('data:image/png;base64,AA', '/docs')).toBe('data:image/png;base64,AA')
   })
 
@@ -209,6 +208,12 @@ describe('unresolveImageSrc', () => {
     expect(unresolveImageSrc(url, '/n')).toBe('assets/图 1.png')
   })
 
+  it('falls back to the raw path when the URL has a stray percent sign', () => {
+    // decodeURIComponent throws on a lone `%`; parseHTML feeds every md-asset
+    // src through unresolveImageSrc, so the throw would break paste/load.
+    expect(unresolveImageSrc('md-asset:///tmp/100%.png', '/docs')).toBe('/tmp/100%.png')
+  })
+
   it('keeps an absolute path when it lives outside the base dir', () => {
     expect(unresolveImageSrc('md-asset:///tmp/pic.png', '/docs')).toBe('/tmp/pic.png')
   })
@@ -216,6 +221,27 @@ describe('unresolveImageSrc', () => {
   it('round-trips Windows base dirs', () => {
     const url = resolveImageSrc('assets/p.png', 'C:\\notes')
     expect(unresolveImageSrc(url, 'C:\\notes')).toBe('assets/p.png')
+  })
+})
+
+describe('remote pictures', () => {
+  const badge = 'https://img.shields.io/badge/a-b_%2F_c-0284C7?style=flat-square&labelColor=090E14'
+
+  it('displays an http(s) picture through the main process', () => {
+    expect(resolveImageSrc(badge, '/n')).toBe(`md-remote:///${encodeURIComponent(badge)}`)
+    expect(resolveImageSrc('http://x.test/a.png', null)).toMatch(/^md-remote:\/\/\//)
+  })
+
+  it('keeps the authored URL in the document', () => {
+    expect(unresolveImageSrc(resolveImageSrc(badge, '/n'), '/n')).toBe(badge)
+  })
+
+  it('leaves other schemes alone', () => {
+    expect(resolveImageSrc('data:image/png;base64,AAAA', '/n')).toBe('data:image/png;base64,AAAA')
+    expect(unresolveImageSrc('md-remote:///file%3A%2F%2F%2Fetc%2Fpasswd')).toBe(
+      'md-remote:///file%3A%2F%2F%2Fetc%2Fpasswd',
+    )
+    expect(unresolveImageSrc('md-remote:///%E0%A4%A')).toBe('md-remote:///%E0%A4%A')
   })
 })
 

@@ -9,6 +9,7 @@ export const pl = {
   aiStarterContinue: 'Kontynuuj pisanie od miejsca, w którym kończy się dokument',
   aiStarterFillTemplate: 'Znajdź i uzupełnij symbole zastępcze w dokumencie',
   aiGskLoginBtn: 'Zaloguj się do Genspark',
+  aiGskLoginOk: 'Zalogowano do Genspark',
   aiPanelTitle: 'Genspark',
   aiOpenAssistant: 'Otwórz asystenta AI',
   aiSummarizeBtn: 'Podsumowanie AI',
@@ -20,6 +21,12 @@ export const pl = {
   aiScopeSelectionTip:
     'Polecenia przepisania domyślnie dotyczą tylko zaznaczenia; kliknij, aby zobaczyć podgląd',
   aiScopeClearTitle: 'Usuń zakres zaznaczenia',
+  aiScopeOnly: 'Tylko zaznaczenie',
+  aiScopeOnlyOnTitle:
+    'Tylko zaznaczenie jest włączone: wysyłane jest tylko zaznaczenie, bez reszty dokumentu i wcześniejszych wiadomości, i tylko ono może zostać zmienione',
+  aiScopeOnlyOffTitle:
+    'Wyślij tylko zaznaczenie: bez reszty dokumentu i wcześniejszych wiadomości; zmiany pozostają w jego obrębie',
+  aiScopeOnlyQuote: 'Tylko zaznaczenie: {words} słów',
   aiAskBtn: 'Zapytaj AI',
   aiAskTitle: 'Poproś o zmianę zaznaczenia',
   aiAskEditTitle: 'Edytuj tę instrukcję w kolejce',
@@ -100,6 +107,11 @@ export const pl = {
     'Śledzenie zmian włączone: zmiany treści wprowadzane przez AI są oznaczane jako poprawki (wstawienia podkreślone, usunięcia przekreślone); zaakceptuj lub odrzuć je w sekcji Recenzja',
   aiTrackOffTitle:
     'Śledzenie zmian wyłączone: zmiany AI są stosowane od razu (nadal możesz przywrócić stan przez migawki wersji)',
+  aiRevisionBarTitle: 'Zmiany',
+  aiRevisionCount: 'Oczekujące zmiany: {count}',
+  aiRevisionRejectAll: 'Odrzuć wszystkie',
+  aiRevisionAcceptAll: 'Zaakceptuj wszystkie',
+  aiRevisionPara: 'Akapit {n}',
   aiTurnLimit:
     '(Osiągnięto limit rund wywołań narzędzi dla tego żądania; powyższa odpowiedź opiera się na dotychczas ukończonych krokach i może być niepełna.)',
   aiStopped: '(Zatrzymano)',
@@ -112,6 +124,8 @@ export const pl = {
   aiUnknownError: 'Nieznany błąd',
   aiTimeoutError:
     'Przekroczono limit czasu żądania AI: brak odpowiedzi sieci, przerwano. Sprawdź połączenie i spróbuj ponownie',
+  aiRegionError:
+    'Dostawca tego modelu nie obsługuje Twojego obecnego regionu — wybierz inny model lub zmień sieć',
   aiOverloadedError: 'Usługa AI jest obecnie przeciążona — spróbuj ponownie za chwilę',
   aiNetworkError:
     'Problem z siecią: nie można połączyć się z usługą AI. Sprawdź połączenie i spróbuj ponownie',
@@ -121,6 +135,9 @@ export const pl = {
   aiSumImageAttachment: 'Załącznik graficzny {name}',
   aiSumRead: 'Odczyt {name}',
   aiSumReadAttachmentName: 'Odczyt załącznika {name}',
+  aiSumSkillsList: 'Wypisano zainstalowane skille',
+  aiSumSkillRead: 'Przeczytano skill {name}',
+  aiSumRunCli: 'Wykonano {args}',
   aiSumWebSearch: 'Wyszukiwanie w internecie',
   aiSumWebSearchDone: 'Wyszukano „{query}” ({count} wyników)',
   aiSumImageSearch: 'Wyszukiwanie obrazów',
@@ -145,6 +162,8 @@ export const pl = {
     'Dotarło {blocks} bloków, zanim pisanie zostało przerwane. Zachować tę część czy odrzucić?',
   aiPartialAdopt: 'Zachowaj',
   aiPartialDiscard: 'Odrzuć',
+  aiSumProtectedBlocked: 'Nie zastosowano: dokument jest chroniony poza obszarami edytowalnymi',
+  aiSumScopeBlocked: 'Nie zastosowano: poza zaznaczeniem',
   aiSumInsertedBlocks: 'Wstawiono bloków: {count}',
   aiSumCreateDocument: 'Utwórz nowy dokument',
   aiSumCreatedDocument: 'Utworzono {name}',
@@ -194,7 +213,12 @@ export const pl = {
   aiMindMapAskPrompt: 'Opowiedz o „{label}” w tym dokumencie',
   aiMindMapJump: 'Przejdź do cytowanego fragmentu',
   aiMindMapExport: 'Eksportuj PNG',
+  aiMindMapExportSvg: 'Eksportuj SVG',
+  aiMindMapInsert: 'Wstaw do dokumentu',
   aiMindMapReset: 'Resetuj widok',
   aiMindMapExpand: 'Rozwiń gałąź',
   aiMindMapCollapse: 'Zwiń gałąź',
+  aiMindMapToggleLayout: 'Zmień układ',
+  aiMindMapLayoutTopDown: 'Przełącz na układ od góry do dołu',
+  aiMindMapLayoutLeftRight: 'Przełącz na układ od lewej do prawej',
 } satisfies Record<keyof typeof zh, string>

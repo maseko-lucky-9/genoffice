@@ -19,6 +19,19 @@ describe('collectLaunchPaths', () => {
     ).toEqual(['/data/variants.tsv'])
   })
 
+  it('accepts the legacy Word .doc/.dot documents in either case', () => {
+    expect(
+      collectLaunchPaths(
+        ['GenOffice.app', '/tmp/legacy.doc', '/tmp/TEMPLATE.DOT'],
+        undefined,
+        () => true,
+      ),
+    ).toEqual(['/tmp/legacy.doc', '/tmp/TEMPLATE.DOT'])
+    expect(
+      collectLaunchPaths(['GenOffice.exe'], { launchPaths: ['/tmp/letter.Doc'] }, () => true),
+    ).toEqual(['/tmp/letter.Doc'])
+  })
+
   /**
    * A `.txt` or `.json` is now a document the text app opens, so dropping one
    * from argv (or from a second-instance payload, or from a Finder open-file)
@@ -44,6 +57,19 @@ describe('collectLaunchPaths', () => {
     expect(
       collectLaunchPaths(['GenOffice.exe'], { launchPaths: ['/notes.txt'] }, () => true),
     ).toEqual(['/notes.txt'])
+  })
+
+  it('accepts Visio drawings and passes a legacy .vsd on to be explained', () => {
+    expect(
+      collectLaunchPaths(
+        ['GenOffice.app', '/tmp/flow.vsdx', '/tmp/MACROS.VSDM'],
+        undefined,
+        () => true,
+      ),
+    ).toEqual(['/tmp/flow.vsdx', '/tmp/MACROS.VSDM'])
+    expect(collectLaunchPaths(['GenOffice.app', '/tmp/old.vsd'], undefined, () => true)).toEqual([
+      '/tmp/old.vsd',
+    ])
   })
 
   it('still drops a path nothing opens', () => {
@@ -79,5 +105,22 @@ describe('collectLaunchPaths', () => {
         (path) => path === 'legacy.rtf',
       ),
     ).toEqual(['legacy.rtf'])
+    // .doc is no longer unsupported: an existing one is collected through the
+    // docs route instead of the fallback
+    expect(
+      collectLaunchPaths(
+        ['GenOffice.exe', 'legacy.doc', 'unsupported.rtf'],
+        undefined,
+        (path) => path === 'legacy.doc' || path === 'unsupported.rtf',
+      ),
+    ).toEqual(['legacy.doc'])
+    // .ppt converts through the slides route since the legacy importer landed
+    expect(
+      collectLaunchPaths(
+        ['GenOffice.exe', 'legacy.ppt', 'unsupported.rtf'],
+        undefined,
+        (path) => path === 'legacy.ppt' || path === 'unsupported.rtf',
+      ),
+    ).toEqual(['legacy.ppt'])
   })
 })

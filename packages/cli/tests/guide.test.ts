@@ -93,15 +93,24 @@ describe('op catalogs', () => {
     const json = await run(['guide', 'docs', '--json'])
     expect(json.code).toBe(0)
     const detail = json.json().detail
-    expect(detail.groups.map((g: { name: string }) => g.name)).toEqual(['block', 'content'])
+    expect(detail.groups.map((g: { name: string }) => g.name)).toEqual([
+      'block',
+      'content',
+      'content-controls',
+      'package',
+    ])
     const byName = new Map(detail.ops.map((e: { op: string }) => [e.op, e]))
     expect(byName.get('findReplace')).toMatchObject({ group: 'block', target: 'optional' })
     expect((byName.get('findReplace') as { keys: string[] }).keys).toContain('replace')
     expect((byName.get('setFont') as { signature: string }).signature).not.toContain('"setFont"')
     expect(byName.get('set_header_footer')).toMatchObject({
       group: 'content',
-      signature: '{kind: header|footer, text, view?: default|first|even}',
+      signature: '{kind: header|footer, text, view?: default|first|even, section?: n}',
     })
+    expect(byName.get('wrap_content_control')).toMatchObject({ group: 'content-controls' })
+    expect(byName.get('unwrap_content_control')).toMatchObject({ group: 'content-controls' })
+    expect(byName.get('remove_parts')).toMatchObject({ group: 'package' })
+    expect((byName.get('remove_parts') as { signature: string }).signature).toContain('dataBinding')
     expect(
       (byName.get('insert_content') as { schema: any }).schema.properties.afterBlockIndex
         .description,
@@ -113,16 +122,32 @@ describe('op catalogs', () => {
     expect(text.stdout).toContain('insert_chart {kind: bar|line|pie')
     expect(text.stdout).toContain('Only these tags are allowed')
     expect(text.stdout).not.toContain('setFont')
+    const packageGuide = await run(['guide', 'docs', 'package'])
+    expect(packageGuide.stdout).toContain('remove_parts')
+    expect(packageGuide.stdout).toContain('customXml|webExtensions')
   })
 
   it('prints fingerprints for all domains', async () => {
     const fp = await run(['guide', '--fingerprint', '--json'])
     expect(fp.code).toBe(0)
     const { fingerprints } = fp.json().detail
-    expect(Object.keys(fingerprints)).toEqual(['slides', 'docs', 'sheets'])
+    expect(Object.keys(fingerprints)).toEqual(['slides', 'docs', 'sheets', 'whiteboard'])
     for (const v of Object.values(fingerprints)) expect(v).toMatch(/^[0-9a-f]{12}$/)
     const typo = await run(['guide', 'sheet', '--fingerprint', '--json'])
     expect(typo.code).toBe(1)
     expect(typo.json().error).toBe('invalid_argument')
+  })
+})
+
+describe('guide whiteboard --index', () => {
+  it('prints one signature line per op of the catalog and none of the guide prose', async () => {
+    const catalog = (await run(['guide', 'whiteboard', '--json'])).json().detail
+    const names: string[] = catalog.ops.map((entry: { op: string }) => entry.op)
+    const r = await run(['guide', 'whiteboard', '--index'])
+    expect(r.code).toBe(0)
+    const lines = r.stdout.trim().split('\n')
+    expect(lines.map((line) => line.split(' ')[0])).toEqual(names)
+    expect(lines.find((line) => line.startsWith('move '))).toBe('move {id, x, y | id, dx, dy}')
+    expect(r.stdout).not.toContain('Colors are')
   })
 })

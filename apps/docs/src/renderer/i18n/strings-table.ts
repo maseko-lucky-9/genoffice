@@ -8,11 +8,6 @@ const en = {
   ribbonTableFirstColumn: 'First Column',
   ribbonTableLastColumn: 'Last Column',
   ribbonTableBandedColumns: 'Banded Columns',
-  ribbonTablePresetGrid: 'Plain Grid',
-  ribbonTablePresetBlueHeader: 'Blue Header',
-  ribbonTablePresetBlueBanded: 'Blue Banded',
-  ribbonTablePresetGrayBanded: 'Gray Banded',
-  ribbonTablePresetGreenHeader: 'Green Header',
   ribbonAutoFit: 'AutoFit',
   ribbonAutoFitContents: 'AutoFit Contents',
   ribbonAutoFitWindow: 'AutoFit Window',
@@ -34,11 +29,6 @@ const ru: Record<keyof typeof en, string> = {
   ribbonTableFirstColumn: 'Первый столбец',
   ribbonTableLastColumn: 'Последний столбец',
   ribbonTableBandedColumns: 'Чередующиеся столбцы',
-  ribbonTablePresetGrid: 'Простая сетка',
-  ribbonTablePresetBlueHeader: 'Синий заголовок',
-  ribbonTablePresetBlueBanded: 'Синие полосы',
-  ribbonTablePresetGrayBanded: 'Серые полосы',
-  ribbonTablePresetGreenHeader: 'Зелёный заголовок',
   ribbonAutoFit: 'Автоподбор',
   ribbonAutoFitContents: 'Автоподбор по содержимому',
   ribbonAutoFitWindow: 'Автоподбор по ширине окна',
@@ -50,6 +40,27 @@ const ru: Record<keyof typeof en, string> = {
   ribbonVerticalPosition: 'Положение по вертикали',
   ribbonDistanceFromText: 'Расстояние от текста',
   ribbonCellMargins: 'Поля ячеек по умолчанию',
+}
+
+const hu: Record<keyof typeof en, string> = {
+  ribbonTableStyleOptions: 'Táblázatstílus-beállítások',
+  ribbonTableFirstRow: 'Fejlécsor',
+  ribbonTableLastRow: 'Összegsor',
+  ribbonTableBandedRows: 'Sávos sorok',
+  ribbonTableFirstColumn: 'Első oszlop',
+  ribbonTableLastColumn: 'Utolsó oszlop',
+  ribbonTableBandedColumns: 'Sávos oszlopok',
+  ribbonAutoFit: 'Automatikus illesztés',
+  ribbonAutoFitContents: 'Tartalomhoz igazítás',
+  ribbonAutoFitWindow: 'Ablakhoz igazítás',
+  ribbonFixedColumnWidth: 'Rögzített oszlopszélesség',
+  ribbonRepeatHeaderRows: 'Fejlécsorok ismétlése',
+  ribbonTableProperties: 'Táblázat tulajdonságai',
+  ribbonTableData: 'Táblázat',
+  ribbonHorizontalPosition: 'Vízszintes pozíció',
+  ribbonVerticalPosition: 'Függőleges pozíció',
+  ribbonDistanceFromText: 'Távolság a szövegtől',
+  ribbonCellMargins: 'Alapértelmezett cellamargók',
 }
 
 /**
@@ -79,4 +90,6 @@ export const tableStrings = defineStrings({
   hi: en,
   'zh-TW': en,
   vi: en,
+  tr: en,
+  hu,
 })

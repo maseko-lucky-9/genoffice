@@ -1,8 +1,30 @@
 import type { NoteInfo } from '@genoffice/docx-engine'
 import { noteMarkText } from '../note-format'
+import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { useI18n } from '../i18n/locale'
+import { docHyphenationSig, onDocHyphenationChange } from '../editor/hyphenation'
+import {
+  STATIC_HYPH_CLASS,
+  enforceStaticLineRules,
+  hyphenPieces,
+} from '../editor/hyphenation-static'
+import { HyphenatedText } from './HyphenatedText'
+import { noteIsRtl } from '../editor/note-dom'
+
+/** the text ahead of a number the file puts inside the note ("(" of "(1)"), else null */
+function textBeforeInlineMark(note: NoteInfo): string | null {
+  const runs = note.richParas?.[0]
+  const at = runs?.findIndex((run) => run.refMark) ?? -1
+  if (!runs || at < 0) return null
+  const lead = runs
+    .slice(0, at)
+    .map((run) => run.text)
+    .join('')
+  return note.text.startsWith(lead) ? lead : null
+}
 
 function NoteRow({
+  kind,
   marker,
   note,
   editTip,
@@ -10,6 +32,7 @@ function NoteRow({
   onEdit,
   onDelete,
 }: {
+  kind: 'footnote' | 'endnote'
   marker: string
   note: NoteInfo
   editTip: string
@@ -17,10 +40,32 @@ function NoteRow({
   onEdit: (id: string) => void
   onDelete: (id: string) => void
 }) {
+  const hyphenation = useSyncExternalStore(onDocHyphenationChange, docHyphenationSig)
+  const lead = note.noRefMark ? null : textBeforeInlineMark(note)
+  const body = lead === null ? note.text : note.text.slice(lead.length)
+  const pieces = hyphenPieces([body])
+  const rowRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (hyphenation && rowRef.current) enforceStaticLineRules(rowRef.current)
+  }, [hyphenation, note.text])
   return (
-    <div className="page-note">
-      {!note.noRefMark && <sup>{marker}</sup>}
-      <span className="page-note-text">{note.text}</span>
+    <div
+      ref={rowRef}
+      className={hyphenation ? `page-note ${STATIC_HYPH_CLASS}` : 'page-note'}
+      data-note-row={kind}
+      data-note-id={note.id}
+      dir={noteIsRtl(note) ? 'rtl' : undefined}
+    >
+      {!note.noRefMark && lead === null && <sup>{marker}</sup>}
+      <span className="page-note-text">
+        {lead !== null && (
+          <>
+            {lead}
+            <sup className="page-note-inline-mark">{marker}</sup>
+          </>
+        )}
+        {pieces ? <HyphenatedText pieces={pieces[0]} /> : body}
+      </span>
       <button
         className="page-note-btn"
         data-tip={editTip}
@@ -46,6 +91,7 @@ export function PageFootnotes({
   notes,
   skipIds,
   numberOf,
+  fmtOf,
   onEdit,
   onDelete,
 }: {
@@ -53,6 +99,8 @@ export function PageFootnotes({
   skipIds: ReadonlySet<string>
   /** display number of a note (document reference order); default = list position */
   numberOf?: (note: NoteInfo, index: number) => number
+  /** w:numFmt of a note's section */
+  fmtOf?: (note: NoteInfo) => string | undefined
   onEdit: (id: string) => void
   onDelete: (id: string) => void
 }) {
@@ -64,7 +112,12 @@ export function PageFootnotes({
       {shown.map((n) => (
         <NoteRow
           key={`f${n.id}`}
-          marker={noteMarkText('footnote', numberOf?.(n, notes.indexOf(n)) ?? notes.indexOf(n) + 1)}
+          kind="footnote"
+          marker={noteMarkText(
+            'footnote',
+            numberOf?.(n, notes.indexOf(n)) ?? notes.indexOf(n) + 1,
+            fmtOf?.(n),
+          )}
           note={n}
           editTip={t('appEditFootnote')}
           deleteTip={t('appDeleteFootnote')}
@@ -86,6 +139,7 @@ export function PageEndnotes({
   notes,
   top,
   numberOf,
+  fmtOf,
   onEdit,
   onDelete,
 }: {
@@ -93,6 +147,7 @@ export function PageEndnotes({
   /** flow-end anchor (layout px from the page-wrap top); null = not measured yet */
   top: number | null
   numberOf?: (note: NoteInfo, index: number) => number
+  fmtOf?: (note: NoteInfo) => string | undefined
   onEdit: (id: string) => void
   onDelete: (id: string) => void
 }) {
@@ -106,7 +161,8 @@ export function PageEndnotes({
       {notes.map((n, i) => (
         <NoteRow
           key={`e${n.id}`}
-          marker={noteMarkText('endnote', numberOf?.(n, i) ?? i + 1)}
+          kind="endnote"
+          marker={noteMarkText('endnote', numberOf?.(n, i) ?? i + 1, fmtOf?.(n))}
           note={n}
           editTip={t('appEditEndnote')}
           deleteTip={t('appDeleteEndnote')}

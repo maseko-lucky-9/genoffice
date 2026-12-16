@@ -9,6 +9,7 @@ export const vi = {
   aiStarterContinue: 'Viết tiếp từ nội dung hiện tại của tài liệu',
   aiStarterFillTemplate: 'Tìm và điền vào các vị trí giữ chỗ trong tài liệu này',
   aiGskLoginBtn: 'Đăng nhập vào Genspark',
+  aiGskLoginOk: 'Đã đăng nhập Genspark',
   aiPanelTitle: 'Genspark',
   aiOpenAssistant: 'Mở trợ lý AI',
   aiSummarizeBtn: 'AI Tóm tắt',
@@ -19,6 +20,12 @@ export const vi = {
   aiScopeSelection: 'Đã chọn: {words} từ',
   aiScopeSelectionTip: 'Các yêu cầu viết lại mặc định áp dụng cho phần đã chọn; nhấp để xem trước',
   aiScopeClearTitle: 'Xóa phạm vi đã chọn',
+  aiScopeOnly: 'Chỉ vùng chọn',
+  aiScopeOnlyOnTitle:
+    'Đang bật Chỉ vùng chọn: chỉ gửi vùng chọn, không gửi phần còn lại của tài liệu hay các tin nhắn trước, và chỉ vùng chọn được thay đổi',
+  aiScopeOnlyOffTitle:
+    'Chỉ gửi vùng chọn: không gửi phần còn lại của tài liệu hay các tin nhắn trước, và thay đổi nằm trong vùng chọn',
+  aiScopeOnlyQuote: 'Chỉ vùng chọn: {words} từ',
   aiAskBtn: 'Hỏi AI',
   aiAskTitle: 'Hỏi AI về phần đã chọn',
   aiAskEditTitle: 'Chỉnh sửa yêu cầu đang chờ này',
@@ -99,6 +106,11 @@ export const vi = {
     'Bật theo dõi thay đổi: Các nội dung AI chỉnh sửa được đánh dấu là bản sửa đổi (chèn có gạch chân, xóa có gạch ngang); chấp nhận hoặc từ chối trong mục Xem lại',
   aiTrackOffTitle:
     'Tắt theo dõi thay đổi: Các chỉnh sửa của AI được áp dụng ngay lập tức (bạn vẫn có thể khôi phục qua bản chụp nhanh)',
+  aiRevisionBarTitle: 'Sửa đổi',
+  aiRevisionCount: '{count} thay đổi đang chờ',
+  aiRevisionRejectAll: 'Từ chối tất cả',
+  aiRevisionAcceptAll: 'Chấp nhận tất cả',
+  aiRevisionPara: 'Đoạn {n}',
   aiTurnLimit:
     'Tác vụ này đã tạm dừng trước khi hoàn tất tất cả các bước. Các chỉnh sửa đã hoàn thành được giữ nguyên; chọn Tiếp tục để hoàn thành công việc còn lại.',
   aiStopped: '(Đã dừng)',
@@ -111,6 +123,8 @@ export const vi = {
   aiUnknownError: 'Lỗi không xác định',
   aiTimeoutError:
     'Yêu cầu AI đã hết thời gian chờ: mạng không phản hồi nên quá trình xử lý đã dừng. Kiểm tra kết nối của bạn và thử lại',
+  aiRegionError:
+    'Nhà cung cấp của mô hình này không phục vụ khu vực hiện tại của bạn — hãy chọn mô hình khác hoặc đổi mạng',
   aiOverloadedError: 'Dịch vụ AI hiện đang bận — vui lòng thử lại sau giây lát',
   aiNetworkError:
     'Sự cố mạng: không thể kết nối tới dịch vụ AI. Kiểm tra kết nối của bạn và thử lại',
@@ -120,6 +134,9 @@ export const vi = {
   aiSumImageAttachment: 'Hình ảnh đính kèm {name}',
   aiSumRead: 'Đọc {name}',
   aiSumReadAttachmentName: 'Đọc tệp đính kèm {name}',
+  aiSumSkillsList: 'Đã liệt kê skill đã cài',
+  aiSumSkillRead: 'Đã đọc skill {name}',
+  aiSumRunCli: 'Đã chạy {args}',
   aiSumWebSearch: 'Tìm kiếm trên web',
   aiSumWebSearchDone: 'Đã tìm kiếm "{query}" ({count} kết quả)',
   aiSumImageSearch: 'Tìm kiếm hình ảnh',
@@ -144,6 +161,8 @@ export const vi = {
     'Đã nhận được {blocks} khối trước khi quá trình viết dừng lại. Giữ lại phần này hay hủy bỏ?',
   aiPartialAdopt: 'Giữ lại',
   aiPartialDiscard: 'Hủy bỏ',
+  aiSumProtectedBlocked: 'Chưa áp dụng: tài liệu được bảo vệ ngoài các vùng có thể chỉnh sửa',
+  aiSumScopeBlocked: 'Không áp dụng: nằm ngoài vùng chọn',
   aiSumInsertedBlocks: 'Đã chèn {count} khối',
   aiSumCreateDocument: 'Tạo tài liệu mới',
   aiSumCreatedDocument: 'Đã tạo {name}',
@@ -192,7 +211,12 @@ export const vi = {
   aiMindMapAskPrompt: 'Hãy giới thiệu về "{label}" trong tài liệu này',
   aiMindMapJump: 'Đến đoạn được trích dẫn',
   aiMindMapExport: 'Xuất PNG',
+  aiMindMapExportSvg: 'Xuất SVG',
+  aiMindMapInsert: 'Chèn vào tài liệu',
   aiMindMapReset: 'Đặt lại khung nhìn',
   aiMindMapExpand: 'Mở rộng nhánh',
   aiMindMapCollapse: 'Thu gọn nhánh',
+  aiMindMapToggleLayout: 'Đổi bố cục',
+  aiMindMapLayoutTopDown: 'Chuyển sang bố cục từ trên xuống dưới',
+  aiMindMapLayoutLeftRight: 'Chuyển sang bố cục từ trái sang phải',
 } satisfies Record<keyof typeof zh, string>

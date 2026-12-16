@@ -1,9 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  EQUATION_BODY_PR,
   EQUATION_BOX_PX,
-  EQUATION_FONT_FAMILY,
-  EQUATION_FONT_PT,
   equationInsertFrame,
   graphicFrameInsertFrame,
   summaryZoomLayout,
@@ -53,11 +50,8 @@ function expectPt(
 }
 
 describe('insert default frames (PowerPoint for Mac measurements)', () => {
-  it('equation: a 1 in square centered, Cambria Math italic 18 pt, wrap="none" + spAutoFit', () => {
+  it('equation: asked for in a 1 in square centered (the box is then fitted to the equation)', () => {
     expect(EQUATION_BOX_PX).toBe(96)
-    expect(EQUATION_FONT_PT).toBe(18)
-    expect(EQUATION_FONT_FAMILY).toBe('Cambria Math')
-    expect(EQUATION_BODY_PR).toEqual({ wrap: 'none', autoFit: 'resize' })
     expectPt(wide, equationInsertFrame(wide), [444, 234, 72, 72])
     expectPt(standard, equationInsertFrame(standard), [324, 234, 72, 72])
   })
@@ -140,6 +134,7 @@ describe('insert default frames (PowerPoint for Mac measurements)', () => {
 describe('insert actions use the measured frames', () => {
   const api = {
     addElement: vi.fn(),
+    insertEquation: vi.fn(),
     addChart: vi.fn(),
     addSmartArt: vi.fn(),
     addImageBytes: vi.fn(),
@@ -171,16 +166,17 @@ describe('insert actions use the measured frames', () => {
     text: { lines: [{ runs: [{ text: '\u2022', isBullet: true }, { text }] }] },
   })
   const slides = [
-    { ...wide, id: 'a', nodes: [] },
-    { ...wide, id: 'b', nodes: [titled('Agenda')] },
-    { ...wide, id: 'c', nodes: [] },
-    { ...wide, id: 'd', nodes: [] },
+    { ...wide, id: 'a', partPath: 'a', nodes: [] },
+    { ...wide, id: 'b', partPath: 'b', nodes: [titled('Agenda')] },
+    { ...wide, id: 'c', partPath: 'c', nodes: [] },
+    { ...wide, id: 'd', partPath: 'd', nodes: [] },
   ]
   const layouts = [
     { path: 'L1', name: 'Title Slide', layoutType: 'title', placeholders: [] },
     { path: 'L2', name: 'Title and Content', layoutType: 'obj', placeholders: [] },
   ]
   const ctx = {
+    editingActiveRef: { current: false },
     slide: slides[0],
     slides,
     images: new Map(),
@@ -204,6 +200,7 @@ describe('insert actions use the measured frames', () => {
     ;(window as unknown as { slidesApi: unknown }).slidesApi = api
     const result = { slide: slides[0], sourceId: 'sp9' }
     api.addElement.mockResolvedValue(result)
+    api.insertEquation.mockResolvedValue(result)
     api.addChart.mockResolvedValue(result)
     api.addSmartArt.mockResolvedValue(result)
     api.addImageBytes.mockResolvedValue(result)
@@ -217,24 +214,19 @@ describe('insert actions use the measured frames', () => {
     vi.mocked(renderSlidesToPngBase64).mockResolvedValue(['UE5H'])
   })
 
-  it('insertEquation drops the auto-fit square and opens it for editing', async () => {
-    await insertEquation(ctx, 'E = mc²')
+  it('insertEquation asks for the equation in a box centred on the slide and selects it', async () => {
+    await insertEquation(ctx, 'E=mc^2')
     expect(setEqDialogOpen).toHaveBeenCalledWith(false)
-    expect(api.addElement).toHaveBeenCalledWith({
+    expect(api.insertEquation).toHaveBeenCalledWith({
       slideIndex: 0,
-      kind: 'textbox',
+      latex: 'E=mc^2',
       xPx: 592,
       yPx: 312,
       wPx: 96,
       hPx: 96,
       fitWidthPx: 1280,
-      bodyPr: { wrap: 'none', autoFit: 'resize' },
-      paragraphs: [
-        { runs: [{ text: 'E = mc²', fontSize: 18, italic: true, fontFamily: 'Cambria Math' }] },
-      ],
     })
     expect(setSelectedIds).toHaveBeenCalledWith(['sp9'])
-    expect(setEditing).toHaveBeenCalledWith({ sourceId: 'sp9' })
   })
 
   it('insertChart and insertSmartArt share the 2/3-width 3:2 frame', async () => {
@@ -358,11 +350,16 @@ describe('insert actions use the measured frames', () => {
     const fresh = {
       ...wide,
       id: 'new',
+      partPath: 'new',
       nodes: [{ ...body, placeholder: 'title', sourceId: 'ph1' }, body],
     }
     const cleared = { ...fresh, nodes: [fresh.nodes[0]] }
     const after = [slides[0], fresh, slides[1], slides[2], slides[3]]
-    api.addSlideWithLayout.mockResolvedValue({ slides: after, index: 1 })
+    api.addSlideWithLayout.mockResolvedValue({
+      slides: [fresh],
+      order: after.map((s) => s!.partPath),
+      index: 1,
+    })
     api.deleteElement.mockResolvedValue(cleared)
     vi.mocked(renderSlidesToPngBase64).mockResolvedValue(['P1', 'P2'])
     let n = 0
@@ -459,15 +456,17 @@ describe('insert actions use the measured frames', () => {
   })
 
   it('insertSummaryZoom with slide 1 (a section head) chosen lands at 0 without splitting or emptying sections', async () => {
-    const fresh = { ...wide, id: 'new', nodes: [] }
+    const fresh = { ...wide, id: 'new', partPath: 'new', nodes: [] }
     api.addSlideWithLayout.mockResolvedValue({
-      slides: [slides[0], fresh, slides[1], slides[2], slides[3]],
+      slides: [fresh],
+      order: ['a', 'new', 'b', 'c', 'd'],
       index: 1,
     })
     const moved = [fresh, slides[0], slides[1], slides[2], slides[3]]
     // What the engine really reports after the move: the summary slide folded into Intro
     api.moveSlide.mockResolvedValue({
-      slides: moved,
+      order: moved.map((s) => s.partPath),
+      slides: [],
       sections: [
         { id: '{A}', name: 'Intro', slideIndices: [0, 1, 2] },
         { id: '{B}', name: 'Body', slideIndices: [3, 4] },
@@ -503,9 +502,10 @@ describe('insert actions use the measured frames', () => {
   })
 
   it('insertSummaryZoom with a mid-deck first pick keeps the surrounding sections intact', async () => {
-    const fresh = { ...wide, id: 'new', nodes: [] }
+    const fresh = { ...wide, id: 'new', partPath: 'new', nodes: [] }
     api.addSlideWithLayout.mockResolvedValue({
-      slides: [slides[0], fresh, slides[1], slides[2], slides[3]],
+      slides: [fresh],
+      order: ['a', 'new', 'b', 'c', 'd'],
       index: 1,
     })
     api.addImageBytes.mockResolvedValue({ slide: fresh, sourceId: 'sp1' })

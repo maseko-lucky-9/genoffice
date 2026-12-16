@@ -25,8 +25,13 @@ export type AiProviderId =
   | 'opper'
   | 'cheaperinference'
   | 'atlascloud'
+  | 'runcrate'
+  | 'cloudgpu'
+  | 'siliconflow'
+  | 'ppio'
   | 'opencode-zen'
   | 'opencode-go'
+  | 'commandcode'
   | 'custom'
 
 /** Genspark account status (gsk login state; the sole auth source for AI features) */
@@ -44,6 +49,9 @@ export interface AiProviderConfig {
   cliPath?: string | undefined
   /** the declarative profile of the active user-hosted endpoint (custom only) */
   profile?: AiCustomProfile | undefined
+  /** per-model thinking-effort picks (model id → level, see thinking-effort.ts);
+   *  absent or a level the model's family does not list = the vendor default */
+  thinking?: Record<string, string> | undefined
 }
 
 /**
@@ -138,6 +146,13 @@ export interface AiCustomEndpoint extends AiCustomProfile {
   model: string
   /** ids the server advertised on the last `/models` probe, so the composer chip can list them offline */
   models?: string[] | undefined
+  /**
+   * per-model thinking-effort picks (model id → level, see thinking-effort.ts).
+   * The endpoint record carries its own copy so the settings pane's pick
+   * survives normalization and reaches `providers.custom` through the slot
+   * mirror; absent = the vendor default.
+   */
+  thinking?: Record<string, string> | undefined
 }
 
 /** Live picker data returned by Codex app-server's model/list method. */
@@ -161,6 +176,8 @@ export interface AiProviderMeta {
   keyPlaceholder: string
   needsBaseUrl?: boolean
   needsCliPath?: boolean
+  /** the settings page refreshes `models` from the vendor's own /models route; the shipped list is the offline fallback */
+  liveModels?: boolean
 }
 
 /** Image generation / media analysis backends (separate from the chat provider) */
@@ -174,10 +191,14 @@ export type AiMediaProviderId =
   | 'qwen'
   | 'minimax'
   | 'deepseek'
+  | 'stability'
+  | 'bfl'
+  | 'microsoft'
   | 'custom'
 
 /** wire shape of the image endpoint */
-export type AiImageProtocol = 'openai-images' | 'gemini' | 'dashscope' | 'minimax'
+export type AiImageProtocol =
+  'openai-images' | 'gemini' | 'dashscope' | 'minimax' | 'stability' | 'bfl' | 'mai'
 /** wire shape of the understanding endpoint */
 export type AiAnalysisProtocol = 'openai-chat' | 'gemini'
 
@@ -224,9 +245,17 @@ export interface AiMediaSettings {
   provider?: AiMediaProviderId | undefined
 }
 
-/** web/image search backends; Parallel supports both a user key and free keyless search */
+/** web/image search backends; Parallel and Keenable take a user key or run free and keyless */
 export type AiSearchProviderId =
-  'genspark' | 'serper' | 'serply' | 'tavily' | 'parallel' | 'exa' | 'firecrawl'
+  | 'genspark'
+  | 'serper'
+  | 'serply'
+  | 'searchapi'
+  | 'tavily'
+  | 'parallel'
+  | 'exa'
+  | 'firecrawl'
+  | 'keenable'
 
 export interface AiSearchProviderMeta {
   id: AiSearchProviderId
@@ -309,6 +338,10 @@ export interface AiStreamRequest {
 export interface AiTokenUsage {
   inputTokens?: number
   outputTokens?: number
+  /** share of inputTokens served from the provider's prompt cache */
+  cacheReadTokens?: number
+  /** share of inputTokens written to the prompt cache this turn (Anthropic bills it at a premium) */
+  cacheWriteTokens?: number
 }
 
 export interface AiStreamChunk {
@@ -320,8 +353,8 @@ export interface AiStreamChunk {
   /** complete parsed tool call (emitted once its arguments finish streaming) */
   toolCall?: AgentToolCall
   error?: string
-  /** machine-readable error cause ('timeout', exhausted 'credits', 'network' connectivity failure, 'overloaded' capacity/rate limit); lets the renderer localize the message */
-  errorCode?: 'timeout' | 'credits' | 'network' | 'overloaded'
+  /** machine-readable error cause ('timeout', exhausted 'credits', 'network' connectivity failure, 'overloaded' capacity/rate limit, 'region' vendor refuses the request origin); lets the renderer localize the message */
+  errorCode?: 'timeout' | 'credits' | 'network' | 'overloaded' | 'region'
   /** normalized stop reason carried on 'done' ('max_tokens' = output cut off by the token limit) */
   stopReason?: string
   /** tokens the provider billed for this turn, carried on 'usage' (always sent before 'done') */

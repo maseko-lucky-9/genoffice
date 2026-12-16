@@ -14,8 +14,18 @@
  *     (ja/ko/traditional-zh/serif/mono) with fonts guaranteed on this platform -> if all miss,
  *     return undefined (callers use heuristic metrics).
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  writeFileSync,
+} from 'node:fs'
+import { basename, join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import * as opentype from 'opentype.js'
@@ -23,7 +33,9 @@ import type { EmbeddedFontFace } from '@genoffice/pptx-engine'
 import {
   OpentypeMetrics,
   HeuristicMetrics,
+  isWideChar,
   type FontMetricsProvider,
+  type GlyphOutline,
   type OpentypeFontLike,
   type RunStyle,
 } from '@genoffice/pptx-render'
@@ -119,7 +131,15 @@ function fontDirs(): string[] {
     case 'win32':
       return ['C:\\Windows\\Fonts', join(homedir(), 'AppData/Local/Microsoft/Windows/Fonts')]
     default:
-      return ['/usr/share/fonts', '/usr/local/share/fonts', join(homedir(), '.fonts')]
+      return [
+        '/usr/share/fonts',
+        '/usr/local/share/fonts',
+        // fontconfig's per-user XDG dir: where desktop "install for this user" lands. Skipping
+        // it makes those families invisible to metrics while Chromium (fontconfig) still draws
+        // them, so a run following Latin text starts too early and CJK glyphs overlap.
+        join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'fonts'),
+        join(homedir(), '.fonts'),
+      ]
   }
 }
 
@@ -137,24 +157,49 @@ function officeFontDirs(): string[] {
   )
 }
 
-const APPLE_FONT_ASSET_ROOT = '/System/Library/AssetsV2/com_apple_MobileAsset_Font7'
+const APPLE_ASSETS_V2 = '/System/Library/AssetsV2'
 const APPLE_FONT_SUBSETS =
   '/System/Library/PrivateFrameworks/FontServices.framework/Versions/A/Resources/Fonts/Subsets'
+
+/**
+ * Font asset catalogs under AssetsV2 (downloaded and OS-preinstalled), newest catalog
+ * version first. The version suffix moves with macOS releases (macOS 26 downloads into
+ * com_apple_MobileAsset_Font8 and leaves Font7 empty), so a hardcoded catalog silently
+ * drops every downloadable face back to its stub subset.
+ */
+export function appleFontAssetRoots(assetsV2: string = APPLE_ASSETS_V2): string[] {
+  const roots: Array<{ path: string; ver: number }> = []
+  for (const base of [assetsV2, join(assetsV2, 'PreinstalledAssetsV2/InstallWithOs')]) {
+    try {
+      for (const d of readdirSync(base)) {
+        const m = /^com_apple_MobileAsset_Font(\d+)$/.exec(d)
+        if (m) roots.push({ path: join(base, d), ver: Number(m[1]) })
+      }
+    } catch {
+      /* base absent */
+    }
+  }
+  // Newer catalogs first; at equal version the user-downloaded root beats the preinstalled one
+  return roots.sort((a, b) => b.ver - a.ver).map((r) => r.path)
+}
 
 /**
  * macOS on-demand font assets (CoreText downloadable fonts, e.g. NanumGothic): PowerPoint
  * renders with them but Chromium cannot resolve them by name — same private treatment as
  * Office DFonts. Materialized full downloads (AssetsV2) take precedence over the built-in
- * stub subsets; both are read-only system paths and simply absent on other platforms.
+ * stub subsets: a stub carries only the glyphs that spell its own name (NanumGothic's maps
+ * ~45 code points), so text measured against it falls to heuristic widths and draws in
+ * fallback fonts. Both are read-only system paths and simply absent on other platforms.
  */
 function appleFontAssetDirs(): string[] {
   if (process.platform !== 'darwin') return []
   const dirs: string[] = []
-  try {
-    for (const d of readdirSync(APPLE_FONT_ASSET_ROOT))
-      dirs.push(join(APPLE_FONT_ASSET_ROOT, d, 'AssetData'))
-  } catch {
-    /* asset root absent */
+  for (const root of appleFontAssetRoots()) {
+    try {
+      for (const d of readdirSync(root)) dirs.push(join(root, d, 'AssetData'))
+    } catch {
+      /* asset root unreadable */
+    }
   }
   dirs.push(APPLE_FONT_SUBSETS)
   return dirs
@@ -183,6 +228,13 @@ function norm(s: string): string {
     .replace(/[\s\-_]/g, '')
 }
 
+/** Index key of a scanned font file; the scan returns paths relative to its root, the key is the file name alone */
+export function fontFileKey(relPath: string): string | null {
+  const m = /^(.+)\.(ttf|otf|ttc|otc)$/i.exec(basename(relPath))
+  // Strip the variable-font axis suffix: NotoSansSC[wght].ttf -> notosanssc
+  return m ? norm(m[1]!.replace(/\[[^\]]*\]$/, '')) : null
+}
+
 // Japanese fonts: Windows families/filenames and macOS Hiragino serve as each other's fallback
 const YU_GOTHIC = ['YuGothM', 'YuGothB', 'YuGothR', 'YuGothic']
 const YU_MINCHO = ['YuMin', 'YuMinDB', 'YuMincho']
@@ -193,6 +245,7 @@ const MS_MINCHO = ['MSMincho']
 // by weight; the full name with W3 is the fallback (index key = normalized filename)
 const HIRAGINO_SANS = ['ヒラギノ角ゴシック', 'ヒラギノ角ゴシック W3']
 const HIRAGINO_MINCHO = ['ヒラギノ明朝 ProN']
+const SCRIPT_FALLBACK_KEYS = new Set([...HIRAGINO_SANS, ...HIRAGINO_MINCHO].map((f) => norm(f)))
 
 /** Common font-name aliases (localized name <-> English family <-> actual filename); keys match via norm. */
 const ALIASES: Record<string, string[]> = {
@@ -204,6 +257,22 @@ const ALIASES: Record<string, string[]> = {
   'microsoft yahei': ['MSYH', '微软雅黑'],
   楷体: ['KaiTi', 'Kaiti SC'],
   仿宋: ['FangSong', 'STFangsong'],
+  // Legacy GB2312-suffixed Windows names are the same faces
+  kaiti_gb2312: ['KaiTi', 'Kaiti SC'],
+  fangsong_gb2312: ['FangSong', 'STFangsong'],
+  // SinoType (ST*) families: macOS ships them as STxxx faces inside Kaiti/Songti/Xingkai.ttc
+  // (index keys are filenames); the missing ones would otherwise substitute to Calibri
+  '\u534e\u6587\u6977\u4f53': ['STKaiti', 'Kaiti', 'Kaiti SC'],
+  stkaiti: ['Kaiti', 'Kaiti SC'],
+  '\u534e\u6587\u5b8b\u4f53': ['STSong', 'Songti', 'Songti SC'],
+  stsong: ['Songti', 'Songti SC'],
+  '\u534e\u6587\u4e2d\u5b8b': ['STZhongsong', 'STSong', 'Songti'],
+  stzhongsong: ['STSong', 'Songti'],
+  '\u534e\u6587\u884c\u6977': ['STXingkai', 'Xingkai', 'Xingkai SC'],
+  stxingkai: ['Xingkai', 'Xingkai SC'],
+  '\u534e\u6587\u4eff\u5b8b': ['STFangsong', 'FangSong'],
+  '\u534e\u6587\u9ed1\u4f53': ['STHeiti', 'SimHei'],
+  '\u534e\u6587\u7ec6\u9ed1': ['STXihei', 'STHeiti'],
   helvetica: ['Arial'],
   'helvetica neue': ['Arial'],
   'arial rounded mt bold': ['Arial Rounded Bold'],
@@ -279,6 +348,16 @@ const ALIASES: Record<string, string[]> = {
 const ALIAS_MAP = new Map(Object.entries(ALIASES).map(([k, v]) => [norm(k), v]))
 const aliasesOf = (family: string): string[] => ALIAS_MAP.get(norm(family)) ?? []
 
+// "X Variable" / "X VF" is the variable-font packaging of static "X" (same outlines and
+// advances); whichever one is installed stands in for the other before script substitution
+const VARIABLE_SUFFIX_RE = /\s+(?:variable|vf)$/i
+function variableTwinsOf(family: string): string[] {
+  const f = family.trim()
+  const m = VARIABLE_SUFFIX_RE.exec(f)
+  if (m) return [f.slice(0, m.index).trim()].filter(Boolean)
+  return [`${f} Variable`, `${f} VF`]
+}
+
 /**
  * Substitution for missing fonts (aligned with PowerPoint's font substitution): first classify
  * script by family name (ja/ko/traditional-zh) and substitute a same-script font guaranteed on
@@ -291,6 +370,7 @@ const aliasesOf = (family: string): string[] => ALIAS_MAP.get(norm(family)) ?? [
 const SERIF_RE =
   /serif|roman|garamond|georgia|playfair|didot|bodoni|baskerville|caslon|palatino|antiqua|minion|lora|merriweather|crimson|spectral|charter|literata|song|songti|宋|mincho|明朝|ming|batang|바탕|myeongjo|명조|gungsuh|궁서|細明|標楷|儷宋/i
 const MONO_RE = /mono|courier|consolas|menlo|monaco|code|typewriter/i
+const ETHIOPIC_RE = /[\u1200-\u139f\u2d80-\u2ddf\uab00-\uab2f]/
 /** Bullet glyphs Arial (WGL4) covers: • ■ □ ▪ ▫ ▲ ► ▼ ◄ ◊ ○ ● ◘ ◙ */
 const SYMBOL_BULLET_GLYPH_RE = /^[•■□▪▫▲►▼◄◊○●◘◙]+$/
 
@@ -303,6 +383,16 @@ const SUBSTITUTES: Record<'serif' | 'sans' | 'mono', string[]> = {
   sans: ['Calibri', 'Arial', 'Verdana'],
   mono: ['Calibri', 'Courier New'],
 }
+
+// Families PowerPoint's own substitution table maps to a specific face instead of Calibri:
+// DejaVu Sans (Bitstream Vera lineage) exports as Verdana, Liberation Sans as Arial (pdffonts
+// probes); Liberation Serif/Mono follow their metric twins the same way
+const NAMED_SUBSTITUTES = new Map<string, string[]>([
+  [norm('DejaVu Sans'), ['Verdana']],
+  [norm('Liberation Sans'), ['Arial']],
+  [norm('Liberation Serif'), ['Times New Roman']],
+  [norm('Liberation Mono'), ['Courier New']],
+])
 
 function classifyFamily(family: string): 'serif' | 'sans' | 'mono' {
   if (MONO_RE.test(family)) return 'mono'
@@ -359,7 +449,8 @@ function substitutesFor(
   // Calibri, but prod_064's digits in missing 함초롬돋움 in Malgun
   const script =
     substScript ?? (latinOnly ? classifyCjkScriptByNameScript(family) : classifyCjkScript(family))
-  if (!script) return SUBSTITUTES[classifyFamily(family)]
+  if (!script)
+    return [...(NAMED_SUBSTITUTES.get(norm(family)) ?? []), ...SUBSTITUTES[classifyFamily(family)]]
   const serif = SERIF_RE.test(family)
   const mac = process.platform === 'darwin'
   switch (script) {
@@ -489,27 +580,128 @@ function readFaceDir(buf: Buffer): FaceInfo[] {
   })
 }
 
+/**
+ * Family names (name 1/16) of every face in a font file, reading only the table directory
+ * and the name table through the fd. Windows core fonts keep 8.3 filenames (Constan.ttf is
+ * Constantia, gara.ttf Garamond, pala.ttf Palatino Linotype), so a filename index alone
+ * never reaches them; this is what the family index is built from without loading 300 MB
+ * of Office fonts.
+ */
+function readFileFamilies(path: string): string[] {
+  let fd: number | null = null
+  try {
+    fd = openSync(path, 'r')
+    const size = fstatSync(fd).size
+    const readAt = (offset: number, length: number): Buffer | null => {
+      if (offset < 0 || length <= 0 || offset + length > size) return null
+      const buf = Buffer.alloc(length)
+      return readSync(fd!, buf, 0, length, offset) === length ? buf : null
+    }
+    const head = readAt(0, 12)
+    if (!head) return []
+    const offsets =
+      head.toString('ascii', 0, 4) === 'ttcf'
+        ? (() => {
+            const count = Math.min(head.readUInt32BE(8), 64)
+            const table = readAt(12, count * 4)
+            return table ? Array.from({ length: count }, (_, i) => table.readUInt32BE(4 * i)) : []
+          })()
+        : [0]
+    const families: string[] = []
+    for (const offset of offsets) {
+      const dirHead = readAt(offset, 12)
+      if (!dirHead) continue
+      const numTables = Math.min(dirHead.readUInt16BE(4), 64)
+      const dir = readAt(offset + 12, numTables * 16)
+      if (!dir) continue
+      for (let t = 0; t < numTables; t++) {
+        if (dir.toString('ascii', 16 * t, 16 * t + 4) !== 'name') continue
+        const nameOff = dir.readUInt32BE(16 * t + 8)
+        const nameLen = dir.readUInt32BE(16 * t + 12)
+        const name = readAt(nameOff, Math.min(nameLen, 1 << 20))
+        if (!name) break
+        try {
+          for (const f of readNameStrings(name, 0).families)
+            if (!families.includes(f)) families.push(f)
+        } catch {
+          /* a damaged name table contributes nothing */
+        }
+        break
+      }
+    }
+    return families
+  } catch {
+    return []
+  } finally {
+    if (fd !== null) closeSync(fd)
+  }
+}
+
 /** OpenType layout tables — droppable for metrics-only parsing when opentype.js rejects them. */
 const LAYOUT_TABLES: ReadonlySet<string> = new Set(['GSUB', 'GPOS', 'GDEF'])
 
-/** Extract a single face from a ttc into a standalone sfnt (rewrite the table directory, copy table data by original offset). */
-function extractFace(buf: Buffer, offset: number, drop?: ReadonlySet<string>): ArrayBuffer {
+/**
+ * A gvar table with no glyph variations (axisCount filled in per font). Layout only needs
+ * advances, which come from hmtx plus HVAR deltas, but opentype.js exposes its variation API
+ * only when a gvar table exists and parses the real one eagerly — SF Pro's is 220 MB of heap.
+ * The stub keeps the API and drops the outlines' variations.
+ */
+function emptyGvar(axisCount: number): Buffer {
+  const b = Buffer.alloc(22)
+  b.writeUInt16BE(1, 0)
+  b.writeUInt16BE(axisCount, 4)
+  b.writeUInt32BE(20, 16)
+  return b
+}
+
+const metricsOnlyTableName = (tag: string) => tag === 'gvar' || tag === 'cvar'
+
+/**
+ * Extract a single face from a ttc into a standalone sfnt (rewrite the table directory, copy
+ * table data by original offset). `metricsOnly` also replaces the outline-variation tables
+ * (gvar stubbed empty, cvar dropped) for a parse that only reads advances.
+ */
+export function extractFace(
+  buf: Buffer,
+  offset: number,
+  drop?: ReadonlySet<string>,
+  metricsOnly = false,
+): ArrayBuffer {
   const isTtc = buf.toString('ascii', 0, 4) === 'ttcf'
-  if (!isTtc && !drop) {
-    return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer
-  }
   const faceOff = isTtc ? offset : 0
   const numTables = buf.readUInt16BE(faceOff + 4)
-  const entries: Array<{ dirPos: number; tOff: number; tLen: number; newOff: number }> = []
+  const entries: Array<{
+    dirPos: number
+    tOff: number
+    tLen: number
+    newOff: number
+    stub?: Buffer
+  }> = []
+  let axisCount = 0
+  let rewriteVariations = false
   for (let t = 0; t < numTables; t++) {
     const e = faceOff + 12 + 16 * t
-    if (drop?.has(buf.toString('ascii', e, e + 4))) continue
+    const tag = buf.toString('ascii', e, e + 4)
+    if (drop?.has(tag)) continue
+    if (tag === 'fvar') axisCount = buf.readUInt16BE(buf.readUInt32BE(e + 8) + 8)
+    if (metricsOnly && metricsOnlyTableName(tag)) rewriteVariations = true
+    if (metricsOnly && tag === 'cvar') continue
     entries.push({
       dirPos: e,
       tOff: buf.readUInt32BE(e + 8),
       tLen: buf.readUInt32BE(e + 12),
       newOff: 0,
     })
+  }
+  if (!isTtc && !drop && !rewriteVariations) {
+    return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer
+  }
+  if (rewriteVariations) {
+    for (const e of entries) {
+      if (buf.toString('ascii', e.dirPos, e.dirPos + 4) !== 'gvar') continue
+      e.stub = emptyGvar(axisCount)
+      e.tLen = e.stub.length
+    }
   }
   let total = 12 + 16 * entries.length
   for (const e of entries) {
@@ -528,7 +720,8 @@ function extractFace(buf: Buffer, offset: number, drop?: ReadonlySet<string>): A
     buf.copy(out, 12 + 16 * t, e.dirPos, e.dirPos + 8)
     out.writeUInt32BE(e.newOff, 12 + 16 * t + 8)
     out.writeUInt32BE(e.tLen, 12 + 16 * t + 12)
-    buf.copy(out, e.newOff, e.tOff, e.tOff + e.tLen)
+    if (e.stub) e.stub.copy(out, e.newOff)
+    else buf.copy(out, e.newOff, e.tOff, e.tOff + e.tLen)
   }
   return out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength) as ArrayBuffer
 }
@@ -571,7 +764,13 @@ function rankFaces(
     // Weight-stripped base-family lookups (wantKey "avenir" for request "Avenir Light"):
     // the sub-family face announces the full name in family+subfamily, the plain face doesn't
     (origKey && origKey !== wantKey && f.styleText.includes(origKey) ? 3 : 0) +
-    (f.famKeys.some((k) => k === wantKey || k.startsWith(wantKey)) ? 2 : 0) +
+    // The plain family face beats a sub-family extending the name (substitute "Yu Gothic"
+    // must land on Yu Gothic Medium, not the narrow-kana Yu Gothic UI in the same ttc)
+    (f.famKeys.some((k) => k === wantKey)
+      ? 4
+      : f.famKeys.some((k) => k.startsWith(wantKey))
+        ? 2
+        : 0) +
     (styleKeys.some((s) => f.styleText.includes(s)) ? 1 : 0) +
     // Regular requests: an exact 'regular'/'book' face outranks 'medium'/'w3' fallbacks
     // (cloud dirs carry every weight; a tie otherwise picks whichever file sorts first)
@@ -593,17 +792,16 @@ class FontRegistry {
   private privateDirs: string[] = []
   /** Path -> face directory */
   private faceDirs = new Map<string, FaceInfo[]>()
+  /** Normalized family name (name table) -> files in the private dirs declaring it; built on first miss */
+  private families: Map<string, string[]> | null = null
   /** `path#offset` -> parsed font (null = parse failed) */
   private parsed = new Map<string, OpentypeFontLike | null>()
   private indexed = false
 
   private addFlatDir(dir: string, files: string[]): void {
     for (const name of files) {
-      const m = /^(.+)\.(ttf|otf|ttc|otc)$/i.exec(name)
-      if (!m) continue
-      // Strip the variable-font axis suffix: NotoSansSC[wght].ttf -> notosanssc
-      const key = norm(m[1]!.replace(/\[[^\]]*\]$/, ''))
-      if (!this.index.has(key)) this.index.set(key, join(dir, name))
+      const key = fontFileKey(name)
+      if (key && !this.index.has(key)) this.index.set(key, join(dir, name))
     }
   }
 
@@ -624,7 +822,7 @@ class FontRegistry {
       flat.push(dir)
     }
     // One prefix each covers every scanned asset dir for the isPrivate check
-    this.privateDirs.push(APPLE_FONT_ASSET_ROOT, APPLE_FONT_SUBSETS, EMBEDDED_FONT_DIR)
+    this.privateDirs.push(`${APPLE_ASSETS_V2}/`, APPLE_FONT_SUBSETS, EMBEDDED_FONT_DIR)
     flat.push(...appleFontAssetDirs())
     const tasks: ScanTask[] = flat.map((dir) => ({ kind: 'flat', dir }))
     const cloudBase = cloudFontBase()
@@ -652,6 +850,27 @@ class FontRegistry {
     return this.privateDirs.some((d) => path.startsWith(d))
   }
 
+  /**
+   * Files of the private dirs (Office DFonts, the user font store) keyed by the family names
+   * their name tables declare — the filename index misses every Windows 8.3-named family.
+   */
+  private familyIndex(): Map<string, string[]> {
+    if (this.families) return this.families
+    const families = new Map<string, string[]>()
+    for (const path of new Set(this.index.values())) {
+      if (!this.isPrivate(path) || path.startsWith(EMBEDDED_FONT_DIR)) continue
+      for (const family of readFileFamilies(path)) {
+        const key = norm(family)
+        const paths = families.get(key)
+        if (paths) {
+          if (!paths.includes(path)) paths.push(path)
+        } else families.set(key, [path])
+      }
+    }
+    this.families = families
+    return families
+  }
+
   private facesOf(path: string): FaceInfo[] {
     const cached = this.faceDirs.get(path)
     if (cached) return cached
@@ -672,14 +891,20 @@ class FontRegistry {
     let font: OpentypeFontLike | null
     try {
       const buf = readFileSync(path)
+      // lowMemory: glyphs are materialized on lookup instead of one object per glyph at
+      // parse time — PingFang (49k glyphs) drops from 171 MB of heap to 10 MB with identical
+      // advances; combined with the metrics-only face this is what keeps opening a CJK deck
+      // from pinning several hundred MB in the main process
       try {
-        font = opentype.parse(extractFace(buf, offset)) as unknown as OpentypeFontLike
+        font = opentype.parse(extractFace(buf, offset, undefined, true), {
+          lowMemory: true,
+        }) as unknown as OpentypeFontLike
       } catch {
         // Legacy CJK fonts (gulim/batang) carry GSUB versions opentype.js rejects; advances
         // only need cmap/hmtx/kern, so retry without the OpenType layout tables
-        font = opentype.parse(
-          extractFace(buf, offset, LAYOUT_TABLES),
-        ) as unknown as OpentypeFontLike
+        font = opentype.parse(extractFace(buf, offset, LAYOUT_TABLES, true), {
+          lowMemory: true,
+        }) as unknown as OpentypeFontLike
       }
     } catch {
       font = null
@@ -766,21 +991,26 @@ class FontRegistry {
     this.buildIndex()
     const candidates: string[] = []
     const seen = new Set<string>()
-    const push = (f: string) => {
+    // Alias entries are file keys (YuGothM.ttc); the family they stand for picks the face
+    // inside the collection (Yu Gothic Medium, not Yu Gothic UI)
+    const standsFor = new Map<string, string>()
+    const push = (f: string, family?: string) => {
       const k = norm(f)
       if (k && !seen.has(k)) {
         seen.add(k)
         candidates.push(f)
+        if (family) standsFor.set(k, norm(family))
       }
     }
     push(style.fontFamily)
-    for (const a of aliasesOf(style.fontFamily)) push(a)
+    for (const a of aliasesOf(style.fontFamily)) push(a, style.fontFamily)
+    for (const v of variableTwinsOf(style.fontFamily)) push(v)
     // Candidates after this index are same-script/class substitutes, not the requested
     // family — the sub-family cloud fallback below must run before them
     const substituteStart = candidates.length
     for (const s of substitutesFor(style.fontFamily, style.substScript, style.latinOnly)) {
       push(s)
-      for (const a of aliasesOf(s)) push(a)
+      for (const a of aliasesOf(s)) push(a, s)
     }
     // wN: Japanese fonts split files by weight (Hiragino Kaku Gothic W0..W9), and Chromium
     // matches faces by CSS weight (bold=700 -> W7, normal=400 -> W4) — metrics must pick the
@@ -818,10 +1048,11 @@ class FontRegistry {
     const tryFamily = (family: string, strict = false) => {
       const base = norm(family)
       // Try style-variant files first, then fall back to regular (approximate widths still far better than heuristics)
+      const wantKey = standsFor.get(base) ?? base
       for (const suf of [...suffixes, '', 'regular']) {
         const path = this.index.get(base + norm(suf))
         if (!path) continue
-        const hit = this.loadBest(path, base, style, origKey, reqWeight)
+        const hit = this.loadBest(path, wantKey, style, origKey, reqWeight)
         if (hit && (!strict || faceMatches(hit.font)))
           return { ...hit, family: hit.family || family }
       }
@@ -829,6 +1060,13 @@ class FontRegistry {
       const cloudPaths = this.cloud.get(base)
       if (cloudPaths) {
         const hit = this.loadBestCloud(cloudPaths, base, style, origKey, reqWeight)
+        if (hit) return { ...hit, family: hit.family || family }
+      }
+      // Office fonts under 8.3 filenames (Constan.ttf, gara.ttf, pala.ttf, consola.ttf…): the
+      // name table knows the family even when no filename does
+      const familyPaths = this.familyIndex().get(wantKey) ?? this.familyIndex().get(base)
+      if (familyPaths) {
+        const hit = this.loadBestCloud(familyPaths, wantKey, style, origKey, reqWeight)
         if (hit) return { ...hit, family: hit.family || family }
       }
       return undefined
@@ -841,6 +1079,10 @@ class FontRegistry {
     if (embedded) return embedded
     for (const strict of style.bold || style.italic ? [true, false] : [false])
       for (const family of candidates.slice(1, substituteStart)) {
+        // The platform script fallback at the tail of a JP alias list is not a style
+        // variant of the family: a bold MS PGothic request must synthesize bold from
+        // msgothic.ttc (PowerPoint) rather than swap to Hiragino's real W6 face
+        if (strict && SCRIPT_FALLBACK_KEYS.has(norm(family))) break
         const hit = tryFamily(family, strict)
         if (hit) return hit
       }
@@ -879,7 +1121,62 @@ class FontRegistry {
 
 /** One glyph as returned by opentype.js (only the advance is read here). */
 interface OpentypeGlyph {
+  index?: number
   advanceWidth?: number
+}
+
+interface KernSubtable {
+  posFormat?: number
+}
+interface KernLookup {
+  subtables: KernSubtable[]
+}
+
+const kernLookupCache = new WeakMap<
+  object,
+  ((a: OpentypeGlyph, b: OpentypeGlyph) => number) | null
+>()
+
+/**
+ * opentype.js's Font.getKerningValue trusts GPOS whenever the font has a GPOS table at
+ * all: with the kern feature absent (Times New Roman) or wrapped in Extension lookups it
+ * skips (Constantia, Cambria), the empty lookup list zeroes every pair and the `kern`
+ * table it parsed is never consulted. PowerPoint kerns those fonts, so lines measured
+ * unkerned ran ~1% long and broke a word early.
+ */
+function kernLookup(
+  f: OpentypeRuntimeFont,
+): ((a: OpentypeGlyph, b: OpentypeGlyph) => number) | null {
+  const cached = kernLookupCache.get(f)
+  if (cached !== undefined) return cached
+  let fn: ((a: OpentypeGlyph, b: OpentypeGlyph) => number) | null = null
+  const pos = f.position
+  const script = pos?.getDefaultScriptName?.() ?? 'latn'
+  let lookups: KernLookup[] = []
+  try {
+    lookups = pos?.getKerningTables?.(script) ?? []
+    if (!lookups.length && pos?.getLookupTables) {
+      lookups = pos
+        .getLookupTables(script, undefined, 'kern', 9)
+        .map((l) => ({
+          subtables: l.subtables.flatMap((s) =>
+            s.lookupType === 2 && s.extension ? [s.extension] : [],
+          ),
+        }))
+        .filter((l) => l.subtables.length)
+    }
+  } catch {
+    lookups = []
+  }
+  if (lookups.length && pos?.getKerningValue) {
+    const get = pos.getKerningValue.bind(pos)
+    fn = (a, b) => (a.index != null && b.index != null ? get(lookups, a.index, b.index) || 0 : 0)
+  } else if (f.kerningPairs && Object.keys(f.kerningPairs).length) {
+    const pairs = f.kerningPairs
+    fn = (a, b) => pairs[`${a.index},${b.index}`] ?? 0
+  }
+  kernLookupCache.set(f, fn)
+  return fn
 }
 
 /**
@@ -890,6 +1187,18 @@ interface OpentypeGlyph {
 interface OpentypeRuntimeFont extends OpentypeFontLike {
   charToGlyph?(char: string): OpentypeGlyph
   getKerningValue?(left: unknown, right: unknown): number
+  kerningPairs?: Record<string, number>
+  position?: {
+    getDefaultScriptName?(): string
+    getKerningTables?(script: string): KernLookup[] | undefined
+    getLookupTables?(
+      script: string,
+      language: string | undefined,
+      feature: string,
+      lookupType: number,
+    ): Array<{ subtables: Array<{ lookupType?: number; extension?: KernSubtable }> }>
+    getKerningValue?(lookups: KernLookup[], left: number, right: number): number
+  }
   tables?: {
     fvar?: {
       axes?: Array<{ tag: string; minValue: number; maxValue: number; defaultValue: number }>
@@ -911,7 +1220,7 @@ interface OpentypeRuntimeFont extends OpentypeFontLike {
  * spaces get swallowed, and runs can even overlap. Here we accumulate advance per glyph (with
  * kern pairs) without triggering the shaping path.
  */
-function wrapSafeAdvance(font: OpentypeFontLike): OpentypeFontLike {
+export function wrapSafeAdvance(font: OpentypeFontLike): OpentypeFontLike {
   const f = font as OpentypeRuntimeFont
   if (typeof f.charToGlyph !== 'function') return font
   return {
@@ -922,15 +1231,15 @@ function wrapSafeAdvance(font: OpentypeFontLike): OpentypeFontLike {
       ? { charToGlyphIndex: (ch: string) => font.charToGlyphIndex!(ch) }
       : {}),
     getAdvanceWidth(text: string, fontSize: number, options?: { kerning?: boolean }): number {
-      const kern = options?.kerning !== false
+      const kern = options?.kerning !== false ? kernLookup(f) : null
       let units = 0
-      let prev: unknown = null
+      let prev: OpentypeGlyph | null = null
       for (const ch of text) {
         const glyph = f.charToGlyph!(ch)
         units += glyph?.advanceWidth ?? 0
-        if (kern && prev && typeof f.getKerningValue === 'function') {
+        if (kern && prev && glyph) {
           try {
-            units += f.getKerningValue(prev, glyph) || 0
+            units += kern(prev, glyph)
           } catch {
             /* Treat a failed kern lookup as 0 */
           }
@@ -1253,6 +1562,14 @@ export function createSystemFontMetrics(): FontMetricsProvider {
     const lacks = (probe: string) => !e || e.font.charToGlyphIndex?.(probe) === 0
     if (style.substScript === 'ko' && /[가-힣]/.test(text) && lacks('가')) return 'Malgun Gothic'
     if (style.substScript === 'ja' && /[぀-ヿ]/.test(text) && lacks('あ')) return 'Yu Gothic'
+    // Ethiopic has no language gate: PowerPoint draws it in Nyala whatever the run's lang
+    // (pdffonts probe on an en-US Calibri run; Chromium's per-glyph fallback lands on Kefa,
+    // whose glyphs run ~1.3x larger). The fallback face must carry the glyph itself, or
+    // measure would re-enter forever on a subset Nyala
+    if (ETHIOPIC_RE.test(text) && lacks('\u12a0')) {
+      const nyala = resolveEntry({ ...style, fontFamily: 'Nyala' })
+      if (nyala && !nyala.substituted && nyala.font.charToGlyphIndex?.('\u12a0')) return 'Nyala'
+    }
     // Geometric bullets the face lacks draw in Arial, PowerPoint's linked symbol font (its ● is
     // 0.43em whatever the run font; Chromium's per-glyph fallback on macOS lands on a CJK face
     // with a 0.75em circle, which buSzPts then scales up — seen in an Open Sans deck)
@@ -1288,6 +1605,7 @@ export function createSystemFontMetrics(): FontMetricsProvider {
       },
     }
   }
+  const outlines = new Map<string, GlyphOutline | null>()
   const provider: FontMetricsProvider = {
     metrics: (style) => inner.metrics(style),
     // Complex scripts (ligatures/contextual forms) prefer HarfBuzz shaped metrics — opentype's
@@ -1328,6 +1646,72 @@ export function createSystemFontMetrics(): FontMetricsProvider {
       )
     },
     substituted: (style) => resolveEntry(style)?.substituted === true,
+    glyphOutline: (char, style) => {
+      const key = `${char}|${style.fontFamily}|${style.bold ? 1 : 0}`
+      let hit = outlines.get(key)
+      if (hit === undefined) {
+        hit = null
+        const upright = { ...style, italic: false }
+        // The named face first, then math faces, then whatever stands in for a missing one
+        const more = isWideChar(char.codePointAt(0) ?? 0) ? CJK_FAMILIES : MATH_FAMILIES
+        const tried = [style.fontFamily, ...more].map((fontFamily) =>
+          registry.resolve({ ...upright, fontFamily }),
+        )
+        for (const entry of [
+          ...tried.filter((e) => e && !e.substituted),
+          ...tried.filter((e) => e?.substituted),
+        ]) {
+          hit = outlineOf(entry!.font, char)
+          if (hit) break
+        }
+        outlines.set(key, hit)
+      }
+      return hit
+    },
   }
   return provider
+}
+
+/** Faces with the mathematical alphabets and operators, most like Office's first. */
+const MATH_FAMILIES = [
+  'Cambria Math',
+  'STIX Two Math',
+  'Latin Modern Math',
+  'Noto Sans Math',
+  'DejaVu Math TeX Gyre',
+  'STIXGeneral',
+  'DejaVu Serif',
+  'DejaVu Sans',
+  'Arial Unicode MS',
+]
+
+/** For the East Asian words people type inside an equation. */
+const CJK_FAMILIES = [
+  'Microsoft YaHei',
+  'PingFang SC',
+  'Hiragino Sans',
+  'Yu Gothic',
+  'Malgun Gothic',
+  'Noto Sans CJK SC',
+  'Arial Unicode MS',
+]
+
+function outlineOf(font: OpentypeFontLike, char: string): GlyphOutline | null {
+  try {
+    const face = font as unknown as opentype.Font
+    const index = face.charToGlyphIndex(char)
+    if (!index) return null
+    const glyph = face.glyphs.get(index)
+    const path = glyph.getPath(0, 0, 1000)
+    const box = path.getBoundingBox()
+    const ink = path.commands.length > 0
+    return {
+      d: ink ? path.toPathData(0) : '',
+      advance: ((glyph.advanceWidth ?? 0) * 1000) / face.unitsPerEm,
+      top: ink ? -box.y1 : 0,
+      bottom: ink ? box.y2 : 0,
+    }
+  } catch {
+    return null
+  }
 }

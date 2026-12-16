@@ -1,12 +1,15 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist'
+import { textUnderRect } from './region'
 import type { AgentToolCall, AgentToolDef, ToolExecution } from '@genoffice/agent-core'
 import type { OutlineNode } from '../OutlinePanel'
 import type { PageEntry, SearchIndex } from '../search'
-import { searchInIndex } from '../search'
+import { findPatternsInIndex, patternMarks, searchInIndex } from '../search'
+import { REDACT_PATTERNS } from '../redact-patterns'
+import type { RedactPattern } from '../redact-patterns'
 import { foldCase } from '@genoffice/ui'
 import { geomDispSize, pdfRectToCss, pdfToView, quadToRect, viewToPdf } from '../annotations'
 import type { PageGeom } from '../annotations'
-import { EDIT_FONTS } from '../../shared/ipc'
+import { MAX_REDACTION_REGIONS } from '../../shared/ipc'
 import type {
   CreateDocumentRequest,
   CreateDocumentResult,
@@ -21,14 +24,22 @@ import type {
   TextInsertInput,
 } from '../../shared/ipc'
 import { groupPageBlocks } from '../text-block'
+import { extractPageRules, type PageRule } from '../page-rules'
 import type { TextBlock } from '../text-block'
-import { joinBlockLines, measurePt, wrapText } from '../text-wrap'
+import {
+  blockParagraphGaps,
+  blockParagraphs,
+  blockText,
+  layoutBoxParagraphs,
+  measurePt,
+  wrapText,
+} from '../text-wrap'
 import { isScannedText } from '../ocr-layer'
 import { t } from '../i18n/locale'
 import { buildFormCatalog, type FormWidget } from '../form-catalog'
 import { flattenThread, type NoteThreadItem } from '../note-threads'
 import type { StampConfig } from '../edit-state'
-import { boldToken } from '../text-edit-preview'
+import { boldToken, editFontCss } from '../text-edit-preview'
 import type { LocalTextInsert } from '../text-edit-preview'
 import { DEFAULT_HEADER_FOOTER, DEFAULT_WATERMARK } from '../stamps'
 import { STATIC_FORM_MARK_SIZE } from '../static-form-fill'
@@ -62,11 +73,34 @@ export interface PdfAiDeps {
   ocrText(origIdx: number): string | null
   /** Text selection cached at mouseup (native DOM selections collapse when focus moves
       into the panel); page..lastPage is the original-page span it covers */
-  selection(): { page: number; lastPage: number; text: string } | null
+  selection(): {
+    page: number
+    lastPage: number
+    text: string
+    /** set when the scope is a dragged region (genoffice#3161) rather than a text selection */
+    region?: {
+      /** points from the page's top-left as displayed */
+      x: number
+      y: number
+      width: number
+      height: number
+      /** a picture of the region exists (it holds no extractable text) */
+      picture: boolean
+    }
+  } | null
+  /** the run about to start is limited to the selection ("Selection only", genoffice#3161) */
+  selectionOnly?(): boolean
+  /** this run's message carries the region's picture (a vision model, a picture region) */
+  regionPictureSent?(): boolean
+  /** PNG (base64) of the region in scope, when it holds no text; null otherwise */
+  regionImage?(): string | null
   /** One-line summary of this session's unsaved pending edits; '' when none */
   pendingSummary(): string
   outline(): OutlineNode[] | null
   searchIndex(): Promise<SearchIndex> | null
+  /** Pending redaction marks; the user reviews and applies them, never the AI */
+  redactionCount(): number
+  addRedactions(marks: { pageIndex: number; rect: [number, number, number, number] }[]): void
   isDeleted(origIdx: number): boolean
   /** Original page number → scroll to that page; returns false if the page was deleted */
   gotoPage(origPage: number): boolean
@@ -263,6 +297,25 @@ export const AGENT_TOOLS: AgentToolDef[] = [
     },
   },
   {
+    name: 'find_sensitive_info',
+    description:
+      'Find phone numbers, email addresses, credit card numbers (Luhn-checked), US Social Security numbers, dates and IBANs (mod-97 checked) in the document text with deterministic matchers. Returns each hit with its page. mark=true also queues every hit as a pending redaction mark; the user must review the marks and click Apply redactions themselves — you cannot apply them. Scanned pages are covered only after OCR.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        patterns: {
+          type: 'array',
+          items: { type: 'string', enum: [...REDACT_PATTERNS] },
+          description: 'Patterns to look for; omit for all',
+        },
+        mark: {
+          type: 'boolean',
+          description: 'Queue the hits as pending redaction marks; defaults to false',
+        },
+      },
+    },
+  },
+  {
     name: 'goto_page',
     description: 'Scroll the reading view to the given page so the user can see it.',
     inputSchema: {
@@ -274,7 +327,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   {
     name: 'markup_text',
     description:
-      'Add a markup (highlight/underline/strikeout) to a text passage on the given page. text must be a verbatim fragment that actually exists on that page (confirm with read_pages or search_text first); by default only the first occurrence is marked, all=true marks every occurrence on that page.',
+      'Add a markup (highlight/underline/squiggly/strikeout) to a text passage on the given page. text must be a verbatim fragment that actually exists on that page (confirm with read_pages or search_text first); by default only the first occurrence is marked, all=true marks every occurrence on that page.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -282,7 +335,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
         text: { type: 'string', description: 'Verbatim text fragment from the page' },
         type: {
           type: 'string',
-          enum: ['highlight', 'underline', 'strikeout'],
+          enum: ['highlight', 'underline', 'squiggly', 'strikeout'],
           description: 'Markup type',
         },
         all: {
@@ -379,7 +432,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
         },
         type: {
           type: 'string',
-          enum: ['highlight', 'underline', 'strikeout'],
+          enum: ['highlight', 'underline', 'squiggly', 'strikeout'],
           description: 'Only remove markups of this kind',
         },
       },
@@ -1273,11 +1326,57 @@ async function searchText(deps: PdfAiDeps, input: Record<string, unknown>): Prom
   }
 }
 
+async function findSensitiveInfo(
+  deps: PdfAiDeps,
+  input: Record<string, unknown>,
+): Promise<ToolExecution> {
+  const raw = input.patterns
+  const patterns = (Array.isArray(raw) && raw.length > 0 ? raw : REDACT_PATTERNS).map(String)
+  const bad = patterns.filter((p) => !REDACT_PATTERNS.includes(p as RedactPattern))
+  if (bad.length > 0)
+    return err(
+      `Unknown pattern(s): ${bad.join(', ')}; use ${REDACT_PATTERNS.join(', ')}`,
+      t('aiToolFindSensitive', { count: 0 }),
+    )
+  const mark = input.mark === true
+  if (mark && deps.readOnly()) return err(READONLY_OUTPUT, t('aiToolFindSensitive', { count: 0 }))
+  const indexPromise = deps.searchIndex()
+  if (!indexPromise) return err('Document not ready', t('aiToolFindSensitive', { count: 0 }))
+  const index = await indexPromise
+  const matches = findPatternsInIndex(index, patterns as RedactPattern[], deps.isDeleted)
+  const lines = matches
+    .slice(0, 60)
+    .map(
+      (m) =>
+        `Page ${m.pageIndex + 1} [${m.pattern}]: ${m.text.replace(/\s+/g, ' ')}${m.rotated ? ' (rotated text)' : ''}`,
+    )
+  if (matches.length > 60) lines.push(`(${matches.length} hits total; only the first 60 listed)`)
+  if (mark && matches.length > 0) {
+    const found = patternMarks(matches, MAX_REDACTION_REGIONS - deps.redactionCount())
+    if (found.marks.length > 0) deps.addRedactions(found.marks)
+    lines.push(
+      `Queued ${found.hits} hit(s) as pending redaction marks. Ask the user to review them and click Apply redactions.`,
+    )
+    if (found.rotated > 0)
+      lines.push(
+        `${found.rotated} hit(s) on rotated text were not marked; the user must mark them by hand.`,
+      )
+    if (found.capped)
+      lines.push(
+        `The redaction limit (${MAX_REDACTION_REGIONS} areas) was reached; remaining hits were not marked.`,
+      )
+  }
+  return {
+    output: lines.join('\n') || 'No matches found',
+    summary: t('aiToolFindSensitive', { count: matches.length }),
+  }
+}
+
 async function markupText(deps: PdfAiDeps, input: Record<string, unknown>): Promise<ToolExecution> {
   const type = String(input.type) as MarkupType
   const summary = t('aiToolMarkup', { page: Number(input.page) })
   if (deps.readOnly()) return err(READONLY_OUTPUT, summary)
-  if (!['highlight', 'underline', 'strikeout'].includes(type))
+  if (!['highlight', 'underline', 'squiggly', 'strikeout'].includes(type))
     return err(`Invalid type: ${type}`, summary)
   const r = resolvePage(deps, input.page)
   if ('bad' in r) return err(r.bad, summary)
@@ -1316,22 +1415,6 @@ const hexToRgb01 = (raw: unknown): [number, number, number] | undefined | null =
 
 const fmtNoteDate = (ms: number | null): string =>
   ms === null ? '' : ` (${new Date(ms).toISOString().slice(0, 10)})`
-
-/** Page text covered by a markup rect, best-effort via the search index */
-function textUnderRect(entry: PageEntry, rect: readonly [number, number, number, number]): string {
-  const [x1, y1, x2, y2] = rect
-  let out = ''
-  for (const it of entry.items) {
-    const yOverlap = Math.min(y2, it.y + it.h) - Math.max(y1, it.y)
-    if (yOverlap < it.h * 0.5) continue
-    const lo = Math.max(0, Math.min(1, (x1 - it.x) / (it.w || 1)))
-    const hi = Math.max(0, Math.min(1, (x2 - it.x) / (it.w || 1)))
-    if (hi <= lo) continue
-    const len = it.end - it.start
-    out += entry.text.slice(it.start + Math.round(len * lo), it.start + Math.round(len * hi))
-  }
-  return out.replace(/\s+/g, ' ').trim()
-}
 
 async function readAnnotations(
   deps: PdfAiDeps,
@@ -1552,7 +1635,7 @@ const countOccurrences = (entry: PageEntry, query: string): number => {
 
 const HEX_COLOR = /^#?([0-9a-f]{6})$/i
 
-const MARKUP_TYPES: MarkupType[] = ['highlight', 'underline', 'strikeout']
+const MARKUP_TYPES: MarkupType[] = ['highlight', 'underline', 'squiggly', 'strikeout']
 
 async function deleteMarkupTool(
   deps: PdfAiDeps,
@@ -2127,7 +2210,16 @@ async function locateBlock(
   if (!entry) return { bad: `Page ${origIdx + 1} has no extractable text` }
   const squash = (s: string) => s.replace(/\s+/g, '')
   const key = squash(anchor)
-  const hits = groupPageBlocks(entry).filter((b) =>
+  // The same boxes the editor shows: a table's row rules split them there too, so
+  // an edit here addresses the box a click would pick
+  let rules: PageRule[] = []
+  try {
+    const doc = deps.doc()
+    if (doc) rules = await extractPageRules(await doc.getPage(origIdx + 1))
+  } catch {
+    rules = []
+  }
+  const hits = groupPageBlocks(entry, rules).filter((b) =>
     squash(b.lines.map((l) => l.text).join('')).includes(key),
   )
   if (hits.length === 0) {
@@ -2178,13 +2270,28 @@ async function editBlock(deps: PdfAiDeps, input: Record<string, unknown>): Promi
   const located = await locateBlock(deps, r.origIdx, anchor)
   if ('bad' in located) return err(located.bad, summary)
   const { block } = located
+  // A box can stack several paragraphs (an address, lines set one under another):
+  // the tool rewrites the one paragraph the anchor falls in and keeps the others
+  const squash = (s: string) => s.replace(/\s+/g, '')
+  const boxParas = blockText(block).split('\n')
+  const hit = boxParas.flatMap((p, i) => (squash(p).includes(squash(anchor)) ? [i] : []))
+  if (boxParas.length > 1 && hit.length !== 1) {
+    return err(
+      hit.length === 0
+        ? `"${anchor}" runs across paragraphs on page ${r.origIdx + 1}; pass a fragment from inside one paragraph`
+        : `${hit.length} paragraphs on page ${r.origIdx + 1} contain "${anchor}"; pass a longer, unique fragment`,
+      summary,
+    )
+  }
+  const k = boxParas.length > 1 ? hit[0]! : 0
+  const newParts = newText ? newText.split('\n') : []
+  const parts = [...boxParas.slice(0, k), ...newParts, ...boxParas.slice(k + 1)]
+  const boxText = parts.join('\n')
   const size = newFontSize ?? block.fontSize
   const widthPt = block.rect[2] - block.rect[0]
   // Measure with the face that will actually be embedded: an explicit font choice
   // wraps in that face's CSS family (same as the UI commit path), else the body font
-  const cssFamily =
-    (newFont ? EDIT_FONTS.find((f) => f.id === newFont)?.css : undefined) ??
-    getComputedStyle(document.body).fontFamily
+  const cssFamily = editFontCss(newFont) ?? getComputedStyle(document.body).fontFamily
   const bold = input.bold === true ? true : undefined
   const italic = input.italic === true ? true : undefined
   // bold on the document's own face is a stroke with regular advances (boldToken)
@@ -2193,13 +2300,47 @@ async function editBlock(deps: PdfAiDeps, input: Record<string, unknown>): Promi
   if (align !== 'left' && align !== 'center' && align !== 'right') {
     return err('align must be one of left, center, right', summary)
   }
-  const lines = newText
-    .split('\n')
-    .flatMap((p) => (p.trim() ? wrapText(p, widthPt, size, cssFamily, cssStyle) : []))
+  const wrap = (p: string) => wrapText(p, widthPt, size, cssFamily, cssStyle)
+  const scale = size / block.fontSize
+  const lineLeading = block.lineHeight * scale
+  // A box of several paragraphs keeps each paragraph at its own spacing, and the
+  // ones the edit does not touch on their own lines (unless the size, face,
+  // weight or alignment of the whole box changes)
+  const gaps = blockParagraphGaps(block)
+  let lines: string[]
+  let xs: (number | null)[] | undefined
+  let lineBaselines: number[] | undefined
+  if (gaps.length > 0) {
+    const laid = layoutBoxParagraphs(
+      parts,
+      {
+        texts: boxParas,
+        gaps: gaps.map((g) => g * scale),
+        lines:
+          scale === 1 && align === block.align && !newFont && !bold && !italic
+            ? blockParagraphs(block).map((p) => p.lines)
+            : undefined,
+      },
+      wrap,
+      block.lines[0]!.y,
+      lineLeading,
+      // The anchor named the paragraph: the new text continues it, the rest stay
+      [
+        ...boxParas.slice(0, k).map((_, i) => i),
+        ...newParts.map((_, j) => (j === 0 ? k : undefined)),
+        ...boxParas.slice(k + 1).map((_, i) => k + 1 + i),
+      ],
+    )
+    lines = laid.lines
+    xs = laid.xs
+    lineBaselines = laid.baselines
+  } else {
+    lines = parts.flatMap((p) => (p.trim() ? wrap(p) : []))
+  }
   const reason = await deps.editText({
     pageIndex: r.origIdx,
     rect: block.rect,
-    oldText: joinBlockLines(block.lines.map((l) => l.text)),
+    oldText: blockText(block),
     newText: lines.join('\n'),
     fontSize: block.fontSize,
     newFontSize,
@@ -2208,16 +2349,20 @@ async function editBlock(deps: PdfAiDeps, input: Record<string, unknown>): Promi
     newBold: bold,
     newItalic: italic,
     origin: [block.rect[0], block.lines[0]!.y],
-    lineLeading: block.lineHeight * (size / block.fontSize),
+    lineLeading,
+    ...(lineBaselines ? { lineBaselines } : {}),
     lineXOffsets:
-      align === 'left'
+      align === 'left' && !xs?.some((x) => x)
         ? undefined
-        : lines.map((l) => {
+        : lines.map((l, i) => {
+            const kept = xs?.[i]
+            if (kept !== undefined && kept !== null) return kept
+            if (align === 'left') return 0
             const slack = widthPt - measurePt(l, size, cssFamily, cssStyle)
             return Math.max(0, align === 'center' ? slack / 2 : slack)
           }),
     align: align === 'left' ? undefined : align,
-    blockSource: newText,
+    blockSource: boxText,
   })
   if (reason) return err(`The edit could not be applied: ${reason}`, summary)
   deps.gotoPage(r.origIdx + 1)
@@ -2485,9 +2630,7 @@ async function insertTextTool(
 /** CSS face insert_text measures and previews with; the engine embeds the matching file */
 function faceCss(font: string | undefined, bold: boolean | undefined, italic: boolean | undefined) {
   return {
-    cssFamily:
-      (font ? EDIT_FONTS.find((f) => f.id === font)?.css : undefined) ??
-      getComputedStyle(document.body).fontFamily,
+    cssFamily: editFontCss(font) ?? getComputedStyle(document.body).fontFamily,
     cssStyle: `${italic ? 'italic ' : ''}${boldToken(bold, !!font)}`.trim(),
   }
 }
@@ -3545,6 +3688,8 @@ export async function executePdfTool(
       return readPages(deps, input)
     case 'search_text':
       return searchText(deps, input)
+    case 'find_sensitive_info':
+      return findSensitiveInfo(deps, input)
     case 'goto_page': {
       const summary = t('aiToolGoto', { page: Number(input.page) })
       const r = resolvePage(deps, input.page)

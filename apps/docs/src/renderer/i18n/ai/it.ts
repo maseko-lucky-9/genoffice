@@ -10,6 +10,7 @@ export const it = {
   aiStarterContinue: 'Continua a scrivere da dove il documento si interrompe',
   aiStarterFillTemplate: 'Trova e compila i segnaposto nel documento',
   aiGskLoginBtn: 'Accedi a Genspark',
+  aiGskLoginOk: 'Accesso a Genspark effettuato',
   aiPanelTitle: 'Genspark',
   aiOpenAssistant: "Apri l'assistente IA",
   aiSummarizeBtn: 'Riassunto IA',
@@ -22,6 +23,12 @@ export const it = {
   aiScopeSelectionTip:
     "Le istruzioni di riscrittura si applicano per impostazione predefinita alla selezione; fai clic per l'anteprima",
   aiScopeClearTitle: "Rimuovi l'ambito della selezione",
+  aiScopeOnly: 'Solo selezione',
+  aiScopeOnlyOnTitle:
+    'Solo selezione attivo: viene inviata solo la selezione, senza il resto del documento né i messaggi precedenti, e solo essa può essere modificata',
+  aiScopeOnlyOffTitle:
+    'Invia solo la selezione: senza il resto del documento né i messaggi precedenti; le modifiche restano al suo interno',
+  aiScopeOnlyQuote: 'Solo selezione: {words} parole',
   aiAskBtn: "Chiedi all'IA",
   aiAskTitle: 'Richiedi una modifica alla selezione',
   aiAskEditTitle: 'Modifica questa istruzione in coda',
@@ -102,6 +109,11 @@ export const it = {
     "Revisioni attivate: le modifiche ai contenuti dell'IA sono contrassegnate come revisioni (inserimenti sottolineati, eliminazioni barrate); accettale o rifiutale in Revisione",
   aiTrackOffTitle:
     "Revisioni disattivate: le modifiche dell'IA vengono applicate subito (puoi comunque ripristinare tramite gli snapshot delle versioni)",
+  aiRevisionBarTitle: 'Revisioni',
+  aiRevisionCount: '{count} modifiche in sospeso',
+  aiRevisionRejectAll: 'Rifiuta tutto',
+  aiRevisionAcceptAll: 'Accetta tutto',
+  aiRevisionPara: 'Paragrafo {n}',
   aiTurnLimit:
     '(Raggiunto il limite di chiamate agli strumenti per questa richiesta; la risposta sopra riflette i passaggi completati finora e potrebbe essere incompleta.)',
   aiStopped: '(Interrotto)',
@@ -115,6 +127,8 @@ export const it = {
   aiUnknownError: 'Errore sconosciuto',
   aiTimeoutError:
     'Richiesta IA scaduta: nessuna risposta dalla rete, esecuzione interrotta. Controlla la connessione e riprova',
+  aiRegionError:
+    'Il fornitore di questo modello non serve la tua regione attuale — scegli un altro modello o cambia rete',
   aiOverloadedError: 'Il servizio IA è momentaneamente sovraccarico — riprova tra poco',
   aiNetworkError:
     'Problema di rete: impossibile raggiungere il servizio IA. Controlla la connessione e riprova',
@@ -124,6 +138,9 @@ export const it = {
   aiSumImageAttachment: 'Immagine allegata {name}',
   aiSumRead: 'Lettura di {name}',
   aiSumReadAttachmentName: 'Lettura allegato {name}',
+  aiSumSkillsList: 'Skill installate elencate',
+  aiSumSkillRead: 'Skill {name} letta',
+  aiSumRunCli: 'Ha eseguito {args}',
   aiSumWebSearch: 'Ricerca web',
   aiSumWebSearchDone: 'Ricerca di "{query}" ({count} risultati)',
   aiSumImageSearch: 'Ricerca immagini',
@@ -148,6 +165,9 @@ export const it = {
     'Sono arrivati {blocks} blocchi prima che la scrittura si interrompesse. Conservare questa parte o scartarla?',
   aiPartialAdopt: 'Conserva',
   aiPartialDiscard: 'Scarta',
+  aiSumProtectedBlocked:
+    'Non applicato: il documento è protetto al di fuori delle aree modificabili',
+  aiSumScopeBlocked: 'Non applicato: fuori dalla selezione',
   aiSumInsertedBlocks: '{count} blocco/i inserito/i',
   aiSumCreateDocument: 'Crea nuovo documento',
   aiSumCreatedDocument: '{name} creato',
@@ -197,7 +217,12 @@ export const it = {
   aiMindMapAskPrompt: 'Parlami di "{label}" in questo documento',
   aiMindMapJump: 'Vai al passaggio citato',
   aiMindMapExport: 'Esporta PNG',
+  aiMindMapExportSvg: 'Esporta SVG',
+  aiMindMapInsert: 'Inserisci nel documento',
   aiMindMapReset: 'Reimposta vista',
   aiMindMapExpand: 'Espandi ramo',
   aiMindMapCollapse: 'Comprimi ramo',
+  aiMindMapToggleLayout: 'Cambia layout',
+  aiMindMapLayoutTopDown: 'Passa al layout dall’alto verso il basso',
+  aiMindMapLayoutLeftRight: 'Passa al layout da sinistra a destra',
 } satisfies Record<keyof typeof zh, string>

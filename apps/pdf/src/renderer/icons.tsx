@@ -54,6 +54,12 @@ export const IconUnderline = () => (
     <path d="M5.89 19.5 L18.11 19.5" strokeWidth={1.85} />
   </Icon>
 )
+/** Wavy line: three quadratic humps, the squiggly-markup glyph */
+export const IconSquiggly = () => (
+  <Icon>
+    <path d="M4.2 13.1 C5.7 10.4 7.2 10.4 8.7 13.1 C10.2 15.8 11.7 15.8 13.2 13.1 C14.7 10.4 16.2 10.4 17.7 13.1 C19.2 15.8 20.7 15.8 22.2 13.1" />
+  </Icon>
+)
 export const IconStrike = () => (
   <Icon>
     <path d="M16.29 7.21 C15.72 5.52 14.03 4.5 12 4.5 C9.52 4.5 7.71 5.85 7.71 7.88 C7.71 9.46 8.73 10.36 10.65 10.93" />
@@ -71,6 +77,13 @@ export const IconInk = () => (
   <Icon>
     <path d="M16.15 4.85 L19.15 7.85 L8.9 18.1 L4.9 19.1 L5.9 15.1 Z" />
     <path d="M14.15 6.85 L17.15 9.85" />
+  </Icon>
+)
+export const IconEraser = () => (
+  <Icon>
+    <path d="M 13.71 4.72 L 19.28 10.29 L 11.14 18.42 H 7.51 L 4.72 15.64 a 1.5 1.5 0 0 1 0 -2.14 Z" />
+    <path d="M 9.22 9.22 L 14.78 14.78" />
+    <path d="M 11.14 18.42 H 19.49" />
   </Icon>
 )
 export const IconRect = () => (
@@ -95,6 +108,18 @@ export const IconNote = () => (
     <path d="M8.25 9.32 L15.75 9.32 M8.25 12 L13.07 12" />
   </Icon>
 )
+/** Insertion mark: the proofreader's caret wedge */
+export const IconCaret = () => (
+  <Icon>
+    <path d="M5.8 16.2 L12 9.4 L18.2 16.2" />
+  </Icon>
+)
+/** Regular pentagon outline */
+export const IconPolygon = () => (
+  <Icon>
+    <path d="M12 4.2 L19.6 9.7 L16.7 18.7 L7.3 18.7 L4.4 9.7 Z" />
+  </Icon>
+)
 export const IconSign = () => (
   <Icon>
     <path d="M5.5 15.1 C7.8 12.3 9.5 9 9.2 7 C9 5.7 7.9 5.9 7.6 7.4 C7.2 9.6 8.6 13.4 10.5 14.9 C12 16.1 13.9 15.3 14.7 13.8 C15.1 13 15.9 13 16.3 13.8 C16.7 14.7 17.7 15 18.5 14.4" />
@@ -104,9 +129,22 @@ export const IconSign = () => (
 /** Certificate signing: a seal with ribbon tails */
 export const IconCertSign = () => (
   <Icon>
-    <circle cx="12" cy="9.5" r="4.5" />
-    <path d="M9.6 9.6 L11.2 11.2 L14.6 7.8" />
-    <path d="M9 13.4 L7.5 19.5 L12 17.4 L16.5 19.5 L15 13.4" />
+    <circle cx="12" cy="9.3" r="4.86" />
+    <path d="M 9.41 9.41 L 11.14 11.14 L 14.81 7.46" />
+    <path d="M 8.76 13.51 L 7.14 20.1 L 12 17.83 L 16.86 20.1 L 15.24 13.51" />
+  </Icon>
+)
+/** Bates numbering: a # with a page corner */
+export const IconBates = () => (
+  <Icon>
+    <path d="M9 5 L7 19 M13 5 L11 19 M6.5 9 L17.5 9 M5.8 14 L16.8 14" />
+  </Icon>
+)
+/** Measurement: a ruler with tick marks */
+export const IconMeasure = () => (
+  <Icon>
+    <rect x="3.5" y="9" width="17" height="7" rx="1" />
+    <path d="M7.5 9 V12 M12 9 V13.5 M16.5 9 V12" />
   </Icon>
 )
 /** Signature panel: a shield with a check mark */
@@ -114,6 +152,14 @@ export const IconSignatures = () => (
   <Icon>
     <path d="M12 4 L18.5 6.4 V11.4 C18.5 15 15.9 18 12 19.6 C8.1 18 5.5 15 5.5 11.4 V6.4 Z" />
     <path d="M9.2 11.8 L11.2 13.8 L15 9.9" />
+  </Icon>
+)
+/** Document protection: a padlock */
+export const IconProtect = () => (
+  <Icon>
+    <rect x="5.5" y="10.5" width="13" height="8.5" rx="1.5" />
+    <path d="M8.5 10.5 V7.75 A3.5 3.5 0 0 1 15.5 7.75 V10.5" />
+    <path d="M12 13.75 V16.25" />
   </Icon>
 )
 export const IconPreviousField = () => (
@@ -130,8 +176,8 @@ export const IconNextField = () => (
 )
 export const IconCompleteForm = () => (
   <Icon>
-    <rect x="4.5" y="5" width="15" height="14" rx="1.5" />
-    <path d="M8 12 L10.8 14.8 L16.5 9" />
+    <rect x="5.02" y="5.49" width="13.95" height="13.02" rx="1.4" />
+    <path d="M 8.28 12 L 10.88 14.6 L 16.19 9.21" />
   </Icon>
 )
 export const IconFormAiFill = () => (
@@ -166,15 +212,15 @@ export const IconFieldCheckbox = () => (
 )
 export const IconFieldSignature = () => (
   <Icon>
-    <rect x="3.5" y="5.5" width="17" height="13" rx="1.5" strokeDasharray="2 1.6" />
-    <path d="M6.5 14.5 C8 11.5 9 9.5 9.2 8.8 C9.4 9.6 9.4 12 10.8 13.6 C11.8 14.7 13 13.6 13.6 12.8 C14 12.3 14.5 12.5 14.8 13.1 C15.2 13.9 16.2 14.3 17.5 13.5" />
+    <rect x="4.18" y="6.02" width="15.64" height="11.96" rx="1.38" strokeDasharray="2 1.6" />
+    <path d="M 6.94 14.3 C 8.32 11.54 9.24 9.7 9.42 9.06 C 9.61 9.79 9.61 12 10.9 13.47 C 11.82 14.48 12.92 13.47 13.47 12.74 C 13.84 12.28 14.3 12.46 14.58 13.01 C 14.94 13.75 15.86 14.12 17.06 13.38" />
   </Icon>
 )
 export const IconFieldDate = () => (
   <Icon>
-    <rect x="3.5" y="5.5" width="17" height="14" rx="1.5" />
-    <path d="M3.5 9.5 H20.5 M8 3.5 V7 M16 3.5 V7" />
-    <path d="M7 13 H9 M11 13 H13 M15 13 H17 M7 16 H9 M11 16 H13" />
+    <rect x="4.78" y="6.48" width="14.45" height="11.9" rx="1.27" />
+    <path d="M 4.78 9.88 H 19.23 M 8.6 4.78 V 7.75 M 15.4 4.78 V 7.75" />
+    <path d="M 7.75 12.85 H 9.45 M 11.15 12.85 H 12.85 M 14.55 12.85 H 16.25 M 7.75 15.4 H 9.45 M 11.15 15.4 H 12.85" />
   </Icon>
 )
 export const IconFieldRadio = () => (
@@ -192,8 +238,8 @@ export const IconFieldChoice = () => (
 )
 export const IconFieldDetect = () => (
   <Icon>
-    <path d="M4 8 V5.5 A1.5 1.5 0 0 1 5.5 4 H8 M16 4 H18.5 A1.5 1.5 0 0 1 20 5.5 V8 M20 16 V18.5 A1.5 1.5 0 0 1 18.5 20 H16 M8 20 H5.5 A1.5 1.5 0 0 1 4 18.5 V16" />
-    <rect x="7.5" y="9.5" width="9" height="5" rx="1" />
+    <path d="M 5.12 8.56 V 6.41 A 1.29 1.29 0 0 1 6.41 5.12 H 8.56 M 15.44 5.12 H 17.59 A 1.29 1.29 0 0 1 18.88 6.41 V 8.56 M 18.88 15.44 V 17.59 A 1.29 1.29 0 0 1 17.59 18.88 H 15.44 M 8.56 18.88 H 6.41 A 1.29 1.29 0 0 1 5.12 17.59 V 15.44" />
+    <rect x="8.13" y="9.85" width="7.74" height="4.3" rx="0.86" />
   </Icon>
 )
 export const IconFieldArrange = () => (
@@ -205,9 +251,9 @@ export const IconFieldArrange = () => (
 )
 export const IconFieldKeep = () => (
   <Icon>
-    <rect x="3.5" y="4" width="11" height="7" rx="1.5" />
-    <rect x="9.5" y="13" width="11" height="7" rx="1.5" />
-    <path d="M17 6.5 H20.5 M18.75 4.75 V8.25" />
+    <rect x="4.52" y="4.96" width="9.68" height="6.16" rx="1.32" />
+    <rect x="9.8" y="12.88" width="9.68" height="6.16" rx="1.32" />
+    <path d="M 16.4 7.16 H 19.48 M 17.94 5.62 V 8.7" />
   </Icon>
 )
 export const IconFieldPreview = () => (
@@ -252,6 +298,25 @@ export const IconEditImage = () => (
     <path d="M14.2 18.9 L19.7 13.4 A1.06 1.06 0 0 0 18.2 11.9 L12.7 17.4 L12.2 19.4 Z" />
   </Icon>
 )
+export const IconHand = () => (
+  <Icon>
+    <path d="M8.5 12.5 V6.2 a1.3 1.3 0 0 1 2.6 0 V11 M11.1 10.5 V5 a1.3 1.3 0 0 1 2.6 0 V11 M13.7 10.8 V6.2 a1.3 1.3 0 0 1 2.6 0 V12 M16.3 11.5 V8.6 a1.3 1.3 0 0 1 2.6 0 V14.5 a5.5 5.5 0 0 1-5.5 5.5 h-1.2 a5 5 0 0 1-4.1-2.1 L5.4 14 a1.3 1.3 0 0 1 2.1-1.5 l1 1.3" />
+  </Icon>
+)
+/** "Select region for AI" (genoffice#3161): a dashed region with a spark in its corner */
+export const IconAiRegion = () => (
+  <Icon>
+    <path d="M 5.25 8.4 V 6.15 a 0.9 0.9 0 0 1 0.9 -0.9 H 8.4 M 11.1 5.25 h 1.8 M 15.6 5.25 h 2.25 a 0.9 0.9 0 0 1 0.9 0.9 V 8.4 M 18.75 11.1 v 1.8 M 5.25 11.1 v 1.8 M 5.25 15.6 v 2.25 a 0.9 0.9 0 0 0 0.9 0.9 H 8.4 M 11.1 18.75 h 1.8" />
+    <path d="M 16.95 14.25 l 0.72 1.53 l 1.53 0.72 l -1.53 0.72 l -0.72 1.53 l -0.72 -1.53 l -1.53 -0.72 l 1.53 -0.72 Z" />
+  </Icon>
+)
+export const IconLineWidth = () => (
+  <Icon>
+    <path d="M5 6.5 H19" strokeWidth="1" />
+    <path d="M5 11 H19" strokeWidth="2" />
+    <path d="M5 16.75 H19" strokeWidth="3.5" />
+  </Icon>
+)
 export const IconNight = () => (
   <Icon>
     <path d="M19.5 13.48 A 7.58 7.58 0 0 1 10.52 4.5 A 7.58 7.58 0 1 0 19.5 13.48 Z" />
@@ -270,9 +335,9 @@ export const IconSinglePage = () => (
 )
 export const IconWatermark = () => (
   <Icon>
-    <rect x="4.5" y="5.04" width="15" height="13.93" rx="1.07" />
-    <path d="M7.71 15.75 L15.75 7.71" />
-    <path d="M7.71 11.46 L11.46 7.71 M12.54 15.75 L16.29 12" />
+    <rect x="5.02" y="5.53" width="13.95" height="12.95" rx="1" />
+    <path d="M 8.01 15.49 L 15.49 8.01" />
+    <path d="M 8.01 11.5 L 11.5 8.01 M 12.5 15.49 L 15.99 12" />
   </Icon>
 )
 export const IconProps = () => (
@@ -352,8 +417,8 @@ export const IconMergePdf = () => (
 )
 export const IconMergePages = () => (
   <Icon>
-    <rect x="5" y="4.5" width="14" height="15" rx="1" />
-    <path d="M12 4.5 V19.5 M5 12 H19" />
+    <rect x="5.49" y="5.02" width="13.02" height="13.95" rx="0.93" />
+    <path d="M 12 5.02 V 18.98 M 5.49 12 H 18.51" />
   </Icon>
 )
 
@@ -365,9 +430,9 @@ export const IconReplacePages = () => (
 )
 export const IconSplitPages = () => (
   <Icon>
-    <rect x="5" y="4.5" width="14" height="15" rx="1" />
-    <path d="M12 4.5 V19.5" strokeDasharray="2.2 1.8" />
-    <path d="M8.2 12 L5.8 12 M6.6 10.8 L5.4 12 L6.6 13.2 M15.8 12 L18.2 12 M17.4 10.8 L18.6 12 L17.4 13.2" />
+    <rect x="5.49" y="5.02" width="13.02" height="13.95" rx="0.93" />
+    <path d="M 12 5.02 V 18.98" strokeDasharray="2.2 1.8" />
+    <path d="M 8.47 12 L 6.23 12 M 6.98 10.88 L 5.86 12 L 6.98 13.12 M 15.53 12 L 17.77 12 M 17.02 10.88 L 18.14 12 L 17.02 13.12" />
   </Icon>
 )
 export const IconCropPages = () => (
@@ -378,8 +443,8 @@ export const IconCropPages = () => (
 )
 export const IconPageSize = () => (
   <Icon>
-    <rect x="4.5" y="4.5" width="15" height="15" rx="1" />
-    <rect x="8.5" y="8.5" width="7" height="9" rx="0.8" strokeDasharray="2 1.6" />
+    <rect x="5.25" y="5.25" width="13.5" height="13.5" rx="0.9" />
+    <rect x="8.85" y="8.85" width="6.3" height="8.1" rx="0.72" strokeDasharray="2 1.6" />
   </Icon>
 )
 export const IconFitWidth = () => (
@@ -588,6 +653,14 @@ export const IconAiKeyPoints = () => (
   </svg>
 )
 
+export function IconComments({ size = 16 }: { size?: number }): ReactElement {
+  return (
+    <Icon size={size}>
+      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z" />
+    </Icon>
+  )
+}
+
 // ── password dialog (Lucide eye / eye-off / alert, shared DS field icons) ──
 
 export function IconEye({ size = 16 }: { size?: number }): ReactElement {
@@ -616,6 +689,15 @@ export function IconAlert({ size = 13 }: { size?: number }): ReactElement {
       <circle cx="12" cy="12" r="10" />
       <path d="M12 8v4" />
       <path d="M12 16h.01" />
+    </Icon>
+  )
+}
+
+export function IconLink({ size = 16 }: { size?: number }): ReactElement {
+  return (
+    <Icon size={size}>
+      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
     </Icon>
   )
 }

@@ -57,11 +57,13 @@ function Svg({ size = 20, children }: IconProps & { children: ReactNode }) {
 export function IconTaskList(props: IconProps) {
   return (
     <Svg {...props}>
-      <rect x="1.8" y="2.2" width="4.4" height="4.4" rx="1" />
-      <path d="M3.2 4.4l1 1 1.7-1.9" />
-      <path d="M8.8 4.4h5.4" />
-      <rect x="1.8" y="9.4" width="4.4" height="4.4" rx="1" />
-      <path d="M8.8 11.6h5.4" />
+      {/* 0.92x about the centre: the two boxes filled the canvas edge to edge
+          and read a size larger than the bullet and number lists beside it */}
+      <rect x="2.3" y="2.65" width="4.05" height="4.05" rx="0.9" />
+      <path d="M3.6 4.7l0.9 0.9 1.55-1.75" />
+      <path d="M8.75 4.7h4.95" />
+      <rect x="2.3" y="9.3" width="4.05" height="4.05" rx="0.9" />
+      <path d="M8.75 11.3h4.95" />
     </Svg>
   )
 }
@@ -70,18 +72,20 @@ export function IconHr(props: IconProps) {
   return (
     <Svg {...props}>
       <path d="M2 8h12" />
-      <path d="M4.5 4.2h7M4.5 11.8h7" opacity="0.45" />
+      <path d="M4.5 4.2h7M4.5 11.8h7" opacity="0.55" />
     </Svg>
   )
 }
 
 /* raw-text lines with a caret — reads as "the text itself", and stays clear of
- * the chevron pair IconInlineCode already uses for inline-code formatting */
+ * the chevron pair IconInlineCode already uses for inline-code formatting.
+ * The lines are drawn in full ink: faded, the whole glyph read as a disabled
+ * button on the flat grey toolbar. The caret stands clear of them instead. */
 export function IconSourceCode(props: IconProps) {
   return (
     <Svg {...props}>
-      <path d="M2.2 3.4h11.6M2.2 6.6h7.2M2.2 9.8h11.6M2.2 13h5.4" opacity="0.55" />
-      <path d="M12.4 9.4v3.2" strokeWidth="1.4" />
+      <path d="M2.2 3.4h11.6M2.2 6.6h7.2M2.2 9.8h7.2M2.2 13h5.4" />
+      <path d="M12.6 8.6v4.6" />
     </Svg>
   )
 }
@@ -91,9 +95,10 @@ export function IconSourceCode(props: IconProps) {
 export function IconProperties(props: IconProps) {
   return (
     <Svg {...props}>
-      <path d="M2.2 4.6h11.6M2.2 11.4h11.6" />
-      <circle cx="10.2" cy="4.6" r="1.7" fill="currentColor" stroke="none" />
-      <circle cx="5.6" cy="11.4" r="1.7" fill="currentColor" stroke="none" />
+      {/* open knobs on a broken line: solid dots were blobs among the line glyphs */}
+      <path d="M2.2 4.6h6.2M12 4.6h1.8M2.2 11.4h1.6M7.4 11.4h6.4" />
+      <circle cx="10.2" cy="4.6" r="1.8" />
+      <circle cx="5.6" cy="11.4" r="1.8" />
     </Svg>
   )
 }
@@ -221,6 +226,15 @@ export function IconPalette(props: IconProps) {
   )
 }
 
+/** A tag: the # glyph */
+export function IconTag(props: IconProps) {
+  return (
+    <Svg {...props}>
+      {/* the old path was drawn for a larger canvas and ran off the bottom edge */}
+      <path d="M6.5 2.8 5.3 13.2M10.7 2.8 9.5 13.2M3.3 6.2h10M2.7 9.8h10" />
+    </Svg>
+  )
+}
 export function IconBacklinks(props: IconProps) {
   return (
     <Svg {...props}>
@@ -238,6 +252,16 @@ export function IconGraph(props: IconProps) {
       <circle cx="3" cy="12.2" r="1.9" />
       <circle cx="13" cy="12.2" r="1.9" />
       <path d="M7.1 5.1L3.9 10.4M8.9 5.1l3.2 5.3M4.9 12.2h6.2" />
+    </Svg>
+  )
+}
+
+/** A block with a link on it: text lines and a chain link */
+export function IconBlockLink(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M2.5 4h8M2.5 7.5h5.5M2.5 11h4" />
+      <path d="M9.3 12.6h-.8a2.1 2.1 0 0 1 0-4.2h.8M12.2 8.4h.8a2.1 2.1 0 0 1 0 4.2h-.8M9.6 10.5h3.1" />
     </Svg>
   )
 }

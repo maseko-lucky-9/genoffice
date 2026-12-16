@@ -1,4 +1,6 @@
+import { eqLayoutText } from '../editor/eq-layout'
 import type { Editor } from '@tiptap/core'
+import { REDACT_MARK } from './redact'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { TextSelection } from '@tiptap/pm/state'
 import {
@@ -9,10 +11,17 @@ import {
   type TableModel,
 } from '@genoffice/docx-engine'
 import { pmTableToModel, tableModelToPmNode, type PmMark, type PmNode } from '../editor/convert'
+import { wordTableCell, wordTableModel } from '../editor/new-table'
 import { equationBlockJson, inlineEquationNodeJson } from '../editor/equation'
 import { inheritFrom, inheritTableFormatting, sameBlockRole } from './inherit-formatting'
-import { TRACK_IGNORE, type RevisionRange } from '../editor/revisions'
-import { countWords } from '../word-count'
+import { TRACK_AUTHOR, TRACK_IGNORE, type RevisionRange } from '../editor/revisions'
+import { aiRevisionAuthor } from './revision-author'
+import {
+  countWords,
+  documentTextForWordCount,
+  leafTextForWordCount,
+  listLabelText,
+} from '../word-count'
 import { blockRangePositions, isTrackedDeleted, liveText } from './doc-utils'
 import {
   modelTextOf,
@@ -24,6 +33,7 @@ import {
 import { opSignatures } from './ops'
 import { pageSetupContextLines, type AiSectionState } from './page-setup'
 import { listRevisionEntries } from './revision-ops'
+import type { StoryRevision } from '../editor/story-revisions'
 
 export { blockRangePositions, isTrackedDeleted, liveText }
 
@@ -75,6 +85,8 @@ export const OPS_GUIDE = [
   '- "Center all images" → ops: [{"op":"setImageProperties","target":{"nodeType":"image"},"align":"center"}]',
   '- "In block 5, change 8% to 9%" → ops: [{"op":"findReplace","find":"8%","replace":"9%","target":{"blockIndexes":[5]}}]',
   '- "Bold every TODO:" → ops: [{"op":"setMatchedFont","text":"TODO:","bold":true}]',
+  '- "Turn all the red text back to normal" → ops: [{"op":"setMatchedFont","matchColor":"#FF0000","color":null}]  (read_blocks shows the red runs as <span style="color:#FF0000">; links and other colors are untouched)',
+  '- "Make every 9 pt run 10.5 pt" → ops: [{"op":"setMatchedFont","matchFontSize":9,"fontSize":10.5}]',
   '- "Make the selected words 14 pt blue" (partial selection) → ops: [{"op":"setFont","target":{"scope":"selection"},"fontSize":14,"color":"#1A73E8"}]',
   '- "Two-character first-line indent for the whole document" (11 pt font) → one setParagraphFormat for docParagraph with "indentFirstLine":440',
   '- "Insert a table of contents at the beginning" → ops: [{"op":"insertToc","afterBlockIndex":-1}]; if the user wants the TOC on its own page, also setParagraphFormat the first body block after the TOC with "pageBreakBefore":true',
@@ -100,7 +112,10 @@ export const HTML_RULES = [
   '- Use <pre> for code samples (monospace font + shading, line breaks preserved); use <blockquote> for quotations (indent + left bar)',
   '- Use <formula>LaTeX</formula> for math (produces native Word equations): as a top-level block it becomes its own centered paragraph; placed inside <p>/<li>/<h*> text it is an inline formula flowing with the text, e.g. <p>From <formula>E = mc^2</formula> we know…</p>; supports the common subset of \\frac \\sqrt super/subscripts \\sum \\int \\lim matrix environments Greek letters etc., the align environment is not supported; invalid LaTeX fails the whole call — fix and retry',
   '- Do not include <html>/<body>, markdown code fences, or explanatory text',
+  '- Layout CSS is not read (style / class attributes, <div> wrappers, flex, grid, float, columns): text flowing in columns comes from set_page_setup columns, and a table is the only way to put items side by side',
   "- <sel>…</sel> appears only in the context to mark the user's selection; it is not a tag you may write",
+  '- <img src="doc:B.I"> in read_blocks output is picture I of block B. To keep a picture when you replace its block, copy that exact tag into the new HTML where the picture should sit; a replaced range whose pictures you leave out loses them (the tool result says so). Any other <img> is ignored — new pictures go through insert_picture',
+  '- <span style="color:#RRGGBB;font-size:Npt"> appears only in read_blocks output, on runs whose color or size differs from the rest of the block (color:auto / font-size:default = back to the block\'s normal style); it is read-only — writing <span> has no effect, change colors and sizes with the apply_ops formatting commands',
   '- Organize long content into sections with h2/h3 (unless the user only wants a single paragraph)',
   '- Keep the same language as the original document / user instruction, unless translation is requested',
 ].join('\n')
@@ -124,7 +139,7 @@ export const AGENT_SYSTEM_PROMPT = [
   '- Content changes: use insert_content for new content, and replace_blocks to rewrite/replace existing blocks (pass a block index range and the new HTML); replaced blocks pass their paragraph and text formatting (font, size, color, indent, spacing, alignment) on to the new blocks automatically, and a rewritten table keeps its widths, borders, shading and cell formatting, so a rewrite never needs follow-up formatting commands;',
   '- Long new content (drafting a whole document, a chapter, a full report/article/translation — anything beyond a few paragraphs) goes through write_document: you pass the plan and the reference material, and the system writer streams the text into the document while the user watches; never paste long content into insert_content. When the document is blank and the user asks for content, use write_document;',
   '- Formatting, structure, and batch operations (color/font size/line spacing/alignment/indent/heading level/find & replace/delete/move/list conversion) go through apply_ops — do not rewrite whole blocks with replace_blocks;',
-  '- Small in-place text fixes (changing a few words inside a sentence) go through apply_ops findReplace with a target — do not rewrite the whole block; styling every occurrence of a phrase (e.g. bold each "TODO") uses setMatchedFont;',
+  '- Small in-place text fixes (changing a few words inside a sentence) go through apply_ops findReplace with a target — do not rewrite the whole block; styling every occurrence of a phrase (e.g. bold each "TODO") uses setMatchedFont, and so does restyling every run of a given color or size (matchColor / matchFontSize) — never rewrite blocks or restyle whole blocks to fix a few runs;',
   '- When the user has text selected, the message includes the selection block indexes and content; rewrite-style requests apply to the selection by default;',
   '- When only part of a block is selected, the selected span is delimited by <sel>…</sel> and repeated as "Selected text": "this"/"the selected text" means exactly that span. Restyle it with apply_ops and target {"scope":"selection"} (run-level ops then touch only the selected characters); rewrite it with replace_selection. Never restyle or rewrite the whole block for a partial selection;',
   '- Web search: use web_search when you need up-to-date information/data/fact checking; search before writing about uncertain facts — do not fabricate;',
@@ -147,7 +162,7 @@ export const AGENT_SYSTEM_PROMPT = [
   "- Dates follow the user's locale; never change text outside the placeholders.",
   '',
   '# Fields, footnotes & endnotes',
-  '- insertField writes real Word fields (SEQ caption numbers, DATE/TIME, REF/PAGEREF to a bookmark, MERGEFIELD, PAGE/NUMPAGES, AUTHOR…). Results the editor cannot compute (page numbers, document properties) are placeholders marked for Word to recompute when the file opens; mention that when you report. TOC → insertToc, never insertField.',
+  '- insertField writes real Word fields (SEQ caption numbers, DATE/TIME, REF/PAGEREF to a bookmark, MERGEFIELD, PAGE/NUMPAGES, AUTHOR…). Caption numbers get their real value when the document is saved, and page numbers (PAGE, NUMPAGES, PAGEREF) when it is saved from the page view. Results the editor cannot compute at all (document properties, a REF with a position switch) are placeholders marked for Word to recompute when the file opens; mention that when you report. TOC → insertToc, never insertField.',
   '- insert_footnote / insert_endnote put a superscript reference mark into a block (after afterText, else at its end) and store the note text; read_notes lists notes with ids and anchored blocks; edit_note changes the text of one in place (findReplace inside the note, id kept); delete_note removes one with its mark. Notes are not document blocks — never reach them via block indexes or rewrite a block just to change its note.',
   '',
   '# Headers & footers',
@@ -169,7 +184,7 @@ export const AGENT_SYSTEM_PROMPT = [
   '- The root is the document title (or the focus topic when the user named one — also pass it as `focus`); its children are the main sections/headings, then key concepts, 2-5 per node, 2-4 levels deep;',
   "- Labels are short phrases (2-8 words) in the document's own language and wording, taken from its headings and key sentences — never invent topics the document does not cover;",
   "- Cite each node's source with `block` (a block index from the current block list); omit it for nodes that span several blocks. Only cite indexes that exist;",
-  '- generate_mindmap does not modify the document. After it returns, reply with one short sentence (e.g. that the map is ready and branches can be expanded).',
+  "- generate_mindmap does not modify the document. After it returns, reply with one short sentence (e.g. that the map is ready and branches can be expanded). If the user wants the map inside the document, point at the card's insert button — it places the map in the document as a picture.",
   '',
   '# HTML fragment rules',
   HTML_RULES,
@@ -178,7 +193,7 @@ export const AGENT_SYSTEM_PROMPT = [
   OPS_GUIDE,
 ].join('\n')
 
-export { countWords }
+export { countWords, documentTextForWordCount }
 
 // ---- selection scope ----
 
@@ -248,7 +263,55 @@ function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-function wrapInlineText(raw: string, marks: PmMark[]): string {
+/** The run style a block's text mostly uses; runs that differ from it are the ones worth showing. */
+interface RunStyle {
+  color: string | null
+  sizeHalfPoints: number | null
+}
+
+function runStyleOf(marks: PmMark[]): RunStyle {
+  const ts = marks.find((m: PmMark) => m.type === 'docTextStyle')
+  const color = ts?.attrs?.color
+  const size = ts?.attrs?.sizeHalfPoints
+  return {
+    // 'auto' is Word's explicit automatic color: the same as no color
+    color: typeof color === 'string' && color && color !== 'auto' ? color.toUpperCase() : null,
+    sizeHalfPoints: typeof size === 'number' ? size : null,
+  }
+}
+
+function dominantRunStyle(content: PmNode[] | undefined): RunStyle {
+  const colors = new Map<string | null, number>()
+  const sizes = new Map<number | null, number>()
+  for (const node of content ?? []) {
+    if (node.type !== 'text' || !node.text) continue
+    // pending deletions are hidden from the model, so they must not set its baseline
+    if ((node.marks ?? []).some((m: PmMark) => m.type === 'del')) continue
+    const { color, sizeHalfPoints } = runStyleOf(node.marks ?? [])
+    colors.set(color, (colors.get(color) ?? 0) + node.text.length)
+    sizes.set(sizeHalfPoints, (sizes.get(sizeHalfPoints) ?? 0) + node.text.length)
+  }
+  const top = <T>(m: Map<T, number>, fallback: T): T =>
+    [...m.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? fallback
+  return { color: top(colors, null), sizeHalfPoints: top(sizes, null) }
+}
+
+/**
+ * Color / size the model needs to see: only where a run departs from the
+ * block's dominant style, so a uniformly styled document reads as plain text
+ * and a red correction or an oversized word stands out. Read-only markup —
+ * the parser drops <span> styles (formatting goes through apply_ops).
+ */
+function styleAttr(marks: PmMark[], base: RunStyle): string {
+  const { color, sizeHalfPoints } = runStyleOf(marks)
+  const decl: string[] = []
+  if (color !== base.color) decl.push(`color:${color ? `#${color}` : 'auto'}`)
+  if (sizeHalfPoints !== base.sizeHalfPoints)
+    decl.push(`font-size:${sizeHalfPoints === null ? 'default' : `${sizeHalfPoints / 2}pt`}`)
+  return decl.length ? ` style="${decl.join(';')}"` : ''
+}
+
+function wrapInlineText(raw: string, marks: PmMark[], base?: RunStyle): string {
   let text = escapeHtml(raw)
   const has = (type: string) => marks.some((m: PmMark) => m.type === type)
   if (has('bold')) text = `<strong>${text}</strong>`
@@ -257,17 +320,37 @@ function wrapInlineText(raw: string, marks: PmMark[]): string {
   if (has('strike')) text = `<s>${text}</s>`
   const link = marks.find((m: PmMark) => m.type === 'link')
   if (link?.attrs?.href) text = `<a href="${escapeHtml(String(link.attrs.href))}">${text}</a>`
+  const style = base ? styleAttr(marks, base) : ''
+  if (style) text = `<span${style}>${text}</span>`
   return text
 }
 
 /** Export hook: maps a picture's source to the `src` the restricted HTML should carry; null drops it. */
 export type ImageSrcMapper = (src: string) => string | null
 
-function inlineAtomToHtml(node: PmNode, image?: ImageSrcMapper): string {
+/** `doc:B.I` — the I-th picture of block B; read_blocks shows it, replace_blocks resolves it back to the picture */
+export const IMAGE_REF_PREFIX = 'doc:'
+const IMAGE_REF_RE = /^doc:(\d+)\.(\d+)$/
+
+/** per-block counter handing out picture ordinals while a block serializes */
+interface ImageRefs {
+  block: number
+  next: number
+}
+
+function inlineAtomToHtml(node: PmNode, image?: ImageSrcMapper, refs?: ImageRefs): string {
   if (node.type === 'hardBreak') return '<br>'
   if (node.type === 'docInlineImage') {
-    const src = image && !node.attrs?.rule ? image(String(node.attrs?.dataUrl ?? '')) : null
-    return src ? `<img src="${escapeHtml(src)}">` : ''
+    // a rule image is decoration; a withheld picture must never become a fetchable ref
+    if (node.attrs?.rule || node.attrs?.redact) return ''
+    if (image) {
+      const src = image(String(node.attrs?.dataUrl ?? ''))
+      return src ? `<img src="${escapeHtml(src)}">` : ''
+    }
+    // the model's view: a picture is content it must see (an image-only
+    // paragraph used to read as <p></p> and got replaced away), and the ref
+    // lets it keep the picture when rewriting the block
+    return refs ? `<img src="${IMAGE_REF_PREFIX}${refs.block}.${refs.next++}">` : ''
   }
   if (node.type === 'docInlineMath') {
     // editor-created formulas round-trip as LaTeX; parsed-from-docx ones
@@ -275,7 +358,9 @@ function inlineAtomToHtml(node: PmNode, image?: ImageSrcMapper): string {
     const source = String(node.attrs?.latex ?? '') || String(node.attrs?.text ?? '')
     return source ? `<formula>${escapeHtml(source)}</formula>` : ''
   }
+  if (node.type === 'docMathTypeField') return escapeHtml(String(node.attrs?.text ?? ''))
   if (node.type === 'docRuby') return escapeHtml(String(node.attrs?.base ?? ''))
+  if (node.type === 'docEqLayout') return escapeHtml(eqLayoutText(node.attrs ?? {}))
   return ''
 }
 
@@ -294,8 +379,10 @@ function inlineToHtml(
   content: PmNode[] | undefined,
   sel?: InlineSelection,
   image?: ImageSrcMapper,
+  refs?: ImageRefs,
 ): string {
   if (!content) return ''
+  const base = dominantRunStyle(content)
   let html = ''
   let pos = 0
   let open = false
@@ -324,13 +411,14 @@ function inlineToHtml(
       cuts.push(end)
       for (let i = 0; i < cuts.length - 1; i++) {
         boundary(cuts[i])
-        if (!deleted) html += wrapInlineText(text.slice(cuts[i] - pos, cuts[i + 1] - pos), marks)
+        if (!deleted)
+          html += wrapInlineText(text.slice(cuts[i] - pos, cuts[i + 1] - pos), marks, base)
       }
       pos = end
       continue
     }
     boundary(pos)
-    if (!deleted) html += inlineAtomToHtml(node, image)
+    if (!deleted) html += inlineAtomToHtml(node, image, refs)
     pos += 1
   }
   boundary(pos)
@@ -448,13 +536,38 @@ export function serializeRangeToHtml(
   const json = redactNode(editor.getJSON() as RedactableNode) as PmNode
   const children = (json.content ?? []).slice(startIndex, endIndex + 1)
   const parts: string[] = []
-  let listBuffer: { kind: string; items: string[] } | null = null
-
+  // Open lists, outermost first; a deeper Word level (ilvl) nests a list inside the open item,
+  // which is how parseList reads it back.
+  let listHtml = ''
+  let listBase = 0
+  const openLists: string[] = []
+  const listTag = (kind: string) => (kind === 'ordered' ? 'ol' : 'ul')
+  const closeList = () => {
+    listHtml += `</li></${listTag(openLists.pop()!)}>`
+  }
   const flushList = () => {
-    if (!listBuffer) return
-    const tag = listBuffer.kind === 'ordered' ? 'ol' : 'ul'
-    parts.push(`<${tag}>${listBuffer.items.join('')}</${tag}>`)
-    listBuffer = null
+    if (!openLists.length) return
+    while (openLists.length) closeList()
+    parts.push(listHtml)
+    listHtml = ''
+  }
+  const addListItem = (kind: string, ilvl: number, html: string) => {
+    // a range that starts mid-list: the shallowest level seen so far is the top
+    if (!openLists.length || ilvl < listBase) listBase = ilvl
+    const depth = Math.min(Math.max(ilvl - listBase, 0) + 1, openLists.length + 1)
+    while (openLists.length > depth) closeList()
+    if (openLists.length === depth && openLists[depth - 1] !== kind) {
+      if (depth === 1) {
+        flushList()
+        listBase = ilvl
+      } else closeList()
+    }
+    if (openLists.length < depth) {
+      listHtml += `<${listTag(kind)}><li>${html}`
+      openLists.push(kind)
+    } else {
+      listHtml += `</li><li>${html}`
+    }
   }
   const inlineSel = (i: number): InlineSelection | undefined => {
     if (!sel) return undefined
@@ -472,25 +585,28 @@ export function serializeRangeToHtml(
       flushList()
       continue
     }
+    const refs: ImageRefs | undefined = image ? undefined : { block: startIndex + i, next: 0 }
     if (node.type === 'docHeading') {
       flushList()
       const level = Math.min(Math.max(Number(node.attrs?.level) || 1, 1), 6)
-      parts.push(`<h${level}>${inlineToHtml(node.content, inlineSel(i), image)}</h${level}>`)
+      parts.push(`<h${level}>${inlineToHtml(node.content, inlineSel(i), image, refs)}</h${level}>`)
     } else if (node.type === 'docListItem') {
       const kind = (node.attrs?.kind as string) ?? 'bullet'
-      if (!listBuffer || listBuffer.kind !== kind) {
-        flushList()
-        listBuffer = { kind, items: [] }
-      }
-      listBuffer.items.push(`<li>${inlineToHtml(node.content, inlineSel(i), image)}</li>`)
+      addListItem(
+        kind,
+        Number(node.attrs?.ilvl) || 0,
+        inlineToHtml(node.content, inlineSel(i), image, refs),
+      )
     } else if (node.type === 'docParagraph') {
       flushList()
       if (isCodeParagraph(node)) {
         parts.push(`<pre>${codeToHtml(node.content, inlineSel(i))}</pre>`)
       } else if (isQuoteParagraph(node)) {
-        parts.push(`<blockquote>${inlineToHtml(node.content, inlineSel(i), image)}</blockquote>`)
+        parts.push(
+          `<blockquote>${inlineToHtml(node.content, inlineSel(i), image, refs)}</blockquote>`,
+        )
       } else {
-        parts.push(`<p>${inlineToHtml(node.content, inlineSel(i), image)}</p>`)
+        parts.push(`<p>${inlineToHtml(node.content, inlineSel(i), image, refs)}</p>`)
       }
     } else if (node.type === 'docTable') {
       flushList()
@@ -582,6 +698,12 @@ export function buildDocumentContext(
   let index = 0
   let fullText = ''
   let hasPendingDeletions = false
+  // textBetween's blockSeparator: between block units, never leading or trailing
+  let fullTextFirst = true
+  const appendFullText = (text: string) => {
+    fullText += fullTextFirst ? text : ` ${text}`
+    fullTextFirst = false
+  }
   editor.state.doc.forEach((node) => {
     let type: string
     let preview: string
@@ -598,14 +720,24 @@ export function buildDocumentContext(
         preview = `(picture, no text — use analyze_media with blockIndex ${index} to see it)`
       }
       if (deleted) hasPendingDeletions = true
-      else fullText += node.textContent
+      else if (node.textContent !== '') appendFullText(node.textContent)
     } else {
       deleted = isTrackedDeleted(node)
       const live = liveText(node)
       // deleted blocks show their struck text so the model can talk about the
       // revision, but that text never counts as current content
       preview = deleted ? node.textContent : live
-      if (!deleted) fullText += live
+      if (!deleted && !live.trim()) {
+        const pictures = inlineImagesOf(node).length
+        if (pictures > 0) preview = `(${pictures} picture${pictures === 1 ? '' : 's'}, no text)`
+      }
+      if (!deleted)
+        appendFullText(
+          liveText(node, false, {
+            blockSeparator: ' ',
+            leafText: leafTextForWordCount,
+          }),
+        )
       if (deleted || live !== node.textContent) hasPendingDeletions = true
       if (node.type.name === 'docHeading') {
         type = `h${Math.min(Math.max(Number(node.attrs.level) || 1, 1), 6)}`
@@ -660,7 +792,9 @@ export function buildDocumentContext(
     : `No selection; cursor is in block ${scope.startIndex}`
 
   // authoritative stats for answer mode (previews above may be clipped)
-  const statsLine = `Full-text stats: words ${countWords(fullText)}, characters (no spaces) ${
+  // words as the status bar counts them: list numbers included (listLabelText)
+  const labelWords = countWords(listLabelText(editor.state.doc, editor.storage.listNumbering?.defs))
+  const statsLine = `Full-text stats: words ${countWords(fullText) + labelWords}, characters (no spaces) ${
     fullText.replace(/\s/g, '').length
   }, characters (with spaces) ${fullText.length}`
 
@@ -689,10 +823,10 @@ const REVISIONS_CONTEXT_MAX = 200
 const REVISION_KIND_LABEL: Record<RevisionRange['kind'], string> = {
   ins: 'inserted',
   del: 'deleted',
-  // ins+del marks on the same text: added while tracking, then deleted —
-  // never part of the base document; both accept and reject remove it
-  both: 'inserted then deleted (not in the base document)',
   pPrChange: 'paragraph formatting changed',
+  paraMarkDel: 'paragraph mark deleted (joins the next paragraph)',
+  paraMarkIns: 'paragraph mark inserted',
+  paraMarkRPrChange: 'paragraph mark formatting changed',
   rPrChange: 'text formatting changed',
   moveFrom: 'moved away',
   moveTo: 'moved here',
@@ -702,18 +836,29 @@ const REVISION_KIND_LABEL: Record<RevisionRange['kind'], string> = {
   cellDel: 'table cell deleted',
   blockIns: 'block inserted',
   blockDel: 'block deleted',
+  tblPrChange: 'table formatting changed',
+  tblGridChange: 'table grid changed',
+  trPrChange: 'table row formatting changed',
+  tblPrExChange: 'table row exceptions changed',
+  tcPrChange: 'table cell formatting changed',
+  cellMerge: 'table cells merged',
+  numberingChange: 'numbering changed',
+  sectPrChange: 'section formatting changed',
+  protectedDel: 'deleted (inside protected content)',
+  protectedIns: 'inserted (inside protected content)',
 }
 
 /** flat listing of every pending tracked change; backs the read_revisions tool */
-export function buildRevisionsContext(editor: Editor): string {
-  const revisions = listRevisionEntries(editor.state.doc)
+export function buildRevisionsContext(editor: Editor, stories?: StoryRevision[]): string {
+  const revisions = listRevisionEntries(editor.state.doc, stories)
   if (revisions.length === 0) return '(the document has no tracked revisions)'
   const shown = revisions.slice(0, REVISIONS_CONTEXT_MAX)
   const lines = shown.map((rev) => {
     const date = rev.date ? ` on ${rev.date.slice(0, 10)}` : ''
     const excerpt = rev.text ? `: "${clip(rev.text, 200)}"` : ''
     const change = rev.change ? ` (${rev.change})` : ''
-    return `- ${rev.id} | block ${rev.blockIndex} | ${REVISION_KIND_LABEL[rev.kind]} by ${rev.author || 'unknown'}${date}${change}${excerpt}`
+    const where = rev.location ? `in ${rev.location}` : `block ${rev.blockIndex}`
+    return `- ${rev.id} | ${where} | ${REVISION_KIND_LABEL[rev.kind]} by ${rev.author || 'unknown'}${date}${change}${excerpt}`
   })
   const header = `Tracked revisions (${revisions.length} pending; deleted text shows what will disappear on accept; ids are positional and renumber after every edit):`
   const overflow =
@@ -818,6 +963,50 @@ export function isBlankDocument(editor: Editor): boolean {
   return first.type.name === 'docParagraph' && first.content.size === 0
 }
 
+/** the selection as the context quotes it: its blocks' HTML, with the exact span marked when partial */
+function selectionContextLines(editor: Editor, scope: SelectionScope): string[] {
+  const partial = partialSelection(editor, scope)
+  const selectionHtml = scope.isRange
+    ? clip(
+        serializeRangeToHtml(editor, scope.startIndex, scope.endIndex, partial),
+        SELECTION_MAX_CHARS,
+      )
+    : ''
+  if (!selectionHtml) return []
+  // `textBetween` would read the words; the context quotes the selection back
+  // to the model, so it has to be the projected read
+  const selectedText = partial
+    ? redactTextBetween(editor.getJSON() as RedactableNode, partial.from, partial.to)
+    : ''
+  return partial
+    ? [
+        `Content selected by the user (blocks ${scope.startIndex}-${scope.endIndex}; ONLY the span inside <sel>…</sel> is selected, the rest of these blocks is shown for context):`,
+        selectionHtml,
+        `Selected text (${selectedText.length} characters): "${clip(selectedText, 1000)}"`,
+      ]
+    : [
+        `Content selected by the user (blocks ${scope.startIndex}-${scope.endIndex}):`,
+        selectionHtml,
+      ]
+}
+
+/**
+ * Per-turn context of a "Selection only" run (genspark-ai/genoffice#3161): the
+ * selected blocks and where they sit, nothing else. No block list of the rest
+ * of the document, no headers, footers, page setup or comments. Edits outside
+ * the selected blocks are refused for the run (ai-scope-guard.ts), and the
+ * model may still read elsewhere with read_blocks when the request needs it.
+ */
+export function buildSelectionOnlyContext(editor: Editor, scope: SelectionScope): string {
+  const total = editor.state.doc.childCount
+  return [
+    `Selection-only request: the user limited this request to their selection. The rest of the document (${total} top-level blocks, indexes 0-${total - 1}) is not shown. Only blocks ${scope.startIndex}-${scope.endIndex} may be changed; edits anywhere else are refused. Read other blocks with read_blocks only when the request needs them.`,
+    selectionContextLines(editor, scope).join('\n'),
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
 /**
  * Per-turn context: fresh document skeleton + selection fragment injected
  * as a selection chip. Passing `scope` freezes the selection the prompt
@@ -832,28 +1021,7 @@ export function buildDocContext(
 ): string {
   const isEmptyDoc = isBlankDocument(editor)
   scope ??= getSelectionScope(editor)
-  const partial = partialSelection(editor, scope)
-  const selectionHtml = scope.isRange
-    ? clip(
-        serializeRangeToHtml(editor, scope.startIndex, scope.endIndex, partial),
-        SELECTION_MAX_CHARS,
-      )
-    : ''
-  // `textBetween` would read the words; the context quotes the selection back
-  // to the model, so it has to be the projected read
-  const selectedText = partial
-    ? redactTextBetween(editor.getJSON() as RedactableNode, partial.from, partial.to)
-    : ''
-  const selectionLines = partial
-    ? [
-        `Content selected by the user (blocks ${scope.startIndex}-${scope.endIndex}; ONLY the span inside <sel>…</sel> is selected, the rest of these blocks is shown for context):`,
-        selectionHtml,
-        `Selected text (${selectedText.length} characters): "${clip(selectedText, 1000)}"`,
-      ]
-    : [
-        `Content selected by the user (blocks ${scope.startIndex}-${scope.endIndex}):`,
-        selectionHtml,
-      ]
+  const selectionLines = selectionContextLines(editor, scope)
   return [
     isEmptyDoc
       ? 'The document is currently blank.'
@@ -861,7 +1029,7 @@ export function buildDocContext(
     // a blank body can still carry headers/footers (template setup): keep them visible
     isEmptyDoc && hf ? hfContextLines(hf).join('\n') : '',
     sections ? pageSetupContextLines(sections).join('\n') : '',
-    selectionHtml ? selectionLines.join('\n') : '',
+    selectionLines.join('\n'),
     comments && comments.length > 0 ? buildCommentsContext(editor, comments) : '',
   ]
     .filter(Boolean)
@@ -926,9 +1094,27 @@ function parseInline(element: Node, marks: PmMark[]): PmNode[] {
       nodes.push({ type: 'hardBreak' })
       return
     }
+    // HTML whitespace collapsing eats literal tabs, so a tab character needs a marker;
+    // a self-closing <span data-tab /> is an open tag in HTML, so its "children" are the
+    // text that follows and still have to be read
+    if (el.hasAttribute('data-tab')) {
+      nodes.push({ type: 'text', text: '\t', ...(marks.length > 0 ? { marks: [...marks] } : {}) })
+      nodes.push(...parseInline(el, marks))
+      return
+    }
     if (tag === 'a') {
       const href = el.getAttribute('href') ?? ''
       nodes.push(...parseInline(el, [...marks, { type: 'link', attrs: { href, rId: null } }]))
+      return
+    }
+    if (tag === 'img') {
+      const ref = IMAGE_REF_RE.exec(el.getAttribute('src') ?? '')
+      if (ref)
+        nodes.push({
+          type: IMAGE_REF_NODE,
+          attrs: { block: Number(ref[1]), index: Number(ref[2]) },
+        })
+      // any other <img> is not restricted HTML: pictures come in through insert_picture
       return
     }
     if (tag === 'formula') {
@@ -1043,21 +1229,12 @@ function parseTable(el: Element): PmNode | null {
   if (cols === 0) return null
   const headerRow = rawRows[0].some((c) => c.tagName.toLowerCase() === 'th')
   const rows: TableCell[][] = rawRows.map((cells, r) => {
-    const isHeader = headerRow && r === 0
-    const row: TableCell[] = cells.map((cell) => ({
-      paras: cellParas(cell),
-      ...(isHeader ? { bold: true, fill: TABLE_HEADER_FILL } : {}),
-    }))
-    while (row.length < cols)
-      row.push({ paras: [''], ...(isHeader ? { bold: true, fill: TABLE_HEADER_FILL } : {}) })
+    const style = headerRow && r === 0 ? { bold: true, fill: TABLE_HEADER_FILL } : undefined
+    const row = cells.map((cell) => wordTableCell(cellParas(cell), style))
+    while (row.length < cols) row.push(wordTableCell([''], style))
     return row
   })
-  // equal column grid, like the ribbon insert and the save-path backfill
-  // (pmTableToModel): without colWidthsPct the table renders with no <colgroup>,
-  // leaving the fixed-layout column grid to the browser — fragile against
-  // spanning pagination widgets and different from what a save/reload shows
-  const table: TableModel = { rows, colWidthsPct: Array.from({ length: cols }, () => 100 / cols) }
-  return tableModelToPmNode(table)
+  return tableModelToPmNode(wordTableModel(rows, cols))
 }
 
 /** <pre> -> mono/shaded paragraph; newlines preserved as hard breaks */
@@ -1094,6 +1271,70 @@ function parseBlockquote(el: Element): PmNode | null {
  * Parse a restricted HTML fragment returned by the model into top-level PmNodes.
  * Tolerates markdown code fences and plain-text responses.
  */
+/** placeholder emitted by the parser for `<img src="doc:B.I">`; resolveImageRefs swaps in the real picture */
+const IMAGE_REF_NODE = '__imageRef'
+
+/** the pictures read_blocks showed for this block, in the same order: no rules, no pending deletions, no withheld pictures */
+function inlineImagesOf(block: ProseMirrorNode): ProseMirrorNode[] {
+  const out: ProseMirrorNode[] = []
+  block.descendants((n) => {
+    if (
+      n.type.name === 'docInlineImage' &&
+      !n.attrs.rule &&
+      !n.marks.some((m) => m.type.name === 'del' || m.type.name === REDACT_MARK)
+    )
+      out.push(n)
+    return true
+  })
+  return out
+}
+
+/**
+ * Swap `<img src="doc:B.I">` placeholders for the pictures they name in the
+ * current document (before the edit lands). Unknown refs are dropped.
+ * Returns the blocks that were referenced, so replace_blocks can tell which
+ * pictures of the replaced range survive.
+ */
+export function resolveImageRefs(
+  editor: Editor,
+  nodes: PmNode[],
+): { nodes: PmNode[]; kept: Array<{ block: number; index: number }>; unresolved: number } {
+  const kept: Array<{ block: number; index: number }> = []
+  let unresolved = 0
+  const doc = editor.state.doc
+  const visit = (list: PmNode[]): PmNode[] =>
+    list.flatMap((n) => {
+      if (n.type === IMAGE_REF_NODE) {
+        const block = Number(n.attrs?.block)
+        const index = Number(n.attrs?.index)
+        const picture =
+          block >= 0 && block < doc.childCount ? inlineImagesOf(doc.child(block))[index] : undefined
+        if (!picture) {
+          unresolved++
+          return []
+        }
+        kept.push({ block, index })
+        return [picture.toJSON() as PmNode]
+      }
+      return n.content ? [{ ...n, content: visit(n.content) }] : [n]
+    })
+  return { nodes: visit(nodes), kept, unresolved }
+}
+
+/** pictures (non-rule inline images) inside top-level blocks [start, end] */
+export function countInlineImages(editor: Editor, start: number, end: number): number {
+  let n = 0
+  for (let i = start; i <= end && i < editor.state.doc.childCount; i++) {
+    const block = editor.state.doc.child(i)
+    if (!isTrackedDeleted(block)) n += inlineImagesOf(block).length
+  }
+  return n
+}
+
+const CONTAINER_TAGS = new Set(['div', 'section', 'article', 'main', 'header', 'footer', 'aside'])
+const BLOCK_CHILD =
+  ':is(div, section, article, main, header, footer, aside, p, h1, h2, h3, h4, h5, h6, ul, ol, table, pre, blockquote)'
+
 export function parseHtmlFragment(raw: string, numIds: NumIds): PmNode[] {
   let text = raw.trim()
   const fence = /```(?:html)?\s*([\s\S]*?)```/.exec(text)
@@ -1122,7 +1363,7 @@ export function parseHtmlFragment(raw: string, numIds: NumIds): PmNode[] {
       throw new Error(`Cannot parse the LaTeX in <formula> (${reason}): ${latex}`, { cause: e })
     }
   }
-  parsed.body.childNodes.forEach((child) => {
+  const visit = (child: Node): void => {
     if (child.nodeType === Node.TEXT_NODE) {
       const t = (child.textContent ?? '').trim()
       if (t) out.push(blockNode('docParagraph', {}, [{ type: 'text', text: t }]))
@@ -1147,6 +1388,27 @@ export function parseHtmlFragment(raw: string, numIds: NumIds): PmNode[] {
       if (node) out.push(node)
     } else if (tag === 'formula') {
       pushFormula(el)
+    } else if (CONTAINER_TAGS.has(tag) && el.querySelector(':scope > ' + BLOCK_CHILD)) {
+      // a wrapper around blocks is layout markup: keep its blocks, not one merged paragraph
+      let run: Node[] = []
+      const flushRun = () => {
+        const holder = parsed.createElement('p')
+        holder.append(...run.map((n) => n.cloneNode(true)))
+        run = []
+        const inline = parseInline(holder, [])
+        if (inline.some((n) => n.type !== 'text' || n.text?.trim()))
+          out.push(blockNode('docParagraph', {}, inline))
+      }
+      el.childNodes.forEach((node) => {
+        const block =
+          node.nodeType === Node.ELEMENT_NODE &&
+          ((node as Element).matches(BLOCK_CHILD) ||
+            (node as Element).tagName.toLowerCase() === 'formula')
+        if (!block) return void run.push(node)
+        flushRun()
+        visit(node)
+      })
+      flushRun()
     } else if (tag === 'p' || tag === 'div') {
       const inline = parseInline(el, [])
       if (inline.length > 0) out.push(blockNode('docParagraph', {}, inline))
@@ -1155,7 +1417,8 @@ export function parseHtmlFragment(raw: string, numIds: NumIds): PmNode[] {
       const t = (el.textContent ?? '').trim()
       if (t) out.push(blockNode('docParagraph', {}, [{ type: 'text', text: t }]))
     }
-  })
+  }
+  parsed.body.childNodes.forEach(visit)
   return out
 }
 
@@ -1353,7 +1616,9 @@ export function replaceBlockRange(
     editor.view.dispatch(tr)
     return true
   }
-  editor.view.dispatch(editor.state.tr.replaceWith(from, to, pmNodes))
+  editor.view.dispatch(
+    editor.state.tr.replaceWith(from, to, pmNodes).setMeta(TRACK_AUTHOR, aiRevisionAuthor()),
+  )
   return true
 }
 
@@ -1386,6 +1651,7 @@ export function replaceInlineRange(
     tr.setSelection(TextSelection.create(tr.doc, from, from + inserted))
     const block = tr.doc.nodeAt(blockPos)
     if (block) tr.setNodeMarkup(blockPos, undefined, { ...block.attrs, aiChanged: true })
+    tr.setMeta(TRACK_AUTHOR, aiRevisionAuthor())
   }
   editor.view.dispatch(tr)
 }
@@ -1422,7 +1688,7 @@ export function insertBlocksAfter(
       offset += node.nodeSize
     }
     tr.setMeta(TRACK_IGNORE, true)
-  }
+  } else tr.setMeta(TRACK_AUTHOR, aiRevisionAuthor())
   editor.view.dispatch(tr)
   return true
 }

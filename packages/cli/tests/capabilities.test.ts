@@ -42,6 +42,9 @@ describe('genoffice capabilities', () => {
     expect(d.image_search.available).toBe(false)
     expect(d.image_generation.available).toBe(false)
     expect(d.media_analysis.available).toBe(false)
+    // the families a deck style may name, by script: never counted as a configured feature
+    expect(Object.values(d.fonts as Record<string, string[]>).every(Array.isArray)).toBe(true)
+    expect(r.json().summary).not.toContain('fonts')
   })
 
   it('counts a Serper key as search + image search and a BYOK image model as generation', async () => {
@@ -54,7 +57,7 @@ describe('genoffice capabilities', () => {
       },
       media: {
         imageProvider: 'openai',
-        providers: { openai: { apiKey: 'sk', imageModel: 'gpt-image-1' } },
+        providers: { openai: { apiKey: 'sk', imageModel: 'gpt-image-2.6-sunburst' } },
       },
     })
     const r = await run(['capabilities', '--json'], {
@@ -84,6 +87,18 @@ describe('genoffice capabilities', () => {
     const d = r.json().detail
     expect(d.search).toEqual({ available: true, via: 'serply' })
     expect(d.image_search).toEqual({ available: true, via: 'serply' })
+  })
+
+  it('counts a SearchApi key as search + image search', async () => {
+    const settings = settingsFile(tempDir(), {
+      search: { provider: 'searchapi', providers: { searchapi: { apiKey: 'k' } } },
+    })
+    const r = await run(['capabilities', '--json'], {
+      env: { ...process.env, GENOFFICE_AI_SETTINGS: settings },
+    })
+    const d = r.json().detail
+    expect(d.search).toEqual({ available: true, via: 'searchapi' })
+    expect(d.image_search).toEqual({ available: true, via: 'searchapi' })
   })
 
   it.each(['tavily', 'parallel'])('%s gives web search but no image search', async (provider) => {

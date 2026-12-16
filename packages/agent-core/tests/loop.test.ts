@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   AgentLoop,
   COMPLETED_VIA_TOOLS_TEXT,
+  CONTEXT_OMITTED_NOTE,
+  CONTEXT_SUPERSEDES_NOTE,
   TOOL_ABORTED_OUTPUT,
   composeSkills,
   coerceArgumentFields,
@@ -102,6 +104,94 @@ describe('AgentLoop', () => {
     // user message carries the skill context
     expect(loop.messages[0]).toEqual({ role: 'user', text: 'question\n\nCTX' })
     expect(loop.messages[1]).toEqual({ role: 'assistant', text: 'Hello, world' })
+  })
+
+  it('keeps earlier context snapshots while the prompt cache is warm', async () => {
+    const transport = scriptedTransport([(cb) => cb.onDone(), (cb) => cb.onDone()])
+    let now = 1_000_000
+    const loop = new AgentLoop({ transport, skill: makeSkill(), now: () => now })
+    loop.run('first')
+    await flush()
+    now += 60_000
+    loop.run('second')
+    await flush()
+    // history stays append-only: the second request extends the first one's prefix
+    expect(loop.messages[0]).toEqual({ role: 'user', text: 'first\n\nCTX' })
+    expect(loop.messages[2]).toEqual({
+      role: 'user',
+      text: `second\n\n${CONTEXT_SUPERSEDES_NOTE}\nCTX`,
+    })
+  })
+
+  it('folds every stale context snapshot once the prompt cache has gone cold', async () => {
+    const transport = scriptedTransport([
+      (cb) => cb.onDone(),
+      (cb) => cb.onDone(),
+      (cb) => cb.onDone(),
+    ])
+    let now = 1_000_000
+    const loop = new AgentLoop({ transport, skill: makeSkill(), now: () => now })
+    loop.run('first')
+    await flush()
+    now += 60_000
+    loop.run('second')
+    await flush()
+    now += 5 * 60_000
+    loop.run('third')
+    await flush()
+    expect(loop.messages[0]).toEqual({ role: 'user', text: `first\n\n${CONTEXT_OMITTED_NOTE}` })
+    expect(loop.messages[2]).toEqual({ role: 'user', text: `second\n\n${CONTEXT_OMITTED_NOTE}` })
+    expect(loop.messages[4]).toEqual({ role: 'user', text: 'third\n\nCTX' })
+  })
+
+  it('folds stale context snapshots in a warm history once they outgrow their allowance', async () => {
+    const transport = scriptedTransport([
+      (cb) => cb.onDone(),
+      (cb) => cb.onDone(),
+      (cb) => cb.onDone(),
+    ])
+    const big = 'x'.repeat(30 * 1024)
+    const loop = new AgentLoop({
+      transport,
+      skill: { ...makeSkill(), buildContext: () => big },
+      now: () => 1_000_000,
+    })
+    loop.run('first')
+    await flush()
+    loop.run('second')
+    await flush()
+    expect(loop.messages[0]).toEqual({ role: 'user', text: `first\n\n${big}` })
+    loop.run('third')
+    await flush()
+    expect(loop.messages[0]).toEqual({ role: 'user', text: `first\n\n${CONTEXT_OMITTED_NOTE}` })
+    expect(loop.messages[2]).toEqual({ role: 'user', text: `second\n\n${CONTEXT_OMITTED_NOTE}` })
+  })
+
+  it('folds stale snapshots in a warm history when the new run carries no context', async () => {
+    const transport = scriptedTransport([(cb) => cb.onDone(), (cb) => cb.onDone()])
+    let ctx = 'CTX'
+    const loop = new AgentLoop({
+      transport,
+      skill: { ...makeSkill(), buildContext: () => ctx },
+      now: () => 1_000_000,
+    })
+    loop.run('first')
+    await flush()
+    ctx = ''
+    loop.run('second')
+    await flush()
+    expect(loop.messages[0]).toEqual({ role: 'user', text: `first\n\n${CONTEXT_OMITTED_NOTE}` })
+    expect(loop.messages[2]).toEqual({ role: 'user', text: 'second' })
+  })
+
+  it('leaves a context-free user message alone on the next run', async () => {
+    const transport = scriptedTransport([(cb) => cb.onDone(), (cb) => cb.onDone()])
+    const loop = new AgentLoop({ transport, skill: { ...makeSkill(), buildContext: () => '' } })
+    loop.run('first')
+    await flush()
+    loop.run('second')
+    await flush()
+    expect(loop.messages[0]).toEqual({ role: 'user', text: 'first' })
   })
 
   it('attaches images to the user message (and omits the field without any)', async () => {
@@ -361,6 +451,117 @@ describe('AgentLoop', () => {
     })
     loop.run('go')
     for (let i = 0; i < 16; i++) await flush()
+    expect(onError).not.toHaveBeenCalled()
+    expect(onDone).toHaveBeenCalledWith({ text: 'finished', cancelled: false, turnLimit: false })
+  })
+
+  it('nudges then aborts a run that keeps getting the same read result from new inputs', async () => {
+    let n = 0
+    const newKeyword = (cb: AgentStreamCallbacks) => {
+      cb.onToolCall({ id: 'x', name: 'do_thing', input: { query: `keyword ${n++}` } })
+      cb.onDone()
+    }
+    const transport = scriptedTransport(Array.from({ length: 20 }, () => newKeyword))
+    const onError = vi.fn()
+    const onDone = vi.fn()
+    const loop = new AgentLoop({
+      transport,
+      skill: makeSkill(() => ({ output: '(no images)', summary: 'search' })),
+      events: { onError, onDone },
+    })
+    loop.run('go')
+    for (let i = 0; i < 40; i++) await flush()
+    // first call seeds; the 4th redundant result carries the nudge; the 12th aborts
+    const toolMsgs = loop.messages.filter((m) => m.role === 'tool')
+    expect(toolMsgs).toHaveLength(0) // rolled back
+    expect(transport.requests).toHaveLength(13)
+    expect(onError).toHaveBeenCalledWith(expect.stringContaining('re-reading'))
+    expect(onDone).not.toHaveBeenCalled()
+  })
+
+  it('the same query repeated with churning results is a loop from the third call on', async () => {
+    let n = 0
+    const sameQuery = (cb: AgentStreamCallbacks) => {
+      cb.onToolCall({ id: 'x', name: 'do_thing', input: { query: 'nurses tv review' } })
+      cb.onDone()
+    }
+    const transport = scriptedTransport(Array.from({ length: 24 }, () => sameQuery))
+    const onError = vi.fn()
+    const onDone = vi.fn()
+    const loop = new AgentLoop({
+      transport,
+      // results differ every time, as a live web search does
+      skill: makeSkill(() => ({ output: `result ${n++}`, summary: 'search' })),
+      events: { onError, onDone },
+    })
+    loop.run('go')
+    for (let i = 0; i < 50; i++) await flush()
+    // calls 1-2 are free, calls 3..14 are twelve redundant turns, then the run aborts
+    expect(transport.requests).toHaveLength(14)
+    expect(onError).toHaveBeenCalledWith(expect.stringContaining('re-reading'))
+    expect(onDone).not.toHaveBeenCalled()
+  })
+
+  it('the redundant-read nudge is appended to the tool result once per streak', async () => {
+    let n = 0
+    const newKeyword = (cb: AgentStreamCallbacks) => {
+      cb.onToolCall({ id: 'x', name: 'do_thing', input: { query: `keyword ${n++}` } })
+      cb.onDone()
+    }
+    const done = (cb: AgentStreamCallbacks) => {
+      cb.onDelta('finished')
+      cb.onDone()
+    }
+    const transport = scriptedTransport([...Array.from({ length: 6 }, () => newKeyword), done])
+    const onDone = vi.fn()
+    const loop = new AgentLoop({
+      transport,
+      skill: makeSkill(() => ({ output: '(no images)', summary: 'search' })),
+      events: { onDone },
+    })
+    loop.run('go')
+    for (let i = 0; i < 20; i++) await flush()
+    expect(onDone).toHaveBeenCalledWith({ text: 'finished', cancelled: false, turnLimit: false })
+    const outputs = loop.messages
+      .filter((m): m is Extract<AgentMessage, { role: 'tool' }> => m.role === 'tool')
+      .map((m) => m.results[0]!.output)
+    expect(outputs.filter((o) => o.includes('[System] Recent tool calls'))).toHaveLength(1)
+    expect(outputs[4]).toContain('[System] Recent tool calls')
+  })
+
+  it('an edit resets the redundant-read streak; distinct reads never count', async () => {
+    let n = 0
+    const sameResult = (cb: AgentStreamCallbacks) => {
+      cb.onToolCall({ id: 'x', name: 'do_thing', input: { query: `k${n++}` } })
+      cb.onDone()
+    }
+    const edit = (cb: AgentStreamCallbacks) => {
+      cb.onToolCall({ id: 'e', name: 'do_thing', input: { edit: true } })
+      cb.onDone()
+    }
+    const done = (cb: AgentStreamCallbacks) => {
+      cb.onDelta('finished')
+      cb.onDone()
+    }
+    const transport = scriptedTransport([
+      ...Array.from({ length: 10 }, () => sameResult),
+      edit,
+      ...Array.from({ length: 10 }, () => sameResult),
+      done,
+    ])
+    const onError = vi.fn()
+    const onDone = vi.fn()
+    const loop = new AgentLoop({
+      transport,
+      skill: makeSkill((call) =>
+        call.input.edit
+          ? { output: 'ok', summary: 'edit', mutated: true }
+          : { output: '(no images)', summary: 'search' },
+      ),
+      events: { onError, onDone },
+    })
+    loop.run('go')
+    for (let i = 0; i < 50; i++) await flush()
     expect(onError).not.toHaveBeenCalled()
     expect(onDone).toHaveBeenCalledWith({ text: 'finished', cancelled: false, turnLimit: false })
   })
@@ -649,6 +850,7 @@ describe('AgentLoop', () => {
       transport,
       skill: makeSkill(),
       maxTurns: 30,
+      maxHistory: 40,
       compaction: false,
       events: { onDone, onError },
     })
@@ -2517,5 +2719,71 @@ describe('AgentLoop usage', () => {
     loop.run('second')
     await flush()
     expect(onDone.mock.calls[1][0].usage).toEqual({ inputTokens: 100, outputTokens: 10 })
+  })
+})
+
+// genspark-ai/genoffice#3161: a scoped request ("Selection only") leaves the conversation out
+describe('isolated runs', () => {
+  /** transport recording every request's messages */
+  function recordingTransport(script: Array<(cb: AgentStreamCallbacks) => void>) {
+    const sent: AgentMessage[][] = []
+    let turn = 0
+    const transport: AgentTransport = {
+      stream(request, cb) {
+        sent.push(request.messages.map((m) => ({ ...m })))
+        const step = script[turn++]
+        if (step) queueMicrotask(() => step(cb))
+        return { cancel: () => queueMicrotask(() => cb.onDone()) }
+      },
+    }
+    return { transport, sent }
+  }
+
+  const answer = (text: string) => (cb: AgentStreamCallbacks) => {
+    cb.onDelta(text)
+    cb.onDone()
+  }
+
+  it('sends only its own message and tool turns, and keeps the history', async () => {
+    const { transport, sent } = recordingTransport([
+      answer('first answer'),
+      (cb) => {
+        cb.onToolCall({ id: 't1', name: 'do_thing', input: {} })
+        cb.onDone()
+      },
+      answer('scoped answer'),
+      answer('third answer'),
+    ])
+    const loop = new AgentLoop({ transport, skill: makeSkill() })
+    loop.run('first')
+    await flush()
+    loop.run('scoped', undefined, { isolated: true })
+    await flush()
+    await flush()
+    // both requests of the isolated run start at its own user message
+    expect(sent[1]!.map((m) => m.role)).toEqual(['user'])
+    expect(sent[1]![0]).toEqual({ role: 'user', text: 'scoped\n\nCTX' })
+    expect(sent[2]!.map((m) => m.role)).toEqual(['user', 'assistant', 'tool'])
+    expect(sent[2]![0]).toEqual({ role: 'user', text: 'scoped\n\nCTX' })
+    // the conversation is kept: the next ordinary run sends all of it
+    loop.run('third')
+    await flush()
+    expect(sent[3]!.filter((m) => m.role === 'user').map((m) => m.text.split('\n')[0])).toEqual([
+      'first',
+      'scoped',
+      'third',
+    ])
+  })
+
+  it('does not point at earlier snapshots it does not send', async () => {
+    const { transport, sent } = recordingTransport([answer('a'), answer('b')])
+    let now = 1_000_000
+    const loop = new AgentLoop({ transport, skill: makeSkill(), now: () => now })
+    loop.run('first')
+    await flush()
+    now += 60_000 // cache still warm: the first snapshot stays in history
+    loop.run('scoped', undefined, { isolated: true })
+    await flush()
+    expect(sent[1]).toEqual([{ role: 'user', text: 'scoped\n\nCTX' }])
   })
 })

@@ -147,6 +147,9 @@ function scanParts(bytes: Uint8Array): ScannedPart[] {
   if (end < 0) throw new Error('zip: end of central directory not found')
   let eocd = -1
   for (let i = end; i >= Math.max(0, end - 0xffff); i--) {
+    // The last signature is the record the readers behind this gate use, so
+    // it is the one to check: skipping it for an earlier, tidier record lets a
+    // comment hide the directory that actually gets read.
     if (at(i, 4) === EOCD_SIG) {
       eocd = i
       break
@@ -165,6 +168,9 @@ function scanParts(bytes: Uint8Array): ScannedPart[] {
   if (cdOffset > bytes.byteLength || cdSize > bytes.byteLength - cdOffset) {
     throw new Error('zip: corrupt central directory')
   }
+  // No reader opens a package without parts; an empty record is how a
+  // signature planted in the archive comment would skip every real entry.
+  if (count === 0) throw new Error('zip: archive has no entries')
   const parts: ScannedPart[] = []
   let pos = cdOffset
   for (let i = 0; i < count; i++) {
@@ -261,6 +267,55 @@ function underDeclared(part: ScannedPart, cause?: unknown): Error {
       'but inflates past that',
   )
   return cause === undefined ? error : Object.assign(error, { cause })
+}
+
+/**
+ * Inflates one deflate-raw stream while refusing to materialise more than
+ * `maxBytes` of output: the stream is cancelled at the first chunk past the
+ * cap and null comes back, so a forged size header costs at most `maxBytes`
+ * of memory no matter how far the payload really inflates. Corrupt input and
+ * unsupported streams also return null — on-demand serving callers map that
+ * to a 404 rather than an exception.
+ *
+ * Companion to `assertZipInflatesWithinLimits` for paths that inflate one
+ * already-located part on demand (the docs lazy-media server reads media
+ * straight out of the source archive, outside any bulk open): the gate above
+ * proves an archive honest in bulk, this one holds for a single part whose
+ * declared sizes were never gate-checked.
+ */
+export async function inflateRawWithinCap(
+  raw: Uint8Array,
+  maxBytes: number,
+): Promise<Uint8Array | null> {
+  // `seen > maxBytes` is false when the cap is NaN, which used to let the whole
+  // stream through; treat any invalid cap as a failed gate.
+  if (!Number.isFinite(maxBytes) || maxBytes < 0) return null
+  let seen = 0
+  const chunks: Uint8Array[] = []
+  try {
+    const reader = streamBytes(raw).pipeThrough(decompressionStream('deflate-raw')).getReader()
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      seen += value.byteLength
+      if (seen > maxBytes) {
+        await reader.cancel()
+        return null
+      }
+      chunks.push(value)
+    }
+  } catch {
+    // DecompressionStream rejects with an empty-message TypeError on bad data;
+    // a serving caller only needs the boolean answer.
+    return null
+  }
+  const out = new Uint8Array(seen)
+  let at = 0
+  for (const chunk of chunks) {
+    out.set(chunk, at)
+    at += chunk.byteLength
+  }
+  return out
 }
 
 /** UTF-8 with the high bytes preserved, matching what JSZip does with names. */

@@ -19,7 +19,13 @@ import { XMLParser } from 'fast-xml-parser'
 import type { Transform, TextAlign } from './types'
 import { type EaScript, type Theme, eaScriptOfLang, resolveFontRef } from './theme'
 import { resolveColorNode } from './color'
-import { asXmlNode, decodeNumericCharRefs, xmlArray, type XmlNode } from './xml-utils'
+import {
+  asXmlNode,
+  decodeNumericCharRefs,
+  percentPoints,
+  xmlArray,
+  type XmlNode,
+} from './xml-utils'
 
 /** Spec (and PowerPoint UI) ceiling for <a:buAutoNum startAt>. */
 export const MAX_AUTO_NUM_START = 32767
@@ -49,14 +55,21 @@ export interface LevelTextStyle {
   color?: string
   /** <a:defRPr><a:effectLst><a:outerShdw> (rare; e.g. watermark text boxes) */
   shadow?: import('./types').ShadowEffect
+  /** <a:defRPr><a:ln> with a solid colour: the outline its runs are drawn with */
+  outline?: { color: string; widthEmu: number }
   latinFont?: string
   eaFont?: string
   /** The level's unresolved ea theme ref (+mj-ea / +mn-ea): a run re-resolves it with its own
    *  script, since an empty theme <a:ea/> picks the per-script font only once the script is known */
   eaFontRef?: string
   csFont?: string
+  /** Unresolved cs theme ref, re-resolved per run like eaFontRef (empty theme <a:cs/> → per-script font) */
+  csFontRef?: string
   /** East Asian script of the level's defRPr lang/altLang (steers empty-ea theme refs on runs without a lang of their own) */
   eaScript?: EaScript
+  /** Line-breaking language of a level whose defRPr carries lang/altLang: its East Asian
+   *  script, or 'none' for a non-East-Asian tag (so an inherited en-US still counts as a tag) */
+  eaLang?: Exclude<EaScript, 'han'> | 'none'
   align?: TextAlign
   /** Bullet default (master bodyStyle levels commonly use buChar '•') */
   bullet?: {
@@ -279,10 +292,9 @@ const ALIGN_MAP: Record<string, TextAlign> = {
   just: 'justify',
 }
 
-/** <a:spcPct val="150000"/> → 150 (%). */
+/** <a:spcPct val="150000"/> or val="150%" → 150 (%). */
 function spcPctVal(node: unknown): number | undefined {
-  const v = asXmlNode(asXmlNode(node)['a:spcPct'])['@_val']
-  return v != null ? parseInt(String(v), 10) / 1000 : undefined
+  return percentPoints(asXmlNode(asXmlNode(node)['a:spcPct'])['@_val'])
 }
 
 /** <a:spcPts val="2400"/> → 24 (pt). */
@@ -386,12 +398,22 @@ export function parseDefRPrStyle(
   if (!defRPrRaw || typeof defRPrRaw !== 'object') return undefined
   const defRPr = asXmlNode(defRPrRaw)
   const out: LevelTextStyle = {}
-  if (defRPr['@_sz']) out.fontSize = parseInt(String(defRPr['@_sz']), 10) / 100
+  // sz is integer hundredths of a point; a malformed value (sz="auto", garbage) stays
+  // undefined so the chain keeps looking — a NaN here is != null in mergeTextStyleChain,
+  // blocks every lower layer's real size, and lands on the 1pt save floor (invisible text)
+  const sz = parseInt(String(defRPr['@_sz']), 10)
+  if (Number.isFinite(sz)) out.fontSize = sz / 100
   if (defRPr['@_b'] != null) out.bold = defRPr['@_b'] === '1' || defRPr['@_b'] === 'true'
   if (defRPr['@_i'] != null) out.italic = defRPr['@_i'] === '1' || defRPr['@_i'] === 'true'
   if (defRPr['@_cap'] != null) out.cap = String(defRPr['@_cap'])
   const color = resolveColorNode(defRPr['a:solidFill'], theme, phClr)
   if (color) out.color = color
+  const ln = asXmlNode(defRPr['a:ln'])
+  const lnColor = resolveColorNode(ln['a:solidFill'], theme, phClr)
+  if (lnColor) {
+    const w = parseInt(String(ln['@_w'] ?? ''), 10)
+    out.outline = { color: lnColor, widthEmu: Number.isFinite(w) ? w : 9525 }
+  }
   const shdw = asXmlNode(asXmlNode(defRPr['a:effectLst'])['a:outerShdw'])
   const shdwColor = resolveColorNode(shdw, theme, phClr)
   if (shdwColor) {
@@ -404,10 +426,16 @@ export function parseDefRPrStyle(
       blurRad: num('@_blurRad'),
       dist: num('@_dist'),
       dirDeg: num('@_dir') / 60000,
+      ...(shdw['@_sx'] != null ? { sx: num('@_sx') / 100000 } : {}),
+      ...(shdw['@_sy'] != null ? { sy: num('@_sy') / 100000 } : {}),
+      ...(num('@_kx') ? { kxDeg: num('@_kx') / 60000 } : {}),
+      ...(num('@_ky') ? { kyDeg: num('@_ky') / 60000 } : {}),
+      ...(typeof shdw['@_algn'] === 'string' ? { algn: shdw['@_algn'] } : {}),
     }
   }
   const eaScript = eaScriptOfLang(defRPr['@_altLang']) ?? eaScriptOfLang(defRPr['@_lang'])
   if (eaScript) out.eaScript = eaScript
+  if (defRPr['@_altLang'] != null || defRPr['@_lang'] != null) out.eaLang = eaScript ?? 'none'
   const latinAttr = typefaceAttr(defRPr['a:latin'])
   const latin = resolveFontRef(latinAttr, theme, eaScript)
   if (latin) out.latinFont = latin
@@ -416,8 +444,10 @@ export function parseDefRPrStyle(
   const ea = resolveFontRef(eaAttr, theme, eaScript)
   if (ea) out.eaFont = ea
   if (eaAttr?.startsWith('+')) out.eaFontRef = eaAttr
-  const cs = resolveFontRef(typefaceAttr(defRPr['a:cs']), theme, eaScript)
+  const csAttr = typefaceAttr(defRPr['a:cs'])
+  const cs = resolveFontRef(csAttr, theme, eaScript)
   if (cs) out.csFont = cs
+  if (csAttr?.startsWith('+')) out.csFontRef = csAttr
   return Object.keys(out).length ? out : undefined
 }
 
@@ -461,6 +491,13 @@ export function parseMasterTextStyles(
   } catch {
     return {}
   }
+  // a notes master styles its notes text with <p:notesStyle> alone
+  const notesStyle = parseLstStyleLevels(
+    asXmlNode(doc['p:notesMaster'])['p:notesStyle'],
+    theme,
+    src,
+  )
+  if (notesStyle) return { body: notesStyle }
   const txRaw = asXmlNode(doc['p:sldMaster'])['p:txStyles']
   if (!txRaw) return {}
   const tx = asXmlNode(txRaw)
@@ -500,6 +537,14 @@ function findStyleInMap(
   return hit?.textStyle
 }
 
+/** The layer has the placeholder this one inherits from (same type and idx). Its bodyPr
+ *  decides even when it leaves an attribute unset — the chain then continues to the
+ *  master, not to a same-type sibling (a layout's anchor="b" body idx="1" must not reach
+ *  the slide's idx="2" content placeholder whose own layout entry has no anchor). */
+function hasExactEntry(map: PlaceholderMap, t: string, i: string): boolean {
+  return i !== '' && map.entries.some((e) => e.type === t && e.idx === i)
+}
+
 /** Find the bodyPr anchor in a layer's map by placeholder (type, idx). No idx-only
  *  step: master placeholders reuse idx values across types (a dt idx="2" must not
  *  anchor a body idx="2" to the bottom). */
@@ -513,6 +558,7 @@ function findAnchorInMap(
   const i = idx ?? ''
   const anchored = map.entries.filter((e) => e.anchor)
   let hit = anchored.find((e) => e.type === t && e.idx === i)
+  if (!hit && hasExactEntry(map, t, i)) return undefined
   if (!hit) hit = anchored.find((e) => e.type === t)
   if (!hit && TITLE_TYPES.has(t)) hit = anchored.find((e) => TITLE_TYPES.has(e.type))
   if (!hit && BODY_TYPES.has(t)) hit = anchored.find((e) => BODY_TYPES.has(e.type))
@@ -530,6 +576,7 @@ function findInsetsInMap(
   const i = idx ?? ''
   const carriers = map.entries.filter((e) => e.insets)
   let hit = carriers.find((e) => e.type === t && e.idx === i)
+  if (!hit && hasExactEntry(map, t, i)) return undefined
   if (!hit) hit = carriers.find((e) => e.type === t)
   if (!hit && TITLE_TYPES.has(t)) hit = carriers.find((e) => TITLE_TYPES.has(e.type))
   if (!hit && BODY_TYPES.has(t)) hit = carriers.find((e) => BODY_TYPES.has(e.type))
@@ -574,6 +621,7 @@ function findAnchorCtrInMap(
   const i = idx ?? ''
   const marked = map.entries.filter((e) => e.anchorCtr !== undefined)
   let hit = marked.find((e) => e.type === t && e.idx === i)
+  if (!hit && hasExactEntry(map, t, i)) return undefined
   if (!hit) hit = marked.find((e) => e.type === t)
   if (!hit && TITLE_TYPES.has(t)) hit = marked.find((e) => TITLE_TYPES.has(e.type))
   if (!hit && BODY_TYPES.has(t)) hit = marked.find((e) => BODY_TYPES.has(e.type))
@@ -653,6 +701,7 @@ export function mergeTextStyleChain(
       src.color = from
     }
     if (out.shadow == null && lvl.shadow != null) out.shadow = lvl.shadow
+    if (out.outline == null && lvl.outline != null) out.outline = lvl.outline
     if (out.latinFont == null && lvl.latinFont != null) {
       out.latinFont = lvl.latinFont
       if (lvl.latinFontRef != null) out.latinFontRef = lvl.latinFontRef
@@ -665,9 +714,11 @@ export function mergeTextStyleChain(
     }
     if (out.csFont == null && lvl.csFont != null) {
       out.csFont = lvl.csFont
+      if (lvl.csFontRef != null) out.csFontRef = lvl.csFontRef
       src.csFont = from
     }
     if (out.eaScript == null && lvl.eaScript != null) out.eaScript = lvl.eaScript
+    if (out.eaLang == null && lvl.eaLang != null) out.eaLang = lvl.eaLang
     if (out.align == null && lvl.align != null) {
       out.align = lvl.align
       src.align = from

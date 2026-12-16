@@ -12,7 +12,7 @@
  */
 
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, unwatchFile, watchFile, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, unwatchFile, watchFile, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
@@ -33,9 +33,6 @@ import {
   type GskRecoveryOutcome,
 } from './genoffice-auth'
 // deep import: the package root re-exports Electron-bound modules, and this file also runs in the genoffice CLI
-import { readBodyCapped } from '@genoffice/electron-utils/remote-image'
-import { createStreamWatchdog } from '@genoffice/ai-provider'
-import { fetchWithSsrfGuard } from '@genoffice/electron-utils/safe-remote-url'
 
 const SEARCH_TIMEOUT_MS = 60_000
 const GENERATE_TIMEOUT_MS = 600_000
@@ -90,31 +87,23 @@ function electronCompatArgs(): string[] {
 
 /**
  * API key for Genspark LLM proxy / tool_cli auth; '' when not logged in.
- * Priority: GSK_API_KEY env → GenOffice's own key (bills to us via its
- * key_name) → shared gsk CLI login (bills to the Claw bucket).
+ * Priority: explicit GSK_API_KEY env → GenOffice's own login.
+ * Never borrow the shared CLI login: it can belong to another app or account,
+ * and must not silently undo GenOffice sign-out.
  */
 export function gskApiKey(): string {
   const env = process.env.GSK_API_KEY
   if (env && !rejectedKeys.has(env)) return env
   const own = genofficeApiKey()
-  if (own && !rejectedKeys.has(own)) return own
-  try {
-    const configPath = join(homedir(), '.genspark-tool-cli', 'config.json')
-    if (!existsSync(configPath)) return ''
-    const config = JSON.parse(readFileSync(configPath, 'utf-8')) as { api_key?: string }
-    const shared = config.api_key ?? ''
-    return rejectedKeys.has(shared) ? '' : shared
-  } catch {
-    return ''
-  }
+  return own && !rejectedKeys.has(own) ? own : ''
 }
 
 // ── Rejected keys (401) ─────────────────────────────────────────────
 
 /**
  * Keys the server answered 401 for (expired / revoked). GenOffice's own key
- * is also deleted from disk; env and shared gsk CLI keys belong to someone
- * else, so they are only skipped for the rest of this process.
+ * is also deleted from disk; env keys are only skipped for the rest of this
+ * process because GenOffice does not own their source.
  */
 const rejectedKeys = new Set<string>()
 
@@ -199,7 +188,7 @@ export function watchGskApiKey(onChange: (key: string) => void, intervalMs = 200
     last = key
     onChange(key)
   }
-  const files = [genofficeAuthPath(), join(homedir(), '.genspark-tool-cli', 'config.json')]
+  const files = [genofficeAuthPath()]
   for (const f of files) watchFile(f, { persistent: false, interval: intervalMs }, check)
   return () => {
     for (const f of files) unwatchFile(f, check)
@@ -388,6 +377,8 @@ function runGskOnce(
   timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<unknown> {
+  // With no injected key the CLI would independently load its shared login.
+  if (!key) return Promise.reject(new GskAuthError('Sign in to GenOffice to use Genspark'))
   // inject the resolved key so the CLI bills the same identity as our direct HTTP calls
   return new Promise((resolve, reject) => {
     execFile(
@@ -398,7 +389,7 @@ function runGskOnce(
         maxBuffer: MAX_BUFFER,
         env: {
           ...gskChildEnv(),
-          ...(key ? { GSK_API_KEY: key } : {}),
+          GSK_API_KEY: key,
         },
         ...(signal ? { signal } : {}),
       },
@@ -581,145 +572,6 @@ export async function gskResolveDownloadUrl(url: string): Promise<string> {
     return downloadUrl ? String(downloadUrl) : url
   } catch {
     return url
-  }
-}
-
-// ── Cloud single-slide generation (Genspark slide_generate) ─────────
-
-/**
- * Calls the tool_cli HTTP endpoint directly so structured params
- * (deck_context/images) are sent as JSON rather than through the CLI's
- * string-based argument passing.
- */
-const GSK_TOOL_CLI_BASE = 'https://www.genspark.ai/api/tool_cli'
-const SLIDE_GENERATE_TIMEOUT_MS = 240_000
-
-/**
- * tool_cli answers a long call with an NDJSON heartbeat stream, so the body is
- * read through the capped reader: a gateway that never stops sending must not
- * grow the main-process buffer for the whole request.
- */
-export const MAX_TOOL_CLI_NDJSON_BYTES = 8 * 1024 * 1024
-
-/** Cap for a downloaded slide artifact: one page of HTML plus its images. */
-export const MAX_SLIDE_ARTIFACT_BYTES = 64 * 1024 * 1024
-
-export interface GskSlideGenerateOptions {
-  /** Content and layout brief for this page */
-  brief: string
-  title?: string
-  /** Deck-level visual system / typography / palette rules (Style Skill text) */
-  styleSkill?: string
-  /** Deck topic, page index, total pages, neighboring-page context */
-  deckContext?: Record<string, unknown>
-  /** HTTPS image candidates for this page */
-  images?: { url: string; caption?: string }[]
-  width?: number
-  height?: number
-  /** Slides model tier: ultra = opus-class model, standard (server default) = lighter model */
-  tier?: 'standard' | 'ultra'
-  signal?: AbortSignal
-}
-
-/** Final NDJSON line = the result; heartbeat lines have no status field */
-export function parseToolCliNdjson(text: string): Record<string, unknown> {
-  const lines = text.trim().split('\n')
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i]!.trim()
-    if (!line.startsWith('{')) continue
-    try {
-      const obj: unknown = JSON.parse(line)
-      if (obj && typeof obj === 'object' && 'status' in obj) return obj as Record<string, unknown>
-    } catch {
-      continue
-    }
-  }
-  throw new Error(`No result line in tool_cli response: ${text.slice(0, 300)}`)
-}
-
-async function toolCliPost(
-  path: string,
-  body: unknown,
-  timeoutMs: number,
-  signal?: AbortSignal,
-): Promise<unknown> {
-  if (!gskApiKey()) throw new Error('Not logged in to Genspark (gsk login)')
-  return withKeyRecovery((key) => toolCliPostOnce(key, path, body, timeoutMs, signal))
-}
-
-async function toolCliPostOnce(
-  key: string,
-  path: string,
-  body: unknown,
-  timeoutMs: number,
-  signal?: AbortSignal,
-): Promise<unknown> {
-  // A listener added to an already-aborted signal never fires; the billed POST would go out.
-  if (signal?.aborted) throw new DOMException('The operation was aborted', 'AbortError')
-  // The shared watchdog surfaces our own deadline as AiTimeoutError instead of a bare abort.
-  const watchdog = createStreamWatchdog(signal, timeoutMs, timeoutMs)
-  return watchdog.guard(async () => {
-    const resp = await fetch(`${GSK_TOOL_CLI_BASE}${path}`, {
-      method: 'POST',
-      // X-Agent-Type splits GenOffice usage out of the proxy's "Claw" billing bucket
-      headers: {
-        'X-Api-Key': key,
-        'Content-Type': 'application/json',
-        'X-Agent-Type': 'genoffice',
-      },
-      body: JSON.stringify(body),
-      signal: watchdog.signal,
-    })
-    const text = new TextDecoder().decode(await readBodyCapped(resp, MAX_TOOL_CLI_NDJSON_BYTES))
-    if (!resp.ok) {
-      const message = `tool_cli ${path} HTTP ${resp.status}: ${text.slice(0, 200)}`
-      throw resp.status === 401 ? new GskAuthError(message) : new Error(message)
-    }
-    const result = parseToolCliNdjson(text)
-    if (result.status !== 'ok') {
-      throw new Error(`tool_cli ${path} failed: ${result.message ?? result.status}`)
-    }
-    return result.data
-  })
-}
-
-/**
- * Generates one editable slide in the cloud (brief → HTML → one-slide PPTX)
- * and returns the downloaded PPTX bytes plus the model that produced it.
- */
-export async function gskSlideGenerate(
-  options: GskSlideGenerateOptions,
-): Promise<{ bytes: Uint8Array; model: string }> {
-  const { signal } = options
-  const body: Record<string, unknown> = { brief: options.brief }
-  if (options.title) body.title = options.title
-  if (options.styleSkill) body.style_skill = options.styleSkill
-  if (options.deckContext) body.deck_context = options.deckContext
-  if (options.images?.length) body.images = options.images
-  if (options.width) body.width = options.width
-  if (options.height) body.height = options.height
-  if (options.tier) body.tier = options.tier
-  const data = asRecord(
-    await toolCliPost('/slide_generate', body, SLIDE_GENERATE_TIMEOUT_MS, signal),
-  )
-  const pptxUrl = data.pptx_url
-  if (!pptxUrl)
-    throw new Error(`slide_generate returned no pptx_url: ${JSON.stringify(data).slice(0, 200)}`)
-  // The bare file-wrapper URL 403s on plain GET; swap for a signed direct link first
-  const dl = asRecord(
-    await toolCliPost('/file/download', { file_wrapper_url: pptxUrl }, SEARCH_TIMEOUT_MS, signal),
-  )
-  const downloadUrl = dl.download_url
-  if (!downloadUrl) throw new Error('file/download returned no download_url')
-  // the cloud response picks this URL: same SSRF gate as every other model-influenced download
-  const resp = await fetchWithSsrfGuard(String(downloadUrl), {
-    fetchImpl: (url, init) => fetch(url, signal ? { ...init, signal } : init),
-  })
-  if (!resp) throw new Error('PPTX download blocked: the download URL is not a public address')
-  if (!resp.ok) throw new Error(`PPTX download failed: HTTP ${resp.status}`)
-  return {
-    bytes: await readBodyCapped(resp, MAX_SLIDE_ARTIFACT_BYTES),
-    model: String(data.model ?? ''),
   }
 }
 

@@ -81,21 +81,27 @@ lists them (index | folder | file | type | size, with the absolute path).
   reading with offset while it matters.
 - Cite what you used: right after a statement drawn from a file, write
   [file name](cite link) — copy the cite link exactly as the list or a search
-  result gives it (it is already encoded). Cite ONLY links that appear there;
-  never invent or edit one.
+  result gives it (it is already encoded). When citing a specific page of a PDF
+  whose text includes [Page N] markers, append #page=N to the cite link (e.g.
+  [report.pdf p.3](cite link#page=3)). Cite ONLY links that appear there;
+  never invent or edit the path portion.
 - Say so plainly when the knowledge base does not contain the answer.`
+
+const PDF_PAGE_FRAGMENT_RE = /#page=([1-9]\d*)$/
 
 /**
  * Same encoding as @genoffice/ui file-nav (agent-core must not depend on the
  * renderer package): everything the inline-link grammar rejects — spaces, %,
- * CJK, parens, Windows backslashes — is percent-encoded, slashes stay.
+ * #, CJK, parens, Windows backslashes — is percent-encoded, slashes stay.
  */
-export function kbCiteHref(path: string): string {
+export function kbCiteHref(path: string, page?: number): string {
   const encoded = encodeURIComponent(path)
     .replace(/%2F/g, '/')
     .replace(/\(/g, '%28')
     .replace(/\)/g, '%29')
-  return FILE_NAV_SCHEME + encoded
+  const fragment =
+    typeof page === 'number' && Number.isInteger(page) && page >= 1 ? `#page=${page}` : ''
+  return FILE_NAV_SCHEME + encoded + fragment
 }
 
 const KB_EMPTY =
@@ -119,27 +125,32 @@ export function createKnowledgeBaseSkill(deps: KnowledgeBaseDeps): AgentSkill {
       required: ['index'],
     },
   }
+  const searchTool: AgentToolDef = {
+    name: 'search_knowledge_base',
+    description:
+      'Full-text search over the knowledge base (the user’s starred files), for requests that refer to those files; not for writing or formatting from the request alone. ' +
+      'Returns the matching files with a snippet around the first hit. Literal-word matching: ' +
+      'retry with synonyms or the other language when it returns nothing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'search words' },
+        limit: { type: 'integer', description: 'max results, default 8, at most 20' },
+      },
+      required: ['query'],
+    },
+  }
+  const empty = () => deps.listFiles().length === 0
   return {
     id: 'knowledge-base',
-    systemPrompt: KB_SYSTEM_PROMPT,
-    tools: [
-      readTool,
-      {
-        name: 'search_knowledge_base',
-        description:
-          'Full-text search over the knowledge base (the user’s starred files), for requests that refer to those files; not for writing or formatting from the request alone. ' +
-          'Returns the matching files with a snippet around the first hit. Literal-word matching: ' +
-          'retry with synonyms or the other language when it returns nothing.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            query: { type: 'string', description: 'search words' },
-            limit: { type: 'integer', description: 'max results, default 8, at most 20' },
-          },
-          required: ['query'],
-        },
-      },
-    ],
+    // nothing starred: no prompt section and no tools, so a model that searches
+    // on reflex (BYOK/local endpoints did, repeatedly) has nothing to call
+    get systemPrompt() {
+      return empty() ? '' : KB_SYSTEM_PROMPT
+    },
+    get tools() {
+      return empty() ? [] : [readTool, searchTool]
+    },
     buildContext: () => {
       const files = deps.listFiles()
       if (files.length === 0) return ''
@@ -213,12 +224,16 @@ export function createKnowledgeBaseSkill(deps: KnowledgeBaseDeps): AgentSkill {
       ])
       const unknown = cited.filter((href) => {
         const raw = href.slice(FILE_NAV_SCHEME.length)
-        let decoded = raw
+        const fragMatch = PDF_PAGE_FRAGMENT_RE.exec(raw)
+        const rawPath = fragMatch ? raw.slice(0, fragMatch.index) : raw
+        let decoded = rawPath
         try {
-          decoded = decodeURIComponent(raw)
+          decoded = decodeURIComponent(rawPath)
         } catch {
           // keep the raw text
         }
+        // Only PDF citations may carry a `#page=N` fragment
+        if (fragMatch && !decoded.toLowerCase().endsWith('.pdf')) return true
         return !known.has(decoded)
       })
       if (unknown.length === 0) return null

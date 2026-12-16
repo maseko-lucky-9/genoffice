@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { closeSync, fsyncSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import { rename, rm } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 import JSZip from 'jszip'
 import { assertZipInflatesWithinLimits } from '@genoffice/zip-gate'
@@ -19,21 +19,48 @@ import type {
   WorkbookVisualEdit,
 } from '../shared/edit-schemas'
 import { spillsDynamicArray, withFutureFunctionMarkers } from './future-functions'
-import { decodeXlsxEscapes, encodeXlsxEscapes } from './xlsx-escapes'
+import {
+  decodeXlsxEscapes,
+  decodeXmlText,
+  encodeXlsxEscapes,
+  isTrueBooleanCell,
+} from './xlsx-escapes'
 import { MINIMAL_STYLESHEET_XML } from './xlsx-default-styles'
+import {
+  applyWorkbookLinkBreak,
+  orderedExternalLinkParts,
+  retargetExternalLinkRels,
+  transformChartForLinkBreak,
+  transformSheetForLinkBreak,
+  transformWorkbookForLinkBreak,
+} from './xlsx-external-links'
 import { applyChartEdit } from './xlsx-chart'
 import { applyVisualEdits } from './xlsx-drawing-edit'
+import { applyCellImageAdditions, applyCellImageRemovals } from './xlsx-cell-image-add'
 import {
   applyVisualAdditions,
   type ChartAdd,
   type DrawingAnchor,
   type ImageAdd,
   relsPathFor,
+  resolveChartPivotSource,
   resolveRelTarget,
   type ShapeAdd,
 } from './xlsx-drawing-add'
-import { applyTableAdditions, type TableArea, type TableStyleOptions } from './xlsx-table-add'
-import { applyTableEdits, type TableEdit } from './xlsx-table-edit'
+import {
+  applyTableAdditions,
+  areasOverlap,
+  areaToRef,
+  parseRef,
+  type TableArea,
+  type TableStyleOptions,
+} from './xlsx-table-add'
+import {
+  applyTableEdits,
+  sheetTableParts,
+  type LocatedTable,
+  type TableEdit,
+} from './xlsx-table-edit'
 import type { PivotFilterDef } from '../domain/pivot-filters'
 import {
   applyPivotAdditions,
@@ -42,14 +69,22 @@ import {
   type PivotValueSpec,
 } from './xlsx-pivot-add'
 import type { SheetFilterState } from './xlsx-filter'
-import { applyFilterState } from './xlsx-filter'
+import {
+  applyFilterState,
+  applyRowVisibilityState,
+  applyTableFilterState,
+  FilterEditError,
+} from './xlsx-filter'
 import { normalizeOoxmlPartPrefix } from './xlsx-namespace'
+import { resolvedStyleEntries } from './xlsx-style-entries'
 import { escapeRegExp } from './xlsx-sheets'
+import { cloneSheetParts, renameTablesInWorksheet } from './xlsx-sheet-clone'
 import type { SheetAllocation, SheetEditPlan, SheetElement } from './xlsx-sheets'
 import {
   addWorksheetOverride,
   addWorksheetRelationship,
   applySheetPlanToWorkbookXml,
+  assertAddedSheetsKeepRenamedNames,
   assertNoSheetScopedDefinedNames,
   buildWorksheetPartXml,
   chartReferencesSheet,
@@ -63,7 +98,6 @@ import {
   parseSheetElements,
   partPathForRels,
   pivotCacheReadsFromSheet,
-  prepareClonedSheetRels,
   removePartOverride,
   removeRelationshipById,
   tableDisplayName,
@@ -97,10 +131,23 @@ import { applyTabColor } from './xlsx-tab-color'
 import { applyThemeState, type WorkbookThemeState } from './xlsx-theme'
 import { applySheetNotes, type SheetNote } from './xlsx-notes'
 import {
+  applyRedactionNameMirror,
+  applyRedactionPart,
+  rekeyRedactionStates,
+  type SheetRedactionState,
+} from './xlsx-redaction'
+import {
   applySparklineAdditions,
   type SheetSparklineAddition,
   type SparklineGroupAdd,
 } from './xlsx-sparkline'
+import {
+  applySlicerState,
+  SlicerAddError,
+  type SlicerRemovalWrite,
+  type SlicerStateWrite,
+  type SlicerControlWrite,
+} from './xlsx-slicer'
 import { setPivotRefreshOnLoad } from './xlsx-pivot'
 import { applyPivotLayoutExpansions, type PivotRefreshUpdate } from './xlsx-pivot-expand'
 import {
@@ -112,6 +159,8 @@ import {
   applyStructuralOps,
   inferWorksheetAddresses,
   isShiftingOp,
+  materializeSharedFormulaGroups,
+  type SharedFormulaCell,
   shiftChartReferences,
   shiftCrossSheetFormulas,
   shiftDefinedNames,
@@ -120,7 +169,6 @@ import {
   shiftVmlObjectAnchors,
   StructuralShiftError,
   type TableColumnInsertion,
-  translateSharedFormula,
 } from './xlsx-structure'
 import { StylesheetEditor } from './xlsx-styles'
 
@@ -316,6 +364,12 @@ class PackageEditor {
   remove(path: string): void {
     this.overlay.delete(path)
     if (!this.addedPaths.delete(path)) this.removed.add(path)
+  }
+
+  /// The entries dropped so far in this plan, for allocators that must not hand
+  /// out a removed part's name again (paths() hides them by design).
+  removedPaths(): readonly string[] {
+    return [...this.removed]
   }
 
   async canPatch(path: string): Promise<boolean> {
@@ -539,6 +593,171 @@ export async function readBasicWorkbook(buffer: Buffer): Promise<ImportedXlsx> {
   }
 }
 
+/**
+ * A worksheet read as plain text rows — the values as the file stores them.
+ *
+ * The editable model (readBasicWorkbook) keeps a formula as a formula and
+ * drops the value Excel cached for it, which is the wrong answer for a reader
+ * that wants the data itself: a data source (the recipient list of a mail
+ * merge) holds what the file last calculated. So the cell's own <v> is what
+ * this reads, exactly like the pivot source reader does.
+ *
+ * The first sheet is read unless a sheet is named. genoffice#2097.
+ */
+export async function readSheetRows(buffer: Buffer, sheetName?: string): Promise<string[][]> {
+  const zip = await createBufferEntrySource(buffer)
+  const workbookXml = await zip.readText('xl/workbook.xml')
+  const sharedStrings = await readSharedStrings(zip)
+  const name = sheetName ?? firstSheetName(workbookXml)
+  const worksheetXml = await zip.readText(await resolveWorksheetPath(zip, name))
+  const dateStyles = (await zip.has('xl/styles.xml'))
+    ? dateStyleIndexes(await zip.readText('xl/styles.xml'))
+    : new Set<number>()
+  const date1904 = /<workbookPr\b[^>]*\bdate1904="(?:1|true)"/.test(workbookXml)
+  return worksheetRows(worksheetXml, sharedStrings, { dateStyles, date1904 })
+}
+
+/** how a worksheet's numbers read as text */
+interface RowTextOptions {
+  /** cellXfs indexes whose number format is a date or a time */
+  dateStyles: ReadonlySet<number>
+  date1904: boolean
+}
+
+/** the built-in number formats that are dates or times (ECMA-376 18.8.30) */
+const BUILTIN_DATE_FORMATS = new Set([
+  14, 15, 16, 17, 18, 19, 20, 21, 22, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 45, 46, 47, 50, 51,
+  52, 53, 54, 55, 56, 57, 58,
+])
+
+/** a custom format code is a date when a date token survives the literals and the colour/condition brackets */
+export function isDateFormatCode(code: string): boolean {
+  const bare = code
+    .replace(/"[^"]*"/g, '')
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/\\./g, '')
+  if (/[#0?@]/.test(bare) && !/[ymdh]/i.test(bare)) return false
+  return /[ymdh]/i.test(bare) || /s/.test(bare)
+}
+
+/** the cellXfs indexes whose number format is a date or a time */
+export function dateStyleIndexes(stylesXml: string): Set<number> {
+  // Entries as the sidecar reads them: a wrapped (mc:AlternateContent) numFmt
+  // or xf is one entry, read through its Fallback — a Choice branch may give
+  // the same numFmtId another format code.
+  const custom = new Set<number>()
+  const numFmts = /<numFmts\b[^>]*>([\s\S]*?)<\/numFmts>/.exec(stylesXml)?.[1] ?? ''
+  for (const numFmt of resolvedStyleEntries(numFmts, 'numFmt')) {
+    const attributes = /^<numFmt\b([^>]*?)\/?>/.exec(numFmt)?.[1] ?? ''
+    const id = Number(readXmlAttribute(attributes, 'numFmtId'))
+    const code = decodeXmlText(readXmlAttribute(attributes, 'formatCode') ?? '')
+    if (Number.isFinite(id) && isDateFormatCode(code)) custom.add(id)
+  }
+  const out = new Set<number>()
+  const cellXfs = /<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/.exec(stylesXml)?.[1] ?? ''
+  for (const [index, xf] of resolvedStyleEntries(cellXfs, 'xf').entries()) {
+    const id = Number(readXmlAttribute(/^<xf\b([^>]*?)\/?>/.exec(xf)?.[1] ?? '', 'numFmtId'))
+    if (BUILTIN_DATE_FORMATS.has(id) || custom.has(id)) out.add(index)
+  }
+  return out
+}
+
+/** an Excel serial as ISO text: the date, and the time when the serial carries one */
+export function serialDateText(serial: number, date1904: boolean): string {
+  const epoch = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30)
+  const ms = Math.round((serial + (!date1904 && serial < 60 ? 1 : 0)) * 86_400_000)
+  const date = new Date(epoch + ms)
+  if (Number.isNaN(date.getTime())) return String(serial)
+  const iso = date.toISOString()
+  const dayPart = iso.slice(0, 10)
+  const timePart = iso.slice(11, 19)
+  if (serial < 1) return timePart
+  return timePart === '00:00:00' ? dayPart : `${dayPart} ${timePart}`
+}
+
+/** the name of the first sheet in workbook.xml */
+function firstSheetName(workbookXml: string): string {
+  const sheetPattern = /<sheet\b((?:"[^"]*"|'[^']*'|[^>"'])*?)\/?>/g
+  const match = sheetPattern.exec(workbookXml)
+  const name = match ? readXmlAttribute(match[1] ?? '', 'name') : undefined
+  if (!name) throw new Error('Workbook contains no readable worksheets.')
+  return decodeXmlText(name)
+}
+
+/** the zero-based column an A1 address names */
+function columnIndexOf(address: string): number {
+  const match = /^\$?([A-Z]+)\$?[0-9]+$/.exec(address)
+  if (!match) return -1
+  let column = 0
+  for (const character of match[1]!) column = column * 26 + character.charCodeAt(0) - 64
+  return column - 1
+}
+
+/** the text of one cell, whatever the file stored it as */
+function cellText(
+  body: string,
+  type: string | undefined,
+  sharedStrings: readonly string[],
+  asDate = false,
+  date1904 = false,
+): string {
+  if (type === 'inlineStr') {
+    return [...body.matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)]
+      .map((textMatch) => decodeCellText(textMatch[1] ?? ''))
+      .join('')
+  }
+  const rawValue = /<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/.exec(body)?.[1]
+  if (rawValue === undefined) return ''
+  if (type === 's') return sharedStrings[Number(rawValue)] ?? ''
+  if (type === 'str') return decodeCellText(rawValue)
+  if (type === 'b') return isTrueBooleanCell(rawValue) ? 'TRUE' : 'FALSE'
+  // a number keeps the file's own spelling, except that a date-formatted
+  // cell reads as a date, not as the serial the file holds
+  const text = decodeCellText(rawValue)
+  if (asDate && (type === undefined || type === 'n')) {
+    const serial = Number(text)
+    if (Number.isFinite(serial)) return serialDateText(serial, date1904)
+  }
+  return text
+}
+
+/** the rows of a worksheet, in file order; a row that is not there is empty */
+function worksheetRows(
+  worksheetXml: string,
+  sharedStrings: readonly string[],
+  options: RowTextOptions = { dateStyles: new Set(), date1904: false },
+): string[][] {
+  const rows: string[][] = []
+  const rowPattern = /<row\b([^>]*)>([\s\S]*?)<\/row>/g
+  let rowMatch: RegExpExecArray | null
+  while ((rowMatch = rowPattern.exec(worksheetXml)) !== null) {
+    const rowNumber = Number(readXmlAttribute(rowMatch[1] ?? '', 'r'))
+    const rowIndex = Number.isFinite(rowNumber) && rowNumber > 0 ? rowNumber - 1 : rows.length
+    const cells: string[] = []
+    const cellPattern = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g
+    let cellMatch: RegExpExecArray | null
+    while ((cellMatch = cellPattern.exec(rowMatch[2] ?? '')) !== null) {
+      const attributes = cellMatch[1] ?? ''
+      const address = readXmlAttribute(attributes, 'r')
+      const column = address ? columnIndexOf(address) : cells.length
+      if (column < 0) continue
+      const style = Number(readXmlAttribute(attributes, 's'))
+      const value = cellText(
+        cellMatch[2] ?? '',
+        readXmlAttribute(attributes, 't'),
+        sharedStrings,
+        options.dateStyles.has(style),
+        options.date1904,
+      )
+      while (cells.length < column) cells.push('')
+      cells[column] = value
+    }
+    while (rows.length < rowIndex) rows.push([])
+    rows[rowIndex] = cells
+  }
+  return rows
+}
+
 export async function inventoryXlsx(buffer: Buffer): Promise<readonly PackageEntry[]> {
   const zip = await loadSafeZip(buffer)
   const entries: PackageEntry[] = []
@@ -611,6 +830,7 @@ export async function applyCellEditsToXlsx(
   pageSetupStates: readonly SheetPageSetupState[] = [],
   noteStates: readonly SheetNoteState[] = [],
   formulaValues: readonly SheetFormulaValues[] = [],
+  redactionStates: readonly SheetRedactionState[] | null = null,
 ): Promise<XlsxMutation> {
   const plan = await planCellEditsToXlsx(
     await createBufferEntrySource(source),
@@ -634,6 +854,22 @@ export async function applyCellEditsToXlsx(
     [],
     [],
     formulaValues,
+    // The slots between formulaValues and redactionStates (theme, workbook
+    // protection, protected ranges, bulk fills, tab colours, table edits,
+    // cell images, external-link ops) are features this wrapper does not
+    // expose. They must stay positional: planCellEditsToXlsx takes one long
+    // ordered list, so inserting a placeholder here shifts nothing — but
+    // dropping one would silently re-target every later argument, a table
+    // edit included.
+    null,
+    null,
+    [],
+    [],
+    [],
+    [],
+    [],
+    null,
+    redactionStates,
   )
   return assembleWithJsZip(source, plan)
 }
@@ -649,6 +885,24 @@ export interface SheetVisualAddition {
   readonly chart?: ChartAdd | undefined
   readonly shape?: ShapeAdd | undefined
   readonly image?: ImageAdd | undefined
+}
+
+/// One session-created picture in a cell ("Place in Cell"): the save writes
+/// its media and rich-value parts and marks the host cell.
+export interface SheetCellImageAddition {
+  readonly sheetName: string
+  readonly row: number
+  readonly column: number
+  readonly mediaType: 'image/png' | 'image/jpeg' | 'image/gif'
+  readonly base64: string
+}
+
+/// A cell whose picture was cleared this session, in post-operation
+/// coordinates.
+export interface SheetCellImageRemoval {
+  readonly sheetName: string
+  readonly row: number
+  readonly column: number
 }
 
 export interface SheetTableAddition {
@@ -712,6 +966,124 @@ export interface SheetPivotAddition {
 export type { PivotRefreshUpdate } from './xlsx-pivot-expand'
 export { PivotExpandError } from './xlsx-pivot-expand'
 export type { SheetSparklineAddition } from './xlsx-sparkline'
+export {
+  SlicerAddError,
+  parseSlicerState,
+  SLICER_REL_TYPE,
+  type SlicerPartState,
+} from './xlsx-slicer'
+
+/// Renderer-facing slicer state: control writes addressed by sheet NAME (the
+/// main process resolves the session's sheet ids; the planner resolves the
+/// worksheet part), part paths are package-absolute. `removals` come from
+/// controls the session restored from the file and then deleted — file
+/// slicers outside the session's knowledge are never touched, so an
+/// unreadable foreign slicer survives a save.
+export type SheetSlicerAddition = Omit<SlicerControlWrite, 'worksheetPath'> & {
+  readonly sheetName: string
+}
+export interface SheetSlicerState {
+  readonly slicers: readonly SheetSlicerAddition[]
+  readonly removals: readonly SlicerRemovalWrite[]
+}
+
+/// Breaks and retargets of the workbook's external links, resolved on the
+/// final entry contents this save produces. `broken` lists the 1-based `[n]`
+/// positions in `<externalReferences>`; their formulas become literals, their
+/// parts disappear, surviving `[m]` indices renumber. A `retargets` entry
+/// repoints one link's source path — formulas, sheet names and cached values
+/// stay, so values keep coming from the cache until the next update. Both
+/// lists are read in original index space (a retarget names the link as it
+/// is before any break of this save).
+export interface ExternalLinkOps {
+  readonly broken: readonly number[]
+  readonly retargets: readonly { readonly index: number; readonly target: string }[]
+}
+
+/// Applies the external-link ops to the patched package: retargets rewrite
+/// one link's own rels; breaks turn the sheets' broken-link formulas into
+/// literals, renumber the surviving links in every carrier (sheets, defined
+/// names, chart ranges), then delete the links' parts, references and
+/// content-type overrides. Runs last, on the final XML — the renderer
+/// journals the broken cells as literals, so the sheet transform usually only
+/// renumbers survivors.
+///
+/// The defined-name and chart transforms are the same ones planExternalLinkBreak
+/// runs for the CLI's `sheet links --break`: a name or a chart range that keeps
+/// `[n]` pointing at a link this save removes has no literal form, so the break
+/// is refused here too instead of writing a dangling index.
+async function applyExternalLinkOps(
+  pkg: PackageEditor,
+  ops: ExternalLinkOps,
+  touchedEntries: Set<string>,
+): Promise<void> {
+  const workbookPath = 'xl/workbook.xml'
+  const relsPath = 'xl/_rels/workbook.xml.rels'
+  let workbookXml = await pkg.readText(workbookPath)
+  let relsXml = await pkg.readText(relsPath)
+  const links = orderedExternalLinkParts(workbookXml, relsXml)
+  for (const retarget of ops.retargets) {
+    const link = links.find((entry) => entry.n === retarget.index)
+    if (link === undefined || link.part === null) {
+      throw new Error(`no external link ${retarget.index} to point at a new source`)
+    }
+    const relsPart = `${link.part.replace(/([^/]+)$/, '_rels/$1')}.rels`
+    pkg.write(relsPart, retargetExternalLinkRels(await pkg.readText(relsPart), retarget.target))
+    touchedEntries.add(relsPart)
+  }
+  const broken = [...new Set(ops.broken)]
+  if (broken.length === 0) return
+  for (const n of broken) {
+    const link = links.find((entry) => entry.n === n)
+    if (link === undefined || link.part === null) {
+      throw new Error(`no external link ${n} to break`)
+    }
+  }
+  // The break plan is computed before any part is written, so a refusal here
+  // leaves the package untouched (the plan is discarded whole either way).
+  const next = applyWorkbookLinkBreak(workbookXml, relsXml, broken)
+  // defined names address links through the same [n] indices, so a surviving
+  // name follows the renumbering and a broken one refuses the break
+  workbookXml = transformWorkbookForLinkBreak(next.workbookXml, broken)
+  relsXml = next.relsXml
+  let contentTypesXml: string | null = null
+  if (await pkg.has('[Content_Types].xml')) {
+    contentTypesXml = await pkg.readText('[Content_Types].xml')
+  }
+  for (const part of next.parts) {
+    pkg.remove(part)
+    const relsPart = `${part.replace(/([^/]+)$/, '_rels/$1')}.rels`
+    if (await pkg.has(relsPart)) pkg.remove(relsPart)
+    if (contentTypesXml !== null) contentTypesXml = removePartOverride(contentTypesXml, part)
+  }
+  for (const path of await pkg.paths()) {
+    if (!/^xl\/worksheets\/[^/]+\.xml$/.test(path)) continue
+    const xml = await pkg.readText(path)
+    const transformed = transformSheetForLinkBreak(xml, broken)
+    if (transformed !== xml) {
+      pkg.write(path, transformed)
+      touchedEntries.add(path)
+    }
+  }
+  // chart ranges reference cells — and thus links — outside the sheet part
+  for (const path of await pkg.paths()) {
+    if (!/^xl\/charts\/[^/]+\.xml$/.test(path)) continue
+    const xml = await pkg.readText(path)
+    const transformed = transformChartForLinkBreak(xml, broken)
+    if (transformed !== xml) {
+      pkg.write(path, transformed)
+      touchedEntries.add(path)
+    }
+  }
+  if (contentTypesXml !== null) {
+    pkg.write('[Content_Types].xml', contentTypesXml)
+    touchedEntries.add('[Content_Types].xml')
+  }
+  pkg.write(workbookPath, workbookXml)
+  pkg.write(relsPath, relsXml)
+  touchedEntries.add(workbookPath)
+  touchedEntries.add(relsPath)
+}
 
 /// Assembler-independent planning: computes the patched entry contents for a
 /// set of edits without materializing the output archive.
@@ -743,6 +1115,16 @@ export async function planCellEditsToXlsx(
   bulkConstantFills: readonly BulkConstantFill[] = [],
   tabColorStates: readonly SheetTabColorState[] = [],
   tableEdits: readonly SheetTableEdit[] = [],
+  cellImageAdditions: readonly SheetCellImageAddition[] = [],
+  externalLinkOps: ExternalLinkOps | null = null,
+  // Last, deliberately: every caller written against an older order would
+  // otherwise see `tabColorStates` or a cell image land here and a parsed
+  // table edit parsed as a tab colour.
+  redactionStates: readonly SheetRedactionState[] | null = null,
+  // Truly last (same positional hazard): a nullable object after two array
+  // defaults would silently swallow an older caller's array.
+  slicerState: SheetSlicerState | null = null,
+  cellImageRemovals: readonly SheetCellImageRemoval[] = [],
 ): Promise<MutationPlan> {
   // A pending pivot pins final coordinates for its source and output; shifts
   // on either sheet, and sheet renames (worksheetSource@sheet), would desync
@@ -763,6 +1145,15 @@ export async function planCellEditsToXlsx(
           'sheets — save the pivot first.',
       )
     }
+  }
+  // Slicer state addresses its host sheet by name; a same-save rename would
+  // desync the resolution (the pivot guard's sheet-management half). Row and
+  // column shifts are fine — slicer parts carry no cell coordinates.
+  if (slicerState !== null && sheetPlan !== undefined) {
+    throw new SlicerAddError(
+      'Slicer changes cannot be saved together with sheet management changes — ' +
+        'save the slicers first.',
+    )
   }
   // A pending table add pins final coordinates; row/column shifts on the same
   // sheet would desync the recorded range. The renderer saves before allowing
@@ -801,6 +1192,34 @@ export async function planCellEditsToXlsx(
         'changes — save one of them first.',
     )
   }
+  if (sheetPlan !== undefined) {
+    const sheetStates: readonly (readonly { readonly sheetName: string }[])[] = [
+      edits,
+      structuralOps,
+      filterStates,
+      hyperlinkEdits,
+      cfStates,
+      dvStates,
+      sheetProtections,
+      visualAdditions,
+      pageSetupStates,
+      noteStates,
+      tableAdditions,
+      pivotAdditions,
+      sparklineAdditions,
+      formulaValues,
+      protectedRangeStates,
+      bulkConstantFills,
+      tabColorStates,
+      tableEdits,
+      cellImageAdditions,
+      cellImageRemovals,
+    ]
+    assertAddedSheetsKeepRenamedNames(
+      sheetPlan,
+      new Set(sheetStates.flatMap((states) => states.map((state) => state.sheetName))),
+    )
+  }
   const pkg = new PackageEditor(source)
   const touchedEntries = new Set<string>()
 
@@ -831,22 +1250,26 @@ export async function planCellEditsToXlsx(
     }
     assertNoSheetScopedDefinedNames(await pkg.readText('xl/workbook.xml'), sourceSheetName)
     let cloneXml = sanitizeClonedWorksheetXml(await pkg.readText(sourcePath))
-    const sourceRelsPath = sourcePath.replace(/^(xl\/worksheets\/)([^/]+)$/, '$1_rels/$2.rels')
-    if (await pkg.has(sourceRelsPath)) {
-      const rels = prepareClonedSheetRels(await pkg.readText(sourceRelsPath), sourceSheetName)
-      if (rels.droppedPrinterSettings) cloneXml = stripPageSetupRelIds(cloneXml)
-      if (rels.relsXml !== null) {
-        pkg.add(
-          addition.path.replace(/^(xl\/worksheets\/)([^/]+)$/, '$1_rels/$2.rels'),
-          rels.relsXml,
-        )
-      }
-    }
+    const parts = await cloneSheetParts(
+      pkg,
+      sourcePath,
+      addition.path,
+      sourceSheetName,
+      addition.name,
+      touchedEntries,
+    )
+    if (parts.droppedPrinterSettings) cloneXml = stripPageSetupRelIds(cloneXml)
+    cloneXml = renameTablesInWorksheet(cloneXml, parts.tableNames)
+    if (parts.relsXml !== null) pkg.add(relsPathFor(addition.path), parts.relsXml)
     pkg.add(addition.path, cloneXml)
   }
 
+  // Formula caches can be refreshed on a sheet the user did not edit (a
+  // cross-sheet dependent), so those worksheets must be loaded too.
   const sheetNames = new Set([
     ...edits.map((edit) => edit.sheetName),
+    // a cached-value-only save (no cell edits) still patches its sheets
+    ...formulaValues.map((sheet) => sheet.sheetName),
     ...bulkConstantFills.map((fill) => fill.sheetName),
     ...structuralOps.map((sheet) => sheet.sheetName),
     ...filterStates.map((state) => state.sheetName),
@@ -1012,6 +1435,23 @@ export async function planCellEditsToXlsx(
   )
   const dynamicArrayCm =
     spillEdits.length > 0 ? await ensureDynamicArrayMetadata(pkg, touchedEntries) : null
+
+  // Withheld cells travel in a package part of their own, so they are written
+  // here rather than with the worksheets. A sheet renamed or removed in this
+  // same save takes its marks with it first — see rekeyRedactionStates.
+  // An empty list clears the part (the reader un-hid everything); null leaves
+  // it untouched, because a caller that never loaded the marks must not drop
+  // them.
+  const rekeyed =
+    redactionStates === null
+      ? null
+      : rekeyRedactionStates(
+          redactionStates,
+          sheetPlan?.renames ?? [],
+          sheetPlan?.removals ?? [],
+          structuralOps,
+        )
+  if (rekeyed !== null) await applyRedactionPart(pkg, touchedEntries, rekeyed)
 
   const editsBySheet = groupBySheet(edits)
   const fillsBySheet = groupBySheet(bulkConstantFills)
@@ -1208,13 +1648,9 @@ export async function planCellEditsToXlsx(
     worksheetXmls.set(state.sheetName, applyPageSetupState(worksheetXml, state))
   }
 
-  // Filter snapshots run after structural replay and cell edits, so their
-  // coordinates and row set match the sheet's final content.
-  for (const state of filterStates) {
-    const worksheetXml = worksheetXmls.get(state.sheetName)
-    if (worksheetXml === undefined) continue
-    worksheetXmls.set(state.sheetName, applyFilterState(worksheetXml, state))
-  }
+  // Filter snapshots used to run here, before the worksheet flush; they now
+  // run after the table edit/add phases (see applyRoutedFilterState below) so
+  // the routing sees the sheets' final table geometry.
 
   for (const [sheetName, worksheetXml] of worksheetXmls) {
     const worksheetPath = worksheetPaths.get(sheetName)
@@ -1255,12 +1691,56 @@ export async function planCellEditsToXlsx(
           additionPaths.get(addition.sheetName) ??
           (await resolveWorksheetPath(pkg, addition.sheetName)),
         anchor: addition.anchor,
-        chart: addition.chart,
+        // A pivot-bound chart resolves its pivotTable part into the
+        // chartSpace pivotSource name here, where the sheet name is known.
+        chart:
+          addition.chart === undefined
+            ? undefined
+            : await resolveChartPivotSource(pkg, addition.sheetName, addition.chart),
         shape: addition.shape,
         image: addition.image,
       })
     }
     await applyVisualAdditions(pkg, resolved, touchedEntries)
+  }
+
+  // Before the additions: a new picture on a cleared cell keeps its own link.
+  if (cellImageRemovals.length > 0) {
+    const resolved: { worksheetPath: string; row: number; column: number }[] = []
+    for (const removal of cellImageRemovals) {
+      resolved.push({
+        worksheetPath:
+          additionPaths.get(removal.sheetName) ??
+          (await resolveWorksheetPath(pkg, removal.sheetName)),
+        row: removal.row,
+        column: removal.column,
+      })
+    }
+    await applyCellImageRemovals(pkg, resolved, touchedEntries)
+  }
+
+  // Pictures placed in cells write Excel's rich-value parts and a vm-marked
+  // host cell; they also run on the flushed worksheet XML.
+  if (cellImageAdditions.length > 0) {
+    const resolved: {
+      worksheetPath: string
+      row: number
+      column: number
+      mediaType: 'image/png' | 'image/jpeg' | 'image/gif'
+      base64: string
+    }[] = []
+    for (const addition of cellImageAdditions) {
+      resolved.push({
+        worksheetPath:
+          additionPaths.get(addition.sheetName) ??
+          (await resolveWorksheetPath(pkg, addition.sheetName)),
+        row: addition.row,
+        column: addition.column,
+        mediaType: addition.mediaType,
+        base64: addition.base64,
+      })
+    }
+    await applyCellImageAdditions(pkg, resolved, touchedEntries)
   }
 
   // Note snapshots replace each dirty sheet's whole comment set; they run
@@ -1310,6 +1790,21 @@ export async function planCellEditsToXlsx(
       })
     }
     await applyTableAdditions(pkg, resolvedTables, touchedEntries)
+  }
+
+  // Filter snapshots run after structural replay, cell edits, and the table
+  // phases, so their coordinates and row set match the sheet's final content
+  // and the routing sees the final table geometry: a filter range inside an
+  // Excel table lands in the table part (Excel keeps table filters there,
+  // never on the worksheet); every other range keeps the worksheet element.
+  if (filterStates.length > 0) {
+    for (const state of filterStates) {
+      const worksheetPath =
+        additionPaths.get(state.sheetName) ??
+        worksheetPaths.get(state.sheetName) ??
+        (await resolveWorksheetPath(pkg, state.sheetName))
+      await applyRoutedFilterState(pkg, worksheetPath, state, touchedEntries)
+    }
   }
 
   // New sparklines also run on the flushed worksheet XML (extLst is the
@@ -1398,11 +1893,15 @@ export async function planCellEditsToXlsx(
 
   // Print areas / title rows are sheet-scoped _xlnm names; they apply to the
   // final workbook.xml (post sheet-plan, post defined-names rewrite — which
-  // keeps _xlnm entries verbatim).
+  // keeps _xlnm entries verbatim). States name an existing sheet by its
+  // original file name, so one renamed in this save is looked up by its new
+  // name (an added sheet never takes a renamed sheet's old name — see
+  // assertAddedSheetsKeepRenamedNames).
+  const renamedTo = new Map(sheetPlan?.renames.map((rename) => [rename.sheetName, rename.newName]))
   const printAreas = pageSetupStates
     .filter((state) => state.printArea !== undefined || state.printTitles !== undefined)
     .map((state) => ({
-      sheetName: state.sheetName,
+      sheetName: renamedTo.get(state.sheetName) ?? state.sheetName,
       printArea: state.printArea,
       printTitles: state.printTitles,
     }))
@@ -1446,12 +1945,48 @@ export async function planCellEditsToXlsx(
     workbookXml = await applyPivotAdditions(pkg, resolvedPivots, workbookXml, touchedEntries)
   }
 
+  // Slicer persistence runs after pivot additions: new pivots this
+  // save join the tabId enumeration, and the workbook-level cache exts land
+  // on the final workbook XML (before calcPr maintenance sees it).
+  if (slicerState !== null && (slicerState.slicers.length > 0 || slicerState.removals.length > 0)) {
+    const resolvedSlicers: SlicerControlWrite[] = []
+    for (const { sheetName, ...control } of slicerState.slicers) {
+      resolvedSlicers.push({
+        ...control,
+        worksheetPath: additionPaths.get(sheetName) ?? (await resolveWorksheetPath(pkg, sheetName)),
+      })
+    }
+    const resolved: SlicerStateWrite = {
+      slicers: resolvedSlicers,
+      removals: slicerState.removals,
+    }
+    workbookXml = await applySlicerState(pkg, resolved, workbookXml, touchedEntries)
+  }
+
   // Excel trusts cached formula values on open, so formulas that depend on an
   // edited cell would show stale results without a forced recalculation.
   workbookXml = ensureFullCalcOnLoad(workbookXml)
+
+  // The defined-name mirror goes in last, on the final XML: it records each
+  // sheet by its position in workbook order, so it has to be written against
+  // the sheet list this save actually produced, not the one it started from.
+  // (The part above is the record; this is only what survives a reader that
+  // rebuilds the package and drops the part — see applyRedactionNameMirror.)
+  if (rekeyed !== null) {
+    workbookXml = applyRedactionNameMirror(
+      workbookXml,
+      rekeyed,
+      parseSheetElements(workbookXml).map((sheet) => sheet.name),
+    )
+  }
+
   if (workbookXml !== originalWorkbookXml) {
     pkg.write(workbookPath, workbookXml)
     touchedEntries.add(workbookPath)
+  }
+
+  if (externalLinkOps !== null) {
+    await applyExternalLinkOps(pkg, externalLinkOps, touchedEntries)
   }
 
   return pkg.toPlan(touchedEntries)
@@ -1853,7 +2388,7 @@ export async function syncFileBestEffort(path: string): Promise<void> {
 }
 
 export async function writeXlsxAtomically(path: string, buffer: Buffer): Promise<void> {
-  const temporaryPath = join(dirname(path), `.${crypto.randomUUID()}.tmp.xlsx`)
+  const temporaryPath = join(dirname(path), `${basename(path)}.${crypto.randomUUID()}.tmp`)
   try {
     writeFileSync(temporaryPath, buffer, { flag: 'wx' })
     await syncFileBestEffort(temporaryPath)
@@ -2008,6 +2543,78 @@ function isMissingPartError(error: unknown): boolean {
   return error instanceof Error && /was not found\.|Workbook is missing /.test(error.message)
 }
 
+/// One declarative filter snapshot onto its final home. Excel keeps a
+/// ListObject's filter in the table part; the worksheet only ever carries
+/// row visibility for it (a worksheet autoFilter overlapping a table is
+/// invalid OOXML). Routing is geometric: exactly one table can contain the
+/// range because tables never overlap. A range that straddles a table
+/// boundary cannot be represented in either place, so it fails closed. A
+/// contained range whose table part is gone (Convert to Range in this same
+/// save) falls back to the worksheet element — Excel's own conversion
+/// semantics.
+async function applyRoutedFilterState(
+  pkg: PackageEditor,
+  worksheetPath: string,
+  state: SheetFilterState,
+  touchedEntries: Set<string>,
+): Promise<void> {
+  const match = state.filter?.range ?? state.visibilityRange
+  let routed: { table: LocatedTable; area: TableArea } | undefined
+  for (const table of await sheetTableParts(pkg, worksheetPath)) {
+    const area = tablePartArea(table)
+    if (area === null) continue
+    const contains =
+      area.startRow <= match.startRow &&
+      match.endRow <= area.endRow &&
+      area.startColumn <= match.startColumn &&
+      match.endColumn <= area.endColumn
+    if (contains) {
+      routed = { table, area }
+      continue
+    }
+    if (areasOverlap(area, match)) {
+      throw new FilterEditError(
+        `The filter range overlaps Excel table ${areaToRef(area)} without sitting ` +
+          'inside it — filter within the table, or clear the table first.',
+      )
+    }
+  }
+  const worksheetXml = await pkg.readText(worksheetPath)
+  if (routed === undefined) {
+    pkg.write(worksheetPath, applyFilterState(worksheetXml, state))
+    touchedEntries.add(worksheetPath)
+    return
+  }
+  const { table, area } = routed
+  pkg.write(
+    table.path,
+    applyTableFilterState(table.xml, { area, ...tablePartCounts(table.xml) }, state.filter),
+  )
+  touchedEntries.add(table.path)
+  pkg.write(worksheetPath, applyRowVisibilityState(worksheetXml, state))
+  touchedEntries.add(worksheetPath)
+}
+
+function tablePartArea(table: LocatedTable): TableArea | null {
+  const ref = /<table\b[^>]*\bref="([^"]+)"/.exec(table.xml)?.[1]
+  if (ref === undefined) return null
+  try {
+    return parseRef(ref)
+  } catch {
+    return null
+  }
+}
+
+function tablePartCounts(tableXml: string): {
+  headerRowCount: number
+  totalsRowCount: number
+} {
+  return {
+    headerRowCount: Number(/<table\b[^>]*?\bheaderRowCount="(\d+)"/.exec(tableXml)?.[1] ?? '1'),
+    totalsRowCount: Number(/<table\b[^>]*?\btotalsRowCount="(\d+)"/.exec(tableXml)?.[1] ?? '0'),
+  }
+}
+
 async function resolveWorksheetPath(
   reader: Pick<EntrySource, 'readText'>,
   sheetName: string,
@@ -2111,7 +2718,8 @@ function readHeaderCellText(
     const text = sharedStrings[Number(rawValue)] ?? ''
     return text === '' ? { kind: 'blank' } : { kind: 'text', text, plain: true }
   }
-  if (type === 'b') return { kind: 'text', text: rawValue === '1' ? 'TRUE' : 'FALSE', plain: false }
+  if (type === 'b')
+    return { kind: 'text', text: isTrueBooleanCell(rawValue) ? 'TRUE' : 'FALSE', plain: false }
   const text = type === 'str' ? decodeCellText(rawValue) : decodeXmlText(rawValue)
   if (text === '') return { kind: 'blank' }
   return { kind: 'text', text, plain: type === 'str' }
@@ -2265,7 +2873,13 @@ function patchFormulaCachedValue(
   // no t (numeric default) otherwise; booleans use t="b" with 1/0. A null
   // result drops the cached value entirely.
   const numeric = typeof value === 'number' && Number.isFinite(value)
-  const stripped = attrs.replace(/\st="[^"]*"/g, '')
+  // Collapse the leftover whitespace too: group1's space before r= survives
+  // the strip, and re-splicing it per rewrite grew one blank per rewrite.
+  const stripped = attrs
+    .replace(/\st="[^"]*"/g, '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(' ')
   let typeAttr = ''
   let valueXml = ''
   if (numeric) {
@@ -2282,7 +2896,7 @@ function patchFormulaCachedValue(
   }
   // Keep <f> (and any other children apart from the cached value) verbatim.
   const kept = body.replace(/<v\b[^>]*\/>|<v\b[^>]*>[\s\S]*?<\/v>/g, '')
-  const replacement = `<c r="${address}"${stripped}${typeAttr}>${kept}${valueXml}</c>`
+  const replacement = `<c r="${address}"${stripped ? ` ${stripped}` : ''}${typeAttr}>${kept}${valueXml}</c>`
   return worksheetXml.replace(cellPattern, () => replacement)
 }
 
@@ -2365,87 +2979,16 @@ function materializeEditedSharedFormulaGroups(
     }
   }
   if (rewritten.size === 0) return worksheetXml
-
-  interface SharedFragment {
-    start: number
-    end: number
-    address: string
-    row: number
-    column: number
-    si: string
-    isMaster: boolean
-    body: string
-  }
-  const fragments: SharedFragment[] = []
-  // Open tag matched alone: a greedy [^>]* would swallow the `/` of a
-  // self-closing follower and backtrack into pairing it with a later </f>.
-  const sharedOpen = /<f\b[^>]*?\bt="shared"[^>]*?(\/?)>/g
-  let match: RegExpExecArray | null
-  while ((match = sharedOpen.exec(worksheetXml)) !== null) {
-    const openTag = match[0]
-    const si = /\bsi="([^"]+)"/.exec(openTag)?.[1]
-    if (si === undefined) continue
-    const openEnd = match.index + openTag.length
-    let end = openEnd
-    let body = ''
-    if (match[1] !== '/') {
-      const close = worksheetXml.indexOf('</f>', openEnd)
-      if (close === -1) continue
-      body = worksheetXml.slice(openEnd, close)
-      end = close + '</f>'.length
-    }
-    const cellOpen = worksheetXml.lastIndexOf('<c', match.index)
-    const address = /\br="([A-Z]{1,3}[0-9]+)"/.exec(worksheetXml.slice(cellOpen, match.index))?.[1]
-    if (address === undefined) continue
-    const parsed = /^([A-Z]{1,3})([0-9]+)$/.exec(address)
-    if (!parsed) continue
-    fragments.push({
-      start: match.index,
-      end,
-      address,
-      row: Number(parsed[2]) - 1,
-      column: parseA1Column(address),
-      si,
-      isMaster: /\bref="/.test(openTag),
-      body,
-    })
-  }
-
-  const killedMasters = new Map<string, SharedFragment>()
-  for (const fragment of fragments) {
-    if (fragment.isMaster && fragment.body !== '' && rewritten.has(fragment.address)) {
-      killedMasters.set(fragment.si, fragment)
-    }
-  }
-  if (killedMasters.size === 0) return worksheetXml
-
-  const parts: string[] = []
-  let cursor = 0
-  for (const fragment of fragments) {
-    const master = killedMasters.get(fragment.si)
-    if (
-      master === undefined ||
-      fragment.isMaster ||
-      fragment.body !== '' ||
-      rewritten.has(fragment.address)
-    ) {
-      continue
-    }
-    const translated = translateSharedFormula(
-      decodeXmlText(master.body),
-      fragment.row - master.row,
-      fragment.column - master.column,
-    )
-    parts.push(worksheetXml.slice(cursor, fragment.start))
-    // Untranslatable follower (a shifted reference would leave the sheet —
-    // impossible for a group Excel itself wrote, but never leave a bare
-    // shared tag): degrade to its cached static value instead.
-    if (translated !== null) parts.push(`<f>${escapeXmlText(translated)}</f>`)
-    cursor = fragment.end
-  }
-  if (parts.length === 0) return worksheetXml
-  parts.push(worksheetXml.slice(cursor))
-  return parts.join('')
+  const isRewritten = (cell: SharedFormulaCell) => rewritten.has(toA1Address(cell.row, cell.column))
+  // Untranslatable follower (a shifted reference would leave the sheet —
+  // impossible for a group Excel itself wrote, but never leave a bare
+  // shared tag): degrade to its cached static value instead.
+  return materializeSharedFormulaGroups(
+    worksheetXml,
+    ({ anchor }) => isRewritten(anchor),
+    isRewritten,
+    'cached-value',
+  )
 }
 
 function groupCellMutations(
@@ -2906,7 +3449,9 @@ function serializeRunProperties(run: WorkbookRichRun): string {
   if (run.bold) parts.push('<b/>')
   if (run.italic) parts.push('<i/>')
   if (run.strikethrough) parts.push('<strike/>')
-  if (run.underline) parts.push('<u/>')
+  if (run.underline) {
+    parts.push(run.underlineStyle === 'double' ? '<u val="double"/>' : '<u/>')
+  }
   if (run.size !== undefined) parts.push(`<sz val="${run.size}"/>`)
   if (run.color !== undefined) {
     const hex = run.color.replace(/^#/, '').toUpperCase()
@@ -3009,7 +3554,7 @@ function parseCell(worksheetXml: string, address: string): CellState {
   }
   const rawValue = /<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/.exec(body)?.[1]
   if (rawValue === undefined) return { value: null }
-  if (type === 'b') return { value: rawValue === '1' }
+  if (type === 'b') return { value: isTrueBooleanCell(rawValue) }
   const numericValue = Number(rawValue)
   if (!Number.isFinite(numericValue))
     throw new Error(`Cell ${address} has an unsupported numeric value.`)
@@ -3048,7 +3593,7 @@ function parseWorksheetCells(
       const index = Number(rawValue)
       cells[address] = { value: sharedStrings[index] ?? '' }
     } else if (type === 'b') {
-      cells[address] = { value: rawValue === '1' }
+      cells[address] = { value: isTrueBooleanCell(rawValue) }
     } else if (type === 'str') {
       cells[address] = { value: decodeCellText(rawValue) }
     } else {
@@ -3105,27 +3650,6 @@ function escapeCellText(input: string): string {
 function decodeCellText(input: string): string {
   const text = decodeXmlText(input).replace(/\r\n?/g, '\n')
   return decodeXlsxEscapes(text).replace(/\r\n?/g, '\n')
-}
-
-const XML_NAMED_ENTITIES: Record<string, string> = {
-  quot: '"',
-  apos: "'",
-  lt: '<',
-  gt: '>',
-  amp: '&',
-}
-
-/// Single-pass decode of the XML named entities plus numeric character
-/// references (&#dd; / &#xhh;), which some producers use for non-ASCII text.
-function decodeXmlText(input: string): string {
-  return input.replace(
-    /&(?:#x([0-9A-Fa-f]+)|#([0-9]+)|(quot|apos|lt|gt|amp));/g,
-    (match, hex: string | undefined, dec: string | undefined, named: string | undefined) => {
-      if (named !== undefined) return XML_NAMED_ENTITIES[named] ?? match
-      const code = hex !== undefined ? Number.parseInt(hex, 16) : Number(dec)
-      return code <= 0x10ffff ? String.fromCodePoint(code) : match
-    },
-  )
 }
 
 function escapeXmlAttribute(input: string): string {

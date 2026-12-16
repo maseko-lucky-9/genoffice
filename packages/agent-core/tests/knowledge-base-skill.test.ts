@@ -176,6 +176,21 @@ describe('createKnowledgeBaseSkill', () => {
     expect(correction).toContain('filenav:///tmp/fake.docx')
   })
 
+  it('verifyResponse accepts #page=N fragments on corpus PDFs and rejects invalid ones', () => {
+    const skill = createKnowledgeBaseSkill(makeDeps())
+    const pdfWithPage = `See [employee handbook.pdf p.3](${kbCiteHref(CORPUS[1]!.path, 3)})`
+    expect(skill.verifyResponse!(pdfWithPage, [])).toBeNull()
+
+    const pdfPageZero = `See [bad](${kbCiteHref(CORPUS[1]!.path)}#page=0)`
+    expect(skill.verifyResponse!(pdfPageZero, [])).toContain('not knowledge-base paths')
+
+    const docxWithPage = `See [docx](${kbCiteHref(CORPUS[0]!.path, 2)})`
+    expect(skill.verifyResponse!(docxWithPage, [])).toContain('not knowledge-base paths')
+
+    const unknownPdf = 'See [fake.pdf p.2](filenav:///tmp/fake.pdf#page=2)'
+    expect(skill.verifyResponse!(unknownPdf, [])).toContain('not knowledge-base paths')
+  })
+
   it('verifyResponse lets answers without citations through', () => {
     const skill = createKnowledgeBaseSkill(makeDeps())
     expect(
@@ -188,6 +203,16 @@ describe('createKnowledgeBaseSkill', () => {
 })
 
 describe('createKnowledgeBaseSkill with no starred files', () => {
+  it('an empty corpus mounts no tools and no prompt section; starring brings them back', () => {
+    let files = [] as typeof CORPUS
+    const skill = createKnowledgeBaseSkill({ ...makeDeps(), listFiles: () => files })
+    expect(skill.tools).toEqual([])
+    expect(skill.systemPrompt).toBe('')
+    files = CORPUS
+    expect(skill.tools.map((t) => t.name)).toEqual(['read_knowledge_file', 'search_knowledge_base'])
+    expect(skill.systemPrompt).toContain('## Knowledge base')
+  })
+
   it('answers both tools without calling the backend', async () => {
     const deps = makeDeps()
     const skill = createKnowledgeBaseSkill({ ...deps, listFiles: () => [] })

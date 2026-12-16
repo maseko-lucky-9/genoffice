@@ -293,17 +293,25 @@ function paragraphIndents(editor: Editor): ParagraphIndents {
     typeof v === 'number' && Number.isFinite(v) ? v : null
   let left = num(attrs.indentLeft)
   let right = num(attrs.indentRight)
-  let firstLine = num(attrs.indentFirstLine)
+  // a character-unit indent is laid out from the text size: read it off the page
+  let firstLine = Number(attrs.indentFirstLineChars) > 0 ? null : num(attrs.indentFirstLine)
   if (left === null || right === null || firstLine === null) {
     const el = caretParagraphDom(editor)
     const cs = el ? getComputedStyle(el) : null
     const isList = editor.isActive('docListItem')
     if (cs) {
+      // a left / right border standing out by w:space moved the margin, not the indent
+      const outset = (name: string) => cssLengthToTwips(cs.getPropertyValue(name)) ?? 0
       if (left === null)
         left =
           (cssLengthToTwips(cs.marginInlineStart) ?? 0) +
-          (isList ? (cssLengthToTwips(cs.paddingInlineStart) ?? 0) : 0)
-      if (right === null) right = cssLengthToTwips(cs.marginInlineEnd) ?? 0
+          (isList ? (cssLengthToTwips(cs.paddingInlineStart) ?? 0) : outset('--pbdr-os'))
+      // the share a character grid adds (w:adjustRightInd) is not the paragraph's indent
+      if (right === null)
+        right =
+          (cssLengthToTwips(cs.marginInlineEnd) ?? 0) +
+          outset('--pbdr-oe') -
+          (el?.parentElement?.classList.contains('doc-page') ? outset('--doc-rind') : 0)
       if (firstLine === null) {
         const textIndent = cssLengthToTwips(cs.textIndent) ?? 0
         if (isList && textIndent <= 0) {
@@ -316,7 +324,11 @@ function paragraphIndents(editor: Editor): ParagraphIndents {
       }
     }
   }
-  return { left: left ?? 0, right: right ?? 0, firstLine: firstLine ?? 0 }
+  return {
+    left: left ?? 0,
+    right: right ?? 0,
+    firstLine: firstLine ?? num(attrs.indentFirstLine) ?? 0,
+  }
 }
 
 /** In a table Word measures indents from the cell; the cell's content box is

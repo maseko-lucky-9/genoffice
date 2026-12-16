@@ -95,7 +95,8 @@ function roundRectPath(w: number, h: number, r: number): PathCmd[] {
  * renderer only approximates as a rectangle.
  */
 export function shapeToEditablePath(node: ShapeRenderNode): PathCmd[] | null {
-  if (node.line || node.fillPathData || node.strokePathData || !node.box) return null
+  if (node.line || node.fillPathData || node.strokePathData || node.shadePathData || !node.box)
+    return null
   const { w, h } = node.box
   if (!(w > 0 && h > 0)) return null
   if (node.pathData) return parseSvgPath(node.pathData)
@@ -112,8 +113,9 @@ export function shapeToEditablePath(node: ShapeRenderNode): PathCmd[] | null {
   return null
 }
 
-export function canEditPoints(node: { type: string } | undefined): boolean {
-  if (!node || (node.type !== 'shape' && node.type !== 'text')) return false
+export function canEditPoints(node: { type: string; locked?: boolean } | undefined): boolean {
+  // Lock forbids it (noEditPoints): PowerPoint greys the row on a locked shape
+  if (!node || node.locked || (node.type !== 'shape' && node.type !== 'text')) return false
   return shapeToEditablePath(node as ShapeRenderNode) != null
 }
 
@@ -183,9 +185,18 @@ export function moveControl(
   return out
 }
 
-/** Remove a vertex; null when fewer than three would remain or the subpath would vanish. */
-export function deleteVertex(cmds: PathCmd[], v: Vertex): PathCmd[] | null {
-  if (vertices(cmds).length <= 3) return null
+/**
+ * Remove a vertex; null when fewer than `min` would remain or the subpath would vanish.
+ * `rejoin`: two curves that met at the vertex become one shaped as PowerPoint shapes it,
+ * instead of the second one keeping its handles.
+ */
+export function deleteVertex(
+  cmds: PathCmd[],
+  v: Vertex,
+  min = 3,
+  rejoin = false,
+): PathCmd[] | null {
+  if (vertices(cmds).length <= min) return null
   const out = clone(cmds)
   const c = out[v.cmd]!
   if (c.op === 'M') {
@@ -195,9 +206,22 @@ export function deleteVertex(cmds: PathCmd[], v: Vertex): PathCmd[] | null {
     out.splice(v.cmd, 2, { op: 'M', pts: [p.x, p.y] })
     if (v.dup != null) out.splice(v.dup - 1, 1)
   } else {
+    const joined = out[v.cmd + 1]
+    if (rejoin && c.op === 'C' && joined?.op === 'C') {
+      const from = startOf(out, v.cmd)
+      const to = endOf(joined)
+      const after = out[v.cmd + 2]
+      const c1 = { x: from.x + ((to.x - from.x) * 5) / 24, y: from.y + ((to.y - from.y) * 5) / 24 }
+      // the far handle leans on the point after the join; at the path's end, on the near handle
+      const past = after && after.op !== 'Z' && after.op !== 'M' ? endOf(after) : null
+      const c2 = past
+        ? { x: to.x - (past.x - from.x) / 6, y: to.y - (past.y - from.y) / 6 }
+        : { x: (to.x + c1.x) / 2, y: (to.y + c1.y) / 2 }
+      joined.pts = [c1.x, c1.y, c2.x, c2.y, to.x, to.y]
+    }
     out.splice(v.cmd, 1)
   }
-  return vertices(out).length >= 3 ? out : null
+  return vertices(out).length >= min ? out : null
 }
 
 /** Pen position before command i (a close returns the pen to the subpath start). */

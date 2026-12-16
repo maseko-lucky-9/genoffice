@@ -1,6 +1,14 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createInterface, type Interface } from 'node:readline'
 
+import type {
+  ExternalLinksResult,
+  ExternalLinksUpdateResult,
+  WorkbookRangeRequest,
+  WorkbookFormulaCellsRequest,
+  WorkbookFilterRequest,
+} from '../shared/desktop-api'
+
 const PROTOCOL_VERSION = 1
 const REQUEST_TIMEOUT_MS = 30_000
 // Archive commands stream whole workbooks; large files need more headroom.
@@ -24,6 +32,7 @@ const CANCELLABLE_READS = new Set([
   'read_row_outline',
   'read_media',
   'find_cells',
+  'filter_rows',
 ])
 
 interface SidecarResponse {
@@ -64,33 +73,31 @@ export class XlsxSidecarClient {
     for (const listener of this.exitListeners) listener()
   }
 
-  async open(path: string, locale = 'zh', shortDateFormat?: string): Promise<unknown> {
+  async open(
+    path: string,
+    locale = 'zh',
+    shortDateFormat?: string,
+    progressive = false,
+  ): Promise<unknown> {
     return this.request({
       command: 'open',
       path,
       locale,
+      ...(progressive ? { progressive } : {}),
       ...(shortDateFormat === undefined ? {} : { shortDateFormat }),
     })
   }
 
-  async readRange(input: {
-    readonly sessionId: string
-    readonly sheetId: string
-    readonly range: {
-      readonly startRow: number
-      readonly endRow: number
-      readonly startColumn: number
-      readonly endColumn: number
-    }
-  }): Promise<unknown> {
+  async readRange(input: WorkbookRangeRequest): Promise<unknown> {
     return this.request({ command: 'read_range', ...input })
   }
 
-  async readFormulaCells(input: {
-    readonly sessionId: string
-    readonly sheetId: string
-  }): Promise<unknown> {
+  async readFormulaCells(input: WorkbookFormulaCellsRequest): Promise<unknown> {
     return this.request({ command: 'read_formula_cells', ...input })
+  }
+
+  async filterRows(input: WorkbookFilterRequest): Promise<unknown> {
+    return this.request({ command: 'filter_rows', ...input })
   }
 
   async findCells(
@@ -99,10 +106,7 @@ export class XlsxSidecarClient {
     return this.request({ command: 'find_cells', ...input })
   }
 
-  async readRowOutline(input: {
-    readonly sessionId: string
-    readonly sheetId: string
-  }): Promise<unknown> {
+  async readRowOutline(input: WorkbookFormulaCellsRequest): Promise<unknown> {
     return this.request({ command: 'read_row_outline', ...input })
   }
 
@@ -160,7 +164,11 @@ export class XlsxSidecarClient {
 
   /** IronCalc-backed recalculation: load the file, apply the pending edits,
    * evaluate, and return the requested cells' computed values. Fail-soft —
-   * callers keep cached values when this errors. */
+   * callers keep cached values when this errors. `reportStale` also returns
+   * the formula cells whose cached `<v>` disagrees with the engine (and the
+   * array spill cells it cannot refresh); the answer then carries
+   * `auditSkipped` instead when the engine had to decline the audit, e.g. on
+   * a `date1904` workbook. */
   async recalcCells(input: {
     readonly path: string
     readonly edits: readonly {
@@ -178,8 +186,47 @@ export class XlsxSidecarClient {
         readonly endColumn: number
       }
     }[]
+    readonly reportStale?: boolean
   }): Promise<unknown> {
     return this.request({ command: 'recalc_cells', ...input }, ARCHIVE_TIMEOUT_MS)
+  }
+
+  /** External links (genoffice#2109): list the workbook's `[n]` links with
+   * their resolved sources and, for each external-formula cell, the freshly
+   * computed value when the source is reachable — the stored formula keeps
+   * its indexed spelling, so the caller updates only the cached `<v>`. Cell
+   * `row`/`column` are 0-based in the report (IronCalc, which computes the
+   * values, addresses the same cells 1-based). */
+  async updateExternalLinks(input: { readonly path: string }): Promise<ExternalLinksUpdateResult> {
+    return this.request<ExternalLinksUpdateResult>(
+      { command: 'update_external_links', ...input },
+      ARCHIVE_TIMEOUT_MS,
+    )
+  }
+
+  /** The link list only: no source is opened, nothing is evaluated. */
+  async readExternalLinks(input: { readonly path: string }): Promise<unknown> {
+    return this.request({ command: 'read_external_links', ...input }, ARCHIVE_TIMEOUT_MS)
+  }
+
+  /** The formula cells referencing each `[n]` link with the value a break
+   * would freeze them at — a file-level scan, so `t="e"` error caches
+   * survive (a model pass would lose them). */
+  async readExternalLinkUsage(input: { readonly path: string }): Promise<unknown> {
+    return this.request({ command: 'read_external_link_usage', ...input }, ARCHIVE_TIMEOUT_MS)
+  }
+
+  /**
+   * The links panel's listing: identity fields only, and the targets are not
+   * probed (no reachability) — opening a workbook must not stat a dead
+   * network share. CLI's `readExternalLinks` above answers reachability for
+   * its explicit link report; the panel's Update asks `updateExternalLinks`.
+   */
+  async listExternalLinks(input: { readonly path: string }): Promise<ExternalLinksResult> {
+    return this.request<ExternalLinksResult>(
+      { command: 'list_external_links', ...input },
+      ARCHIVE_TIMEOUT_MS,
+    )
   }
 
   /**
@@ -229,10 +276,10 @@ export class XlsxSidecarClient {
     )
   }
 
-  private request(
+  private request<T = unknown>(
     command: Readonly<Record<string, unknown>>,
     timeoutMs: number = REQUEST_TIMEOUT_MS,
-  ): Promise<unknown> {
+  ): Promise<T> {
     const child = this.ensureStarted()
     const requestId = crypto.randomUUID()
     const payload = JSON.stringify({
@@ -254,7 +301,9 @@ export class XlsxSidecarClient {
         reject(new Error('XLSX sidecar request timed out.'))
       }, timeoutMs)
       this.pending.set(requestId, {
-        resolve,
+        // the queue erases T: the reply arrives as unknown and typed callers
+        // assert through the request<T> return type
+        resolve: resolve as (value: unknown) => void,
         reject,
         timeout,
         command: String(commandName),

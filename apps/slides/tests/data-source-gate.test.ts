@@ -50,7 +50,6 @@ const textNode = (id: string, text: string): ShapeRenderNode =>
     },
   }) as unknown as ShapeRenderNode
 
-// Rich deck so the anti-scratch-build guard stays out of the way
 const richDeck = {
   widthPx: 1280,
   heightPx: 720,
@@ -65,7 +64,6 @@ function mkAccess(extra: Record<string, unknown> = {}): DeckAccess {
     applySlide: () => {},
     applyDeck: () => {},
     fitWidthPx: 1280,
-    retryBackoffMs: 0,
     ...extra,
   } as unknown as DeckAccess
 }
@@ -158,16 +156,15 @@ describe('edit_chart provenance gate', () => {
 })
 
 describe('brief provenance gate (regenerate_slide / generate_deck)', () => {
-  const cloudAccess = () =>
+  const genAccess = () =>
     mkAccess({
       regenerateSlide: async () => null,
-      generatePageCloud: async () => ({ ok: false, error: 'cloud down' }),
-      isCloudPageGenEnabled: async () => true,
+      generatePageLocal: async () => ({ ok: false, error: 'generation down' }),
       landGeneratedPages: async () => ({ ok: true, pages: 1 }),
     })
 
   it('regenerate_slide with a figure-dense brief refuses without dataSource', async () => {
-    const r = await createSlidesSkill(cloudAccess()).executeTool!({
+    const r = await createSlidesSkill(genAccess()).executeTool!({
       id: 't',
       name: 'regenerate_slide',
       input: { slideIndex: 0, brief: '2023 年营收 48 亿，同比增长 12.5%，客单价 ¥21.8' },
@@ -177,17 +174,17 @@ describe('brief provenance gate (regenerate_slide / generate_deck)', () => {
   })
 
   it('regenerate_slide with a figure-free brief is not gated', async () => {
-    const r = await createSlidesSkill(cloudAccess()).executeTool!({
+    const r = await createSlidesSkill(genAccess()).executeTool!({
       id: 't',
       name: 'regenerate_slide',
       input: { slideIndex: 0, brief: 'Redo this page as a three column card layout' },
     })
-    // Fails later in the cloud pipeline (mocked down), not at the provenance gate
+    // Fails later in the generation pipeline (mocked down), not at the provenance gate
     expect(r.output).not.toContain('dataSource')
   })
 
   it('generate_deck with figure-dense briefs refuses without dataSource', async () => {
-    const r = await createSlidesSkill(cloudAccess()).executeTool!({
+    const r = await createSlidesSkill(genAccess()).executeTool!({
       id: 't',
       name: 'generate_deck',
       input: {

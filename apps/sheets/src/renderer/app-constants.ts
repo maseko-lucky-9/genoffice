@@ -45,6 +45,12 @@ export const initialSnapshot: WorkbookSnapshot = {
 }
 
 export const FORMULA_MODE_MAX_CELLS = 50_000
+/// Formula mode is the only display source for a workbook whose own
+/// `<calcPr fullCalcOnLoad="1"/>` marks its caches stale, so such a file gets a
+/// wider preload budget than the silent cap above — bounded all the same:
+/// 4x the cap keeps a genuine recalculation-on-open inside the few seconds a
+/// full load already costs, and past it the stale display is the lesser evil.
+export const RECALC_ON_LOAD_MAX_STORED_CELLS = 200_000
 export const SET_RANGE_VALUES_MUTATION = 'sheet.mutation.set-range-values'
 // Command (not mutation) id — the gate where user-typed / facade-set values
 // can still be cancelled before they reach the model and the formula engine.
@@ -78,6 +84,20 @@ export const FULL_LOAD_MAX_STORED_CELLS = 2_000_000
 /// ran out of memory). Each block installs only the box its cells span, so
 /// styled blanks beyond the value extent cost their own column, not the block.
 export const FULL_LOAD_MAX_GRID_CELLS = 10_000_000
+/// Unprompted background Full Load (autoFullLoadsAtOpen in load-budget.ts):
+/// a streamed book stalls on a sidecar round-trip at every scroll past the
+/// ±80-row/±8-column buffer, so books cheap enough to make resident load
+/// themselves shortly after open. The user never asked, so the budget is a
+/// fraction of the offer caps above — 500k stored cells is a few seconds
+/// and well under 300 MB of heap by those measurements. Bigger books keep
+/// the explicit Full Load offer.
+export const AUTO_FULL_LOAD_MAX_STORED_CELLS = 500_000
+/// Dense-box bound for the same unprompted load (~55 B of heap per grid
+/// cell): 2M ≈ ~110 MB worst case.
+export const AUTO_FULL_LOAD_MAX_GRID_CELLS = 2_000_000
+/// After the 1.5 s closure-activation kick, so first paint, the initial
+/// stream and closure setup all win the sidecar before the background load.
+export const AUTO_FULL_LOAD_DELAY_MS = 4_000
 /// Largest range a sort / move snapshot journals cell by cell; the gate
 /// refuses bigger ones up front instead of letting the save drop them.
 export const REORDER_JOURNAL_MAX_CELLS = 200_000

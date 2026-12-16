@@ -9,6 +9,7 @@ export const ar = {
   aiStarterContinue: 'تابع الكتابة من حيث انتهى المستند',
   aiStarterFillTemplate: 'اعثر على العناصر النائبة في المستند واملأها',
   aiGskLoginBtn: 'تسجيل الدخول إلى Genspark',
+  aiGskLoginOk: 'تم تسجيل الدخول إلى Genspark',
   aiPanelTitle: 'Genspark',
   aiOpenAssistant: 'فتح مساعد الذكاء الاصطناعي',
   aiSummarizeBtn: 'تلخيص AI',
@@ -19,6 +20,12 @@ export const ar = {
   aiScopeSelection: 'المحدد: {words} كلمة',
   aiScopeSelectionTip: 'تعليمات إعادة الصياغة تُطبق افتراضيًا على التحديد فقط؛ انقر للمعاينة',
   aiScopeClearTitle: 'إلغاء نطاق التحديد',
+  aiScopeOnly: 'التحديد فقط',
+  aiScopeOnlyOnTitle:
+    'التحديد فقط مُفعّل: يُرسل التحديد وحده دون بقية المستند أو الرسائل السابقة، ولا يمكن تغيير سواه',
+  aiScopeOnlyOffTitle:
+    'أرسل التحديد وحده: دون بقية المستند أو الرسائل السابقة، وتبقى التعديلات داخله',
+  aiScopeOnlyQuote: 'التحديد فقط: {words} كلمة',
   aiAskBtn: 'اسأل الذكاء الاصطناعي',
   aiAskTitle: 'طلب تعديل على التحديد',
   aiAskEditTitle: 'تعديل هذه التعليمات في قائمة الانتظار',
@@ -98,6 +105,11 @@ export const ar = {
     'تعقب التغييرات مفعّل: تُوضع علامة على تغييرات محتوى الذكاء الاصطناعي كمراجعات (الإدراجات مسطّرة والحذف مشطوب)؛ اقبلها أو ارفضها في «مراجعة»',
   aiTrackOffTitle:
     'تعقب التغييرات متوقف: تُطبَّق تغييرات الذكاء الاصطناعي فورًا (لا يزال بإمكانك الاسترجاع عبر لقطات الإصدارات)',
+  aiRevisionBarTitle: 'المراجعات',
+  aiRevisionCount: '{count} تغييرات معلقة',
+  aiRevisionRejectAll: 'رفض الكل',
+  aiRevisionAcceptAll: 'قبول الكل',
+  aiRevisionPara: 'الفقرة {n}',
   aiTurnLimit:
     '(تم بلوغ الحد الأقصى لجولات استدعاء الأدوات لهذا الطلب؛ الإجابة أعلاه تستند إلى الخطوات المكتملة وقد تكون غير كاملة.)',
   aiStopped: '(تم الإيقاف)',
@@ -109,6 +121,8 @@ export const ar = {
   aiUnknownError: 'خطأ غير معروف',
   aiTimeoutError:
     'انتهت مهلة طلب الذكاء الاصطناعي: لا توجد استجابة من الشبكة وتم الإيقاف. تحقق من الاتصال وحاول مجددًا',
+  aiRegionError:
+    'مزوّد هذا النموذج لا يقدم الخدمة في منطقتك الحالية — اختر نموذجًا آخر أو غيّر الشبكة',
   aiOverloadedError: 'خدمة الذكاء الاصطناعي مشغولة حاليًا — يرجى المحاولة مرة أخرى بعد قليل',
   aiNetworkError:
     'مشكلة في الشبكة: تعذّر الوصول إلى خدمة الذكاء الاصطناعي. تحقق من الاتصال وحاول مجددًا',
@@ -118,6 +132,9 @@ export const ar = {
   aiSumImageAttachment: 'مرفق صورة {name}',
   aiSumRead: 'قراءة {name}',
   aiSumReadAttachmentName: 'قراءة المرفق {name}',
+  aiSumSkillsList: 'سرد المهارات المثبتة',
+  aiSumSkillRead: 'قراءة المهارة {name}',
+  aiSumRunCli: 'تنفيذ {args}',
   aiSumWebSearch: 'بحث على الويب',
   aiSumWebSearchDone: 'تم البحث عن «{query}» ({count} نتيجة)',
   aiSumImageSearch: 'بحث عن صور',
@@ -141,6 +158,8 @@ export const ar = {
   aiPartialBody: 'وصلت {blocks} كتلة قبل توقف الكتابة. هل تريد الاحتفاظ بهذا الجزء أو تجاهله؟',
   aiPartialAdopt: 'احتفاظ',
   aiPartialDiscard: 'تجاهل',
+  aiSumProtectedBlocked: 'لم يُطبَّق: المستند محمي خارج المناطق القابلة للتحرير',
+  aiSumScopeBlocked: 'لم يُطبّق: خارج التحديد',
   aiSumInsertedBlocks: 'تم إدراج {count} كتلة',
   aiSumCreateDocument: 'إنشاء مستند جديد',
   aiSumCreatedDocument: 'تم إنشاء {name}',
@@ -189,7 +208,12 @@ export const ar = {
   aiMindMapAskPrompt: 'حدثني عن «{label}» في هذا المستند',
   aiMindMapJump: 'الانتقال إلى المقطع المشار إليه',
   aiMindMapExport: 'تصدير PNG',
+  aiMindMapExportSvg: 'تصدير SVG',
+  aiMindMapInsert: 'إدراج في المستند',
   aiMindMapReset: 'إعادة ضبط العرض',
   aiMindMapExpand: 'توسيع الفرع',
   aiMindMapCollapse: 'طي الفرع',
+  aiMindMapToggleLayout: 'تبديل التخطيط',
+  aiMindMapLayoutTopDown: 'التبديل إلى التخطيط من أعلى إلى أسفل',
+  aiMindMapLayoutLeftRight: 'التبديل إلى التخطيط من اليسار إلى اليمين',
 } satisfies Record<keyof typeof zh, string>

@@ -6,7 +6,8 @@
 import { Editor } from '@tiptap/core'
 import { afterEach, describe, expect, it } from 'vitest'
 import { editorExtensions } from '../src/renderer/editor/extensions'
-import { lineHeightFactor, setDocFontTable } from '../src/renderer/line-metrics'
+import { lineHeightFactor, setDocFontTable } from '../src/renderer/text-layout/font-rules'
+import { cssMinorityRunBox, shadowLineGrowthPt } from '../src/renderer/line-metrics'
 
 const factorOf = (editor: Editor, index = 0): string => {
   const p = editor.view.dom.querySelectorAll('p')[index] as HTMLElement
@@ -87,7 +88,7 @@ describe('fontTable-driven per-block factor', () => {
     ],
   } as never
 
-  it('a missing hangul-named run face with a sans PANOSE bakes the Malgun factor', () => {
+  it('a missing hangul-named run face with a sans PANOSE still bakes the Batang factor (probe 2026-10-22)', () => {
     // registry must be set before content, mirroring file-actions' open order
     setDocFontTable([{ name: '원신한 Light', panose: '020B0303000000000000' }])
     const editor = new Editor({
@@ -95,7 +96,7 @@ describe('fontTable-driven per-block factor', () => {
       extensions: editorExtensions,
       content: krParagraph,
     })
-    expect(factorOf(editor)).toBe('1.7371')
+    expect(factorOf(editor)).toBe('1.3')
     editor.destroy()
   })
 
@@ -105,7 +106,7 @@ describe('fontTable-driven per-block factor', () => {
       extensions: editorExtensions,
       content: krParagraph,
     })
-    expect(factorOf(editor)).toBe('1.3029')
+    expect(factorOf(editor)).toBe('1.3')
     editor.destroy()
   })
 })
@@ -188,21 +189,38 @@ describe('declared run fonts drive the Latin factor and the paragraph face', () 
       extensions: editorExtensions,
       content: fontParagraph([{ text: 'declared', font: 'Calibri' }]),
     })
-    expect(factorOf(editor)).toBe('1.22')
+    expect(factorOf(editor)).toBe('1.2207')
     const p = editor.view.dom.querySelector('p') as HTMLElement
     expect(p.style.fontFamily).toContain('Calibri')
     editor.destroy()
   })
 
-  it('a run inheriting the body font keeps the doc var via max() and no paragraph face', () => {
+  it('a declared run beside an inheriting one: the strut takes the smaller factor, no paragraph face', () => {
     const editor = new Editor({
       element: document.createElement('div'),
       extensions: editorExtensions,
       content: fontParagraph([{ text: 'declared ', font: 'Calibri' }, { text: 'inherited' }]),
     })
-    expect(factorOf(editor)).toBe('max(var(--doc-line-factor-latin,1.2), 1.22)')
+    expect(factorOf(editor)).toBe('min(1.2207, var(--doc-line-factor-latin,1.2))')
     const p = editor.view.dom.querySelector('p') as HTMLElement
     expect(p.style.fontFamily).toBe('')
+    editor.destroy()
+  })
+
+  it('a break-only paragraph lays its line with the Latin mark factor like an empty one', () => {
+    const editor = new Editor({
+      element: document.createElement('div'),
+      extensions: editorExtensions,
+      content: {
+        type: 'doc',
+        content: [
+          { type: 'docParagraph', content: [{ type: 'hardBreak', attrs: { pageBreak: true } }] },
+          { type: 'docParagraph' },
+        ],
+      } as never,
+    })
+    expect(factorOf(editor, 0)).toBe('var(--doc-line-factor-latin,1.2)')
+    expect(factorOf(editor, 1)).toBe('var(--doc-line-factor-latin,1.2)')
     editor.destroy()
   })
 
@@ -238,7 +256,7 @@ describe('declared run fonts drive the Latin factor and the paragraph face', () 
       extensions: editorExtensions,
       content: fontParagraph([{ text: '日本語本文', font: 'Noto Sans CJK JP' }]),
     })
-    expect(factorOf(editor)).toBe('1.3029')
+    expect(factorOf(editor)).toBe('1.3')
     editor.destroy()
   })
 
@@ -248,7 +266,7 @@ describe('declared run fonts drive the Latin factor and the paragraph face', () 
       extensions: editorExtensions,
       content: fontParagraph([{ text: 'declared', font: 'Calibri' }]),
     })
-    expect(factorOf(editor)).toBe('1.22')
+    expect(factorOf(editor)).toBe('1.2207')
 
     editor.commands.setTextSelection({ from: 1, to: 9 })
     editor.commands.unsetMark('docTextStyle')
@@ -295,7 +313,7 @@ describe('ascii-only CJK face: CJK lines keep the EA var, ascii-slot glyphs lift
       extensions: editorExtensions,
       content: asciiOnlyDoc('\u56e2\u961f\u5bb9\u6613\u62b1\u6028\u3002', yahei),
     })
-    expect(factorOf(editor)).toBe('1.7143')
+    expect(factorOf(editor)).toBe('1.7157')
     editor.destroy()
   })
 
@@ -308,9 +326,9 @@ describe('ascii-only CJK face: CJK lines keep the EA var, ascii-slot glyphs lift
     expect(factorOf(editor)).toBe('var(--doc-line-factor-latin,1.2)')
     expect(liftSpans(editor)).toEqual([
       ['\u56e2\u961f', 'var(--doc-line-factor-cjk,1.7)'],
-      [' 12 \u201c', '1.7143'],
+      [' 12 \u201c', '1.7157'],
       ['\u6210\u5458', 'var(--doc-line-factor-cjk,1.7)'],
-      ['\u201d', '1.7143'],
+      ['\u201d', '1.7157'],
     ])
     editor.destroy()
   })
@@ -319,7 +337,7 @@ describe('ascii-only CJK face: CJK lines keep the EA var, ascii-slot glyphs lift
     const simsun = '\u5b8b\u4f53'
     const gapSpans = (editor: Editor) =>
       Array.from(editor.view.dom.querySelectorAll('p span')).filter((s) =>
-        (s as HTMLElement).style.lineHeight.includes('1.7143'),
+        (s as HTMLElement).style.lineHeight.includes('1.7157'),
       ).length
     const asciiOnly = new Editor({
       element: document.createElement('div'),
@@ -360,7 +378,7 @@ describe('SimSun-substitution ・/〜 line lift decorations', () => {
       (s) => (s as HTMLElement).style.lineHeight !== '',
     ) as HTMLElement[]
 
-  it('wraps ・ and 〜 in a 1.7143 line-height span under a SimSun-substituted face', () => {
+  it('wraps \u30fb and \u301c in a 1.7157 line-height span under a SimSun-substituted face', () => {
     const editor = new Editor({
       element: document.createElement('div'),
       extensions: editorExtensions,
@@ -370,7 +388,7 @@ describe('SimSun-substitution ・/〜 line lift decorations', () => {
     expect(spans.map((s) => s.textContent)).toEqual(['・', '〜'])
     // no own spacing: the inherited (style / docDefaults) multiple scales the lift
     expect(spans[0].style.lineHeight).toBe(
-      'max(calc(var(--doc-grid-pitch,0.0001px) * var(--doc-line-mult,1)), calc(round(up, calc(1.7143 * 1em - var(--doc-grid-pitch,0.0001px) * 0.004), var(--doc-grid-pitch,0.0001px)) * var(--doc-grid-single-mult,var(--doc-line-mult,1))))',
+      'max(calc(var(--doc-grid-pitch,0.0001px) * var(--doc-line-mult,1)), calc(round(up, calc(1.7157 * 1em - var(--doc-grid-pitch,0.0001px) * 0.004), var(--doc-grid-pitch,0.0001px)) * var(--doc-grid-single-mult,var(--doc-line-mult,1))))',
     )
     editor.destroy()
     const single = new Editor({
@@ -382,7 +400,7 @@ describe('SimSun-substitution ・/〜 line lift decorations', () => {
       }),
     })
     expect(liftSpans(single)[0].style.lineHeight).toBe(
-      'round(up, calc(1.7143 * 1em - var(--doc-grid-pitch,0.0001px) * 0.004), var(--doc-grid-pitch,0.0001px))',
+      'round(up, calc(1.7157 * 1em - var(--doc-grid-pitch,0.0001px) * 0.004), var(--doc-grid-pitch,0.0001px))',
     )
     single.destroy()
   })
@@ -435,7 +453,7 @@ describe('SimSun-substitution ・/〜 line lift decorations', () => {
       content: gapDoc('項目・内容', 'Noto Sans JP', { lineRule: 'auto', lineSpacing: 2 }),
     })
     expect(liftSpans(editor)[0].style.lineHeight).toBe(
-      'max(calc(var(--doc-grid-pitch,0.0001px) * 2), calc(round(up, calc(1.7143 * 1em - var(--doc-grid-pitch,0.0001px) * 0.004), var(--doc-grid-pitch,0.0001px)) * var(--doc-grid-single-mult,2)))',
+      'max(calc(var(--doc-grid-pitch,0.0001px) * 2), calc(round(up, calc(1.7157 * 1em - var(--doc-grid-pitch,0.0001px) * 0.004), var(--doc-grid-pitch,0.0001px)) * var(--doc-grid-single-mult,2)))',
     )
     editor.destroy()
   })
@@ -487,11 +505,11 @@ describe('empty paragraph line size (emptyRunSize attr)', () => {
       } as never,
     })
     const [tnr, malgun, simsun] = Array.from(editor.view.dom.querySelectorAll('p')) as HTMLElement[]
-    expect(tnr.style.getPropertyValue('--doc-line-factor')).toBe('1.15')
+    expect(tnr.style.getPropertyValue('--doc-line-factor')).toBe('1.1499')
     expect(tnr.style.fontFamily).toContain('Times New Roman')
     // empty-line probe 2026-08-25: CJK marks size by their own face too
-    expect(malgun.style.getPropertyValue('--doc-line-factor')).toBe('1.7371')
-    expect(simsun.style.getPropertyValue('--doc-line-factor')).toBe('1.3029')
+    expect(malgun.style.getPropertyValue('--doc-line-factor')).toBe('1.7291')
+    expect(simsun.style.getPropertyValue('--doc-line-factor')).toBe('1.3')
     editor.destroy()
   })
 
@@ -553,10 +571,10 @@ describe('empty paragraph line size (emptyRunSize attr)', () => {
     const [spaced, bare, softBreak] = Array.from(
       editor.view.dom.querySelectorAll('p'),
     ) as HTMLElement[]
-    expect(spaced.style.getPropertyValue('--doc-line-factor')).toBe('1.15')
+    expect(spaced.style.getPropertyValue('--doc-line-factor')).toBe('1.1499')
     expect(spaced.style.fontFamily).toContain('Times New Roman')
     expect(spaced.style.fontSize).toBe('11pt')
-    expect(bare.style.getPropertyValue('--doc-line-factor')).toBe('1.15')
+    expect(bare.style.getPropertyValue('--doc-line-factor')).toBe('1.1499')
     // a soft line break is content: the paragraph keeps the content path
     expect(softBreak.style.fontFamily).not.toContain('Times New Roman')
     editor.destroy()
@@ -599,11 +617,13 @@ describe('per-line factors in mixed-script paragraphs', () => {
     // metrics; the space between the words keeps the paragraph line box.
     expect(lifted.map((s) => s.textContent).join('')).toBe('수소는결정결함결합해')
     for (const s of lifted) {
-      expect(s.style.getPropertyValue('--doc-line-factor')).toBe('var(--doc-line-factor-kr,1.3029)')
+      expect(s.style.getPropertyValue('--doc-line-factor')).toBe('var(--doc-line-factor-kr,1.3)')
       expect(s.style.getPropertyValue('line-height')).toBe('')
     }
     const latin = editor.view.dom.querySelector('p span[data-doc-style]') as HTMLElement
-    expect(latin.textContent).toBe('(Dangling bond)')
+    // the Korean no-break joiner widget sits at the hangul/paren seam
+    expect(latin.textContent?.replace(/\u2060/g, '')).toBe('(Dangling bond)')
+    expect(latin.querySelector('.doc-kr-wj')).not.toBeNull()
     expect(latin.querySelector('.doc-run-lf')).toBeNull()
     editor.destroy()
   })
@@ -619,7 +639,7 @@ describe('per-line factors in mixed-script paragraphs', () => {
       type: 'doc',
       content: [{ type: 'docParagraph', content: [{ type: 'text', text: '수소는 결정 결함' }] }],
     } as never)
-    expect(factorOf(editor)).toBe('var(--doc-line-factor-kr,1.3029)')
+    expect(factorOf(editor)).toBe('var(--doc-line-factor-kr,1.3)')
     expect(stretches(editor)).toHaveLength(0)
     editor.destroy()
   })
@@ -658,5 +678,244 @@ describe('per-line factors in mixed-script paragraphs', () => {
     const exact = open(mixedDoc({ lineRule: 'exact', lineRawTwips: 240 }))
     expect(stretches(exact)).toHaveLength(0)
     exact.destroy()
+  })
+})
+
+describe('Latin runs of different faces size their own lines', () => {
+  const mixed = (lineRule?: string) =>
+    ({
+      type: 'doc',
+      content: [
+        {
+          type: 'docParagraph',
+          attrs: lineRule ? { lineRule, lineRawTwips: 300 } : {},
+          content: [
+            {
+              type: 'text',
+              text: 'serif body text ',
+              marks: [
+                {
+                  type: 'docTextStyle',
+                  attrs: { fontAscii: 'Times New Roman', sizeHalfPoints: 24 },
+                },
+              ],
+            },
+            { type: 'text', text: 'default face' },
+            {
+              type: 'text',
+              text: ' more serif text',
+              marks: [
+                {
+                  type: 'docTextStyle',
+                  attrs: { fontAscii: 'Times New Roman', sizeHalfPoints: 24 },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }) as never
+
+  const make = (content: never) =>
+    new Editor({ element: document.createElement('div'), extensions: editorExtensions, content })
+
+  it('the strut takes the smallest factor and each run carries its own', () => {
+    const editor = make(mixed())
+    const times = String(lineHeightFactor('Times New Roman'))
+    expect(factorOf(editor)).toBe(`min(${times}, var(--doc-line-factor-latin,1.2))`)
+    const lifted = [...editor.view.dom.querySelectorAll<HTMLElement>('.doc-run-lf')]
+    expect(
+      lifted.map((el) => [el.textContent, el.style.getPropertyValue('--doc-line-factor')]),
+    ).toEqual([
+      ['serif body text ', times],
+      ['default face', 'var(--doc-line-factor-latin,1.2)'],
+      [' more serif text', times],
+    ])
+    editor.destroy()
+  })
+
+  it('a run off the majority face takes the box that unions with it', () => {
+    const editor = make(mixed())
+    const [serif, inherited] = [...editor.view.dom.querySelectorAll<HTMLElement>('.doc-run-lf')]
+    expect(serif.style.getPropertyValue('--doc-run-box')).toBe('')
+    expect(inherited.style.getPropertyValue('--doc-run-box')).toContain('var(--rb-t)')
+    expect(inherited.style.getPropertyValue('--rb-d')).toContain('var(--doc-latin-descent)')
+    editor.destroy()
+    const floor = make(mixed('atLeast'))
+    for (const el of floor.view.dom.querySelectorAll<HTMLElement>('.doc-run-lf'))
+      expect(el.style.getPropertyValue('--doc-run-box')).toBe('')
+    floor.destroy()
+  })
+
+  it('a run declaring only an eastAsia face votes with the inheriting runs', () => {
+    const run = (text: string, attrs?: Record<string, unknown>) => ({
+      type: 'text',
+      text,
+      ...(attrs ? { marks: [{ type: 'docTextStyle', attrs }] } : {}),
+    })
+    const editor = make({
+      type: 'doc',
+      content: [
+        {
+          type: 'docParagraph',
+          content: [
+            run('eastAsia slot only, twenty', { font: 'SimSun' }),
+            run(' inherited '),
+            run('serif minority', { fontAscii: 'Times New Roman', sizeHalfPoints: 24 }),
+          ],
+        },
+      ],
+    } as never)
+    const p = editor.view.dom.querySelector('p') as HTMLElement
+    expect(p.style.fontFamily).toBe('')
+    const [ea] = [...editor.view.dom.querySelectorAll<HTMLElement>('.doc-run-lf')]
+    expect(ea.style.getPropertyValue('--doc-line-factor')).toBe('var(--doc-line-factor-latin,1.2)')
+    expect(ea.style.fontFamily).toBe('')
+    editor.destroy()
+  })
+
+  it('one face keeps the paragraph factor and adds no run boxes', () => {
+    const editor = make(sizedParagraph('plain text', 24))
+    expect(factorOf(editor)).toBe('var(--doc-line-factor-latin,1.2)')
+    expect(editor.view.dom.querySelector('.doc-run-lf')).toBeNull()
+    editor.destroy()
+  })
+
+  it('exact lines never lift', () => {
+    const editor = make(mixed('exact'))
+    expect(editor.view.dom.querySelector('.doc-run-lf')).toBeNull()
+    editor.destroy()
+  })
+})
+
+describe('w14:shadow runs grow the lines they are on', () => {
+  const SHADOW = JSON.stringify({ color: '000000', alpha: 0.6, blurPt: 3, distPt: 1.5, dirDeg: 45 })
+  const run = (text: string, shadow: boolean) => ({
+    type: 'text',
+    text,
+    marks: [
+      {
+        type: 'docTextStyle',
+        attrs: {
+          fontAscii: 'Arial',
+          sizeHalfPoints: 26,
+          ...(shadow ? { textShadow: SHADOW } : {}),
+        },
+      },
+    ],
+  })
+  const make = (runs: unknown[]) =>
+    new Editor({
+      element: document.createElement('div'),
+      extensions: editorExtensions,
+      content: { type: 'doc', content: [{ type: 'docParagraph', content: runs }] } as never,
+    })
+  const arial = String(lineHeightFactor('Arial'))
+
+  it('Word probe: 3pt blur, 1.5pt at 45 degrees adds 2 x 3 x k at every size', () => {
+    const shadow = { blurPt: 3, distPt: 1.5, dirDeg: 45 }
+    expect(shadowLineGrowthPt(shadow, 11.5)).toBeCloseTo(1.65, 1)
+    expect(shadowLineGrowthPt(shadow, 24)).toBeCloseTo(2.74, 1)
+    expect(shadowLineGrowthPt(shadow, 36)).toBeCloseTo(3.78, 1)
+    // an offset past the blur grows one side only
+    expect(shadowLineGrowthPt({ blurPt: 0, distPt: 4, dirDeg: 90 }, 36)).toBeCloseTo(2.52, 1)
+    expect(shadowLineGrowthPt({ blurPt: 0, distPt: 0, dirDeg: 45 }, 13)).toBe(0)
+  })
+
+  it('a fully shadowed paragraph lifts its runs, the strut keeps the face factor', () => {
+    const editor = make([run('shadowed heading', true)])
+    const lift =
+      Math.round((shadowLineGrowthPt({ blurPt: 3, distPt: 1.5, dirDeg: 45 }, 13) / 13) * 1e4) / 1e4
+    expect(factorOf(editor)).toBe(arial)
+    const el = editor.view.dom.querySelector<HTMLElement>('.doc-run-lf')
+    expect(el?.style.getPropertyValue('--doc-line-factor')).toBe(`calc(${arial} + ${lift})`)
+    editor.destroy()
+  })
+
+  it('one shadowed run lifts only its own box', () => {
+    const editor = make([run('plain ', false), run('shadowed', true), run(' plain', false)])
+    const lifted = [...editor.view.dom.querySelectorAll<HTMLElement>('.doc-run-lf')]
+    expect(lifted.map((el) => el.textContent)).toEqual(['shadowed'])
+    expect(lifted[0].style.getPropertyValue('--doc-line-factor')).toMatch(/^calc\(/)
+    expect(factorOf(editor)).toBe(arial)
+    editor.destroy()
+  })
+})
+
+describe('minority run box: the union with the majority box is max ascent + max descent', () => {
+  // Chromium boxes (hhea ascent / descent) and Word factors / descents of the two faces
+  const TIMES = { asc: 0.8911, desc: 0.2163, factor: 1.1499, wordDesc: 0.2163 }
+  const CALIBRI = { asc: 0.75, desc: 0.25, factor: 1.2207, wordDesc: 0.2686 }
+  const timesChain = "'Times New Roman','Liberation Serif',serif"
+  const calibriChain = "Calibri,'Carlito GO',sans-serif"
+
+  const evaluate = (decls: string[], em: number, mult: number): number => {
+    const vars = new Map<string, string>([['--doc-line-mult', String(mult)]])
+    for (const d of decls) vars.set(d.slice(0, d.indexOf(':')), d.slice(d.indexOf(':') + 1))
+    const expand = (v: string): string =>
+      v.replace(/var\((--[\w-]+)(?:,[^()]*)?\)/g, (_, name) => `(${expand(vars.get(name)!)})`)
+    const js = expand(vars.get('--doc-run-box')!)
+      .replace(/calc\(/g, '(')
+      .replace(/\b(min|max)\(/g, 'Math.$1(')
+      .replace(/([\d.]+)pt/g, '$1')
+      .replace(/1em/g, String(em))
+    return new Function(`return ${js}`)() as number
+  }
+  const union = (
+    ref: typeof TIMES,
+    refPt: number,
+    run: typeof TIMES,
+    runPt: number,
+    box: number,
+    mult: number,
+  ) => {
+    const half = (face: typeof TIMES, pt: number, line: number) =>
+      (line - (face.asc + face.desc) * pt) / 2
+    const r = half(ref, refPt, ref.factor * refPt * mult)
+    const m = half(run, runPt, box)
+    return (
+      Math.max(ref.asc * refPt + r, run.asc * runPt + m) +
+      Math.max(ref.desc * refPt + r, run.desc * runPt + m)
+    )
+  }
+  const word = (a: typeof TIMES, aPt: number, b: typeof TIMES, bPt: number, mult: number) =>
+    (Math.max((a.factor - a.wordDesc) * aPt, (b.factor - b.wordDesc) * bPt) +
+      Math.max(a.wordDesc * aPt, b.wordDesc * bPt)) *
+    mult
+
+  it.each([
+    ['a deeper descent only', TIMES, 12, timesChain, CALIBRI, 11, calibriChain, 259 / 240],
+    ['a taller ascent only', CALIBRI, 11, calibriChain, TIMES, 12, timesChain, 1],
+    ['both sides taller', TIMES, 10, timesChain, CALIBRI, 11, calibriChain, 1.15],
+    ['inside the majority box', TIMES, 14, timesChain, CALIBRI, 9, calibriChain, 1],
+  ] as const)('%s', (_, ref, refPt, refChain, run, runPt, runChain, mult) => {
+    const refFamily = ref === TIMES ? 'Times New Roman' : 'Calibri'
+    const runFamily = run === TIMES ? 'Times New Roman' : 'Calibri'
+    const decls = cssMinorityRunBox(
+      { family: refFamily, chain: refChain, sizePt: refPt },
+      { family: runFamily, chain: runChain },
+      String(run.factor),
+      'inherited',
+    )
+    const box = evaluate(decls, runPt, mult)
+    expect(union(ref, refPt, run, runPt, box, mult)).toBeCloseTo(
+      word(ref, refPt, run, runPt, mult),
+      2,
+    )
+  })
+
+  it('Calibri 11 in Times New Roman 12 at 259/240 lays the 15.3pt line Word does', () => {
+    expect(word(TIMES, 12, CALIBRI, 11, 259 / 240)).toBeCloseTo(15.28, 1)
+  })
+
+  it('an unknown face keeps its own box', () => {
+    expect(
+      cssMinorityRunBox(
+        { family: 'Times New Roman', chain: timesChain, sizePt: 12 },
+        { family: 'No Such Face', chain: "'No Such Face',serif" },
+        '1.2',
+        1,
+      ),
+    ).toEqual([])
   })
 })

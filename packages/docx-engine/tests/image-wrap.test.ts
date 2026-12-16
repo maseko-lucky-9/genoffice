@@ -535,8 +535,28 @@ describe('picture paragraph layout metadata', () => {
     expect(doc.blocks[0].type).toBe('image')
     expect(doc.blocks[0].imageParagraphSpaceBefore).toBe(200)
     expect(doc.blocks[0].imageParagraphSpaceAfter).toBe(280)
+    // no direct spacing: the docDefaults after-spacing the fixture declares (160) travels
+    // inline, the same value the base CSS rule gave the picture wrapper
     const bare = await parseDocx(await buildDocx({ bodyXml: IMAGE_PARAGRAPH_XML, withImage: true }))
-    expect(bare.blocks[0].imageParagraphSpaceAfter).toBeUndefined()
+    expect(bare.blocks[0].imageParagraphSpaceAfter).toBe(bare.docDefaults?.spaceAfterTwips)
+    expect(bare.blocks[0].imageParagraphSpaceAfter).toBe(160)
+  })
+
+  it('resolves an inline picture paragraph spacing through its style chain', async () => {
+    const extraStylesXml =
+      '<w:style w:type="paragraph" w:styleId="FigBase"><w:name w:val="Fig Base"/>' +
+      '<w:pPr><w:spacing w:before="240" w:after="240"/></w:pPr></w:style>' +
+      '<w:style w:type="paragraph" w:styleId="Fig"><w:name w:val="Fig"/>' +
+      '<w:basedOn w:val="FigBase"/><w:pPr><w:spacing w:after="60"/></w:pPr></w:style>'
+    const xml = IMAGE_PARAGRAPH_XML.replace('<w:p>', '<w:p><w:pPr><w:pStyle w:val="Fig"/></w:pPr>')
+    const doc = await parseDocx(await buildDocx({ bodyXml: xml, withImage: true, extraStylesXml }))
+    expect(doc.blocks[0].imageParagraphSpaceBefore).toBe(240)
+    expect(doc.blocks[0].imageParagraphSpaceAfter).toBe(60)
+    const direct = xml.replace('</w:pPr>', '<w:spacing w:before="0"/></w:pPr>')
+    const d2 = await parseDocx(
+      await buildDocx({ bodyXml: direct, withImage: true, extraStylesXml }),
+    )
+    expect(d2.blocks[0].imageParagraphSpaceBefore).toBe(0)
   })
 
   it('keeps the inline picture effectExtent as extra line room', async () => {
@@ -549,5 +569,39 @@ describe('picture paragraph layout metadata', () => {
     expect(doc.blocks[0].imageEffectExtentBottomPx).toBe(0.67)
     const bare = await parseDocx(await buildDocx({ bodyXml: IMAGE_PARAGRAPH_XML, withImage: true }))
     expect(bare.blocks[0].imageEffectExtentBottomPx).toBeUndefined()
+  })
+  it('writes each axis of a position in the frame it is given', () => {
+    const pos = (out: string, axis: 'H' | 'V') =>
+      new RegExp(`<wp:position${axis} relativeFrom="(\\w+)"><wp:posOffset>(-?\\d+)</wp:posOffset>`)
+        .exec(out)
+        ?.slice(1)
+    // the column and the paragraph unless told otherwise
+    const plain = applyImageWrap(ANCHOR_SQUARE_RIGHT_XML, 'front', { x: 100, y: 200 })
+    expect([pos(plain, 'H'), pos(plain, 'V')]).toEqual([
+      ['column', '100'],
+      ['paragraph', '200'],
+    ])
+    // a shape drawn at page offsets is written against the page
+    const page = applyImageWrap(ANCHOR_SQUARE_RIGHT_XML, 'front', {
+      x: 100,
+      y: 200,
+      relH: 'page',
+      relV: 'page',
+    })
+    expect([pos(page, 'H'), pos(page, 'V')]).toEqual([
+      ['page', '100'],
+      ['page', '200'],
+    ])
+    // the two axes can differ
+    const mixed = applyImageWrap(ANCHOR_SQUARE_RIGHT_XML, 'front', {
+      x: 100,
+      y: 200,
+      relH: 'column',
+      relV: 'margin',
+    })
+    expect([pos(mixed, 'H'), pos(mixed, 'V')]).toEqual([
+      ['column', '100'],
+      ['margin', '200'],
+    ])
   })
 })

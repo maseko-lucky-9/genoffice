@@ -5,15 +5,18 @@ import { useEditorState } from '@tiptap/react'
 import {
   Dropdown,
   RibbonCollapseButton,
+  RibbonEdgeScroll,
   RibbonExpandButton,
   useDismissablePopover,
   useRibbonCollapse,
 } from '@genoffice/ui'
 import { useI18n } from '../i18n/locale'
 import { MARKDOWN_THEME_IDS, type MarkdownTheme } from '../../shared/markdown-theme'
+import type { MarkdownPageSize } from '../../shared/markdown-page'
 import type { StringKey } from '../i18n/locale'
 import { GensparkMark } from '../ai/AiPanel'
 import { uiOp, type BlockType, type ListKind, type StylableMark } from '../editor/ops'
+import { installRibbonFit } from './ribbon-fit'
 import {
   IconBullets,
   IconHr,
@@ -30,6 +33,8 @@ import {
   IconEyeOff,
   IconSourceCode,
   IconBacklinks,
+  IconBlockLink,
+  IconTag,
   IconGraph,
   IconSpellcheck,
   IconTable,
@@ -44,6 +49,8 @@ interface Props {
   dirty: boolean
   onSave: () => void
   onSaveAs: () => void
+  /** Ask the model for a name, then open Save As with it prefilled */
+  onNameWithAi: () => void
   onFind: () => void
   autoSave: boolean
   onToggleAutoSave: (on: boolean) => void
@@ -60,12 +67,18 @@ interface Props {
   onToggleOutline: () => void
   hasOutline: boolean
   backlinksOpen: boolean
+  tagsOpen: boolean
+  onToggleTags: () => void
   onToggleBacklinks: () => void
   onOpenGraph: () => void
+  /** put a `[[Note#^id]]` for the block at the caret on the clipboard */
+  onCopyBlockLink: () => void
   spellcheck: boolean
   onToggleSpellcheck: () => void
   mdTheme: MarkdownTheme
   onMarkdownTheme: (theme: MarkdownTheme) => void
+  mdPageSize: MarkdownPageSize
+  onMarkdownPageSize: (size: MarkdownPageSize) => void
   aiOpen: boolean
   onToggleAi: () => void
   onAiPreset: (instruction: string) => void
@@ -226,6 +239,64 @@ function ThemePicker({
   )
 }
 
+/** Page geometry (genoffice#2950): the reading width follows the picked sheet and the
+    PDF export prints on it. 'auto' keeps the stock reading width. */
+function PageSizePicker({
+  mdPageSize,
+  disabled,
+  onPick,
+}: {
+  mdPageSize: MarkdownPageSize
+  disabled?: boolean
+  onPick: (size: MarkdownPageSize) => void
+}) {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  const wrapRef = useRef<HTMLDivElement | null>(null)
+  useDismissablePopover(open, () => setOpen(false), {
+    inside: () => [wrapRef.current],
+  })
+  const items: Array<{ id: MarkdownPageSize; label: string }> = [
+    { id: 'auto', label: t('mdPageSizeAuto') },
+    { id: 'a4', label: `A4 · ${t('mdPageSizePortrait')}` },
+    { id: 'a4-landscape', label: `A4 · ${t('mdPageSizeLandscape')}` },
+    { id: 'letter', label: `Letter · ${t('mdPageSizePortrait')}` },
+    { id: 'letter-landscape', label: `Letter · ${t('mdPageSizeLandscape')}` },
+  ]
+  return (
+    <div className="md-theme-wrap" ref={wrapRef}>
+      <IconBtn
+        title={t('mdPageSizeTitle')}
+        active={open}
+        disabled={disabled}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <IconProperties size={18} />
+      </IconBtn>
+      {open && (
+        <div className="md-theme-menu" role="menu" aria-label={t('mdPageSizeTitle')}>
+          {items.map(({ id, label }) => (
+            <button
+              key={id}
+              type="button"
+              role="menuitemradio"
+              aria-checked={mdPageSize === id}
+              className={`md-theme-item${mdPageSize === id ? ' on' : ''}`}
+              onClick={() => {
+                setOpen(false)
+                if (id !== mdPageSize) onPick(id)
+              }}
+            >
+              {label}
+              {mdPageSize === id && <span className="md-theme-check">✓</span>}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function IconBtn({
   title,
   active,
@@ -260,6 +331,7 @@ export function Ribbon({
   dirty,
   onSave,
   onSaveAs,
+  onNameWithAi,
   onFind,
   autoSave,
   onToggleAutoSave,
@@ -274,12 +346,17 @@ export function Ribbon({
   onToggleOutline,
   hasOutline,
   backlinksOpen,
+  tagsOpen,
+  onToggleTags,
   onToggleBacklinks,
   onOpenGraph,
+  onCopyBlockLink,
   spellcheck,
   onToggleSpellcheck,
   mdTheme,
   onMarkdownTheme,
+  mdPageSize,
+  onMarkdownPageSize,
   aiOpen,
   onToggleAi,
   onAiPreset,
@@ -293,6 +370,13 @@ export function Ribbon({
     collapse: t('ribbonCollapse'),
     expand: t('ribbonExpand'),
   })
+  // a narrow window takes spacing, then the big captions, before the band scrolls
+  const ribbonRoot = collapse.rootRef
+  useEffect(() => {
+    const root = ribbonRoot.current
+    return root ? installRibbonFit(root) : undefined
+  }, [ribbonRoot])
+
   const [linkOpen, setLinkOpen] = useState(false)
   const [linkUrl, setLinkUrl] = useState('')
   const linkInputRef = useRef<HTMLInputElement>(null)
@@ -315,6 +399,7 @@ export function Ribbon({
         bold: e.isActive('bold'),
         italic: e.isActive('italic'),
         strike: e.isActive('strike'),
+        highlight: e.isActive('highlight'),
         code: e.isActive('code'),
         link: e.isActive('link'),
         bullet: e.isActive('bulletList'),
@@ -401,6 +486,17 @@ export function Ribbon({
         </button>
         <button
           type="button"
+          className="qa-btn qa-name-with-ai"
+          data-tip={t('aiNameFile')}
+          aria-label={t('aiNameFile')}
+          disabled={off}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={onNameWithAi}
+        >
+          {t('aiNameFile')}
+        </button>
+        <button
+          type="button"
           className="qa-btn"
           data-tip={t('undo')}
           aria-label={t('undo')}
@@ -427,7 +523,7 @@ export function Ribbon({
         </button>
         <button
           type="button"
-          className="qa-btn"
+          className="qa-btn qa-find"
           data-tip={t('findTip')}
           aria-label={t('findTip')}
           disabled={findOff}
@@ -534,6 +630,14 @@ export function Ribbon({
                 <s>ab</s>
               </IconBtn>
               <IconBtn
+                title={t('highlight')}
+                active={state?.highlight}
+                disabled={off}
+                onClick={() => toggleStyle(editor, 'highlight')}
+              >
+                <mark>ab</mark>
+              </IconBtn>
+              <IconBtn
                 title={t('inlineCode')}
                 active={state?.code}
                 disabled={off}
@@ -563,6 +667,9 @@ export function Ribbon({
                   </span>
                 )}
               </span>
+              <IconBtn title={t('blockLink')} disabled={off} onClick={onCopyBlockLink}>
+                <IconBlockLink size={ICON} />
+              </IconBtn>
             </div>
           </div>
         )}
@@ -674,6 +781,11 @@ export function Ribbon({
               disabled={disabled || sourceMode || sourceViewOpen}
               onPick={onMarkdownTheme}
             />
+            <PageSizePicker
+              mdPageSize={mdPageSize}
+              disabled={disabled || sourceMode || sourceViewOpen}
+              onPick={onMarkdownPageSize}
+            />
             {!sourceMode && (
               <IconBtn
                 title={t('backlinks')}
@@ -682,6 +794,16 @@ export function Ribbon({
                 onClick={onToggleBacklinks}
               >
                 <IconBacklinks size={ICON} />
+              </IconBtn>
+            )}
+            {!sourceMode && (
+              <IconBtn
+                title={t('tags')}
+                active={tagsOpen}
+                disabled={disabled}
+                onClick={onToggleTags}
+              >
+                <IconTag size={ICON} />
               </IconBtn>
             )}
             {!sourceMode && (
@@ -710,6 +832,7 @@ export function Ribbon({
           </div>
         </div>
       </div>
+      <RibbonEdgeScroll />
       <RibbonCollapseButton state={collapse} label={t('ribbonCollapse')} />
     </div>
   )

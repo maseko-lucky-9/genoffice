@@ -15,6 +15,10 @@ node tools/ooxml-validate/validate-pptx.mjs --base original.pptx edited.pptx   #
 node tools/ooxml-validate/validate-pptx.mjs --json ...                # machine-readable
 ```
 
+Diagram parts under `ppt/diagrams/` (data, layout, quick style, colours) are
+validated against `dml-diagram.xsd`; the cached drawing part is a Microsoft
+extension with no schema here and is skipped.
+
 Requires `xmllint` (macOS ships it; Debian/Ubuntu: `libxml2-utils`).
 
 Consumers: `packages/pptx-engine/tests/ooxml-schema.test.ts` (engine output
@@ -36,6 +40,11 @@ Local amendment (marked `GenOffice amendment` in the file):
   (the union that includes the 25000..400000 decimal form). The published
   schema binds it to the percent-string form only, which rejects every
   `a:buSzPct` PowerPoint writes.
+
+`schemas/am3d.xsd` is the 3D model schema (`http://schemas.microsoft.com/office/drawing/2017/model3d`)
+from [MS-ODRAWXML] 5.29, with the amendments listed at its top. A model lives in an
+`mc:Choice`, which MCE preprocessing drops, so every `am3d:model3d` of a slide is
+validated against it separately.
 
 Calibration: 41 PowerPoint-authored decks (built-in themes and layouts)
 validate clean; edited copies of them add no violation over their originals.

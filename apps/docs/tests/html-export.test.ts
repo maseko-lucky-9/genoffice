@@ -45,6 +45,45 @@ describe('buildStandaloneHtml', () => {
     expect(out).toMatch(/^<!DOCTYPE html>/)
   })
 
+  it('keeps the cut of a picture on an exact line', () => {
+    const root = mount(
+      '<p><img src="data:image/png;base64,AAAA" style="width:40px;height:40px;clip-path:inset(25px 0px 0px)"></p>',
+    )
+    const img = buildStandaloneHtml(root, { title: 'T' }).match(/<img [^>]*>/)?.[0] ?? ''
+    expect(img).toContain('clip-path:inset(25px 0px 0px)')
+  })
+
+  it('keeps the part of a picture its file shows, and layers standing in for the src', () => {
+    const root = mount(
+      '<p><img src="data:image/png;base64,AAAA" style="width:120px;height:40px;object-view-box:inset(20% 30% 40% 10%)">' +
+        '<img src="data:image/png;base64,AAAA" style="width:120px;height:40px;object-fit:none;object-position:-100000px -100000px">' +
+        '<img src="data:image/png;base64,AAAA" style="width:120px;height:40px"></p>',
+    )
+    const imgs = buildStandaloneHtml(root, { title: 'T' }).match(/<img [^>]*>/g) ?? []
+    expect(imgs).toHaveLength(3)
+    expect(imgs[0]).toContain('object-view-box:inset(20% 30% 40% 10%)')
+    expect(imgs[1]).toContain('object-fit:none;object-position:-100000px -100000px')
+    expect(imgs[2]).not.toContain('object-')
+  })
+
+  it('keeps the raised-run offset but drops the paragraph leading shift', () => {
+    const root = mount(
+      '<p class="doc-p" style="position:relative;top:-2px">base' +
+        '<span style="position:relative;top:-3pt">up</span></p>',
+    )
+    const out = buildStandaloneHtml(root, { title: 'T' })
+    expect(out).toMatch(/<span style="[^"]*position:relative;top:-3pt[^"]*">up<\/span>/)
+    expect(out).toMatch(/<p>base</)
+  })
+
+  it('keeps the offset on a character-scaled (inline-block) raised run', () => {
+    const root = mount(
+      '<p class="doc-p"><span style="display:inline-block;position:relative;top:-3pt">up</span></p>',
+    )
+    const out = buildStandaloneHtml(root, { title: 'T' })
+    expect(out).toMatch(/<span style="[^"]*position:relative;top:-3pt[^"]*">up<\/span>/)
+  })
+
   it('exports tab leaders as a border, not the on-screen glyph run', () => {
     const root = mount(
       '<p class="doc-p has-tab-stops">Intro<span class="doc-tab doc-tab-leader-dot" ' +

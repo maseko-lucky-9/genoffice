@@ -8,6 +8,8 @@
  * stack. Renderers never inject one (their fetch already is Chromium's).
  */
 
+import { isGskProxyRequest, nativeAdmission } from './native-admission'
+
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>
 
 let rescueFetch: FetchLike | null = null
@@ -43,6 +45,21 @@ export function withUserAgent(init: RequestInit): RequestInit {
   return { ...init, headers }
 }
 
+const GSK_APP_HEADER = 'X-Genspark-App'
+let gskAppId = ''
+
+/** The id is supplied by the official build; builds without one send no app header. */
+export function setGskAppId(id: string | null): void {
+  gskAppId = id ?? ''
+}
+
+function withGskApp(url: string, init: RequestInit): RequestInit {
+  if (!gskAppId) return init
+  const headers = init.headers as Record<string, string>
+  if (!isGskProxyRequest(url, new Headers(headers))) return init
+  return { ...init, headers: { ...headers, [GSK_APP_HEADER]: gskAppId } }
+}
+
 /**
  * A 403 with an HTML body is an edge block page (bot management, WAF), not an API
  * answer. Those edges score the Node network stack's TLS fingerprint differently
@@ -55,7 +72,9 @@ function isBlockPage(response: Response): boolean {
 }
 
 export async function aiFetch(url: string, rawInit: RequestInit): Promise<Response> {
-  const init = withUserAgent(rawInit)
+  const init = await nativeAdmission.prepare(url, withGskApp(url, withUserAgent(rawInit)), (u, i) =>
+    fetch(u, i),
+  )
   const signal = init.signal as AbortSignal | null | undefined
   let response: Response
   try {

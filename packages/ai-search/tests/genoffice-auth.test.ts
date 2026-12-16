@@ -8,6 +8,7 @@ import {
   invalidateGenofficeKey,
   recoverFromRejectedGskKey,
   setGenofficeLoginOpener,
+  setGenofficeLoginSuccessListener,
   genofficeApiKey,
   genofficeAuthPath,
   genofficeLoginInFlight,
@@ -29,6 +30,8 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'genoffice-auth-'))
   process.env.GENOFFICE_AUTH_DIR = dir
   delete process.env.GSK_API_KEY
+  // Legacy-shape cases opt out explicitly; admission is the shipped default.
+  process.env.GENOFFICE_NATIVE_WAF = '0'
   resetGenofficeAuthCache()
 })
 
@@ -37,6 +40,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
   delete process.env.GENOFFICE_AUTH_DIR
   delete process.env.GSK_API_KEY
+  delete process.env.GENOFFICE_NATIVE_WAF
   setGskProxyUrl('')
   resetGenofficeAuthCache()
 })
@@ -68,11 +72,15 @@ function stubFlow(
     deviceCode?: Record<string, unknown>
     /** keep answering "pending", so only the expiry can end the flow */
     alwaysPending?: boolean
+    nativePass?: string
   } = {},
 ) {
   let tokenPolls = 0
   const fetchMock = vi.fn(async (input: string | URL, _init?: RequestInit) => {
     const url = String(input)
+    if (url.endsWith('/api/native-waf/pass') && opts.nativePass) {
+      return Response.json({ data: { token: opts.nativePass } })
+    }
     if (url.includes('/office_addin_auth/device_code')) {
       return jsonResponse({ ...deviceCodeOk, ...opts.deviceCode })
     }
@@ -114,6 +122,42 @@ async function loginAndCollect(): Promise<GskLoginProgress[]> {
 }
 
 describe('startGenofficeLogin', () => {
+  it('fires the login-success listener after a browser-approved login, not on failure', async () => {
+    const landed = vi.fn()
+    setGenofficeLoginSuccessListener(landed)
+    try {
+      stubFlow({ pendingPolls: 1 })
+      const events = await loginAndCollect()
+      expect(events.at(-1)?.phase).toBe('success')
+      expect(landed).toHaveBeenCalledTimes(1)
+
+      // a failing mint emits 'error' and must not fire the listener again
+      resetGenofficeAuthCache()
+      stubFlow({ createResponse: { status: 1, message: 'nope' } })
+      const failed = await loginAndCollect()
+      expect(failed.at(-1)?.phase).toBe('error')
+      expect(landed).toHaveBeenCalledTimes(1)
+    } finally {
+      setGenofficeLoginSuccessListener(null)
+    }
+  })
+
+  it('by default signs the cookie mint only and preserves Bearer session exchange', async () => {
+    delete process.env.GENOFFICE_NATIVE_WAF
+    const token = `${Math.floor(Date.now() / 1000)}-${'a'.repeat(43)}`
+    const fetchMock = stubFlow({ nativePass: token, pendingPolls: 0 })
+    const events = await loginAndCollect()
+    expect(events.at(-1)?.phase).toBe('success')
+    const calls = fetchMock.mock.calls
+    const mint = calls.find(([u]) => String(u).includes('/api_tokens/create'))!
+    expect(new Headers(mint[1]?.headers).get('X-Genspark-Native-Pass')).toBe(token)
+    expect(new Headers(mint[1]?.headers).get('Cookie')).toBe('session_id=sess-abc')
+    expect(mint[1]?.redirect).toBe('manual')
+    const session = calls.find(([u]) => String(u).includes('/office_addin_auth/session'))!
+    expect(new Headers(session[1]?.headers).get('Authorization')).toBe('Bearer bearer-token')
+    expect(new Headers(session[1]?.headers).has('X-Genspark-Native-Pass')).toBe(false)
+    expect(calls.filter(([u]) => String(u).endsWith('/api/native-waf/pass'))).toHaveLength(1)
+  })
   it('runs device_code → poll → session → key create and stores the key', async () => {
     const fetchMock = stubFlow({ pendingPolls: 2 })
     const events = await loginAndCollect()

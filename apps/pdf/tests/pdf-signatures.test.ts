@@ -1,10 +1,16 @@
 // @vitest-environment node
-import { PDFDocument, degrees } from 'pdf-lib'
+import { createPrivateKey, privateEncrypt, constants } from 'node:crypto'
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, degrees } from 'pdf-lib'
+import type { PDFObject, PDFRawStream } from 'pdf-lib'
 import forge from 'node-forge'
 import { PNG } from 'pngjs'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { inspectCertificate, signPdf, SignError } from '../src/main/pdf-sign'
 import { readPdfSignatures } from '../src/main/pdf-signatures'
+
+/** DigestInfo DER prefix for SHA-256: SEQUENCE { OID 2.16.840.1.101.3.4.2.1, OCTET STRING } */
+const SHA256_DIGEST_INFO = Buffer.from('3031300d060960864801650304020105000420', 'hex')
+const { RSA_PKCS1_PADDING } = constants
 
 const PASSWORD = 'pw-\u6d4b\u8bd5'
 
@@ -180,9 +186,66 @@ describe('signing and reading back', () => {
     expect(sig!.problems).not.toContain('digest-mismatch')
   })
 
+  it('keeps a binary trailer /ID byte-for-byte in the signature revision', async () => {
+    const doc = await PDFDocument.create()
+    doc.addPage([200, 200])
+    const bytes = Uint8Array.from([0xc3, 0x89, 0x80, 0xff, 0x00, 0x41, 0x7f, 0xa0])
+    doc.context.trailerInfo.ID = doc.context.obj([
+      PDFHexString.of(Buffer.from(bytes).toString('hex')),
+      PDFHexString.of('00112233445566778899AABBCCDDEEFF'),
+    ])
+    const original = await doc.save({ useObjectStreams: false })
+    const signed = await signPdf(original, { p12, password: PASSWORD })
+    const text = Buffer.from(signed).subarray(original.length).toString('latin1')
+    expect(text).toContain('/ID [ <C38980FF00417FA0> <00112233445566778899AABBCCDDEEFF> ]')
+  })
+
   it('reports no signatures for an unsigned or non-PDF input', async () => {
     expect(await readPdfSignatures(await samplePdf())).toEqual([])
     expect(await readPdfSignatures(Buffer.from('not a pdf /ByteRange'))).toEqual([])
+  })
+
+  it('signs through an external signer: what the OS signed is what the CMS verifies', async () => {
+    const keys = forge.pki.rsa.generateKeyPair(2048)
+    const cert = forge.pki.createCertificate()
+    cert.publicKey = keys.publicKey
+    cert.serialNumber = '01' + forge.util.bytesToHex(forge.random.getBytesSync(8))
+    cert.validity.notBefore = new Date(Date.now() - 86_400_000)
+    cert.validity.notAfter = new Date(Date.now() + 365 * 86_400_000)
+    const attrs = [{ name: 'commonName', value: 'OS Key Holder' }]
+    cert.setSubject(attrs)
+    cert.setIssuer(attrs)
+    cert.sign(keys.privateKey, forge.md.sha256.create())
+    const privateKey = createPrivateKey(forge.pki.privateKeyToPem(keys.privateKey))
+
+    let recorded: Buffer | undefined
+    const signer = {
+      chainDer: [
+        Buffer.from(forge.asn1.toDer(forge.pki.certificateToAsn1(cert)).getBytes(), 'binary'),
+      ],
+      // The OS contract: it receives the raw digest and returns PKCS#1 v1.5 RSA over its
+      // DigestInfo without ever seeing the document — privateEncrypt pads and applies raw
+      // RSA, which is exactly that.
+      signDigest: async (digest: Uint8Array): Promise<Uint8Array> => {
+        recorded = Buffer.from(digest)
+        return privateEncrypt(
+          { key: privateKey, padding: RSA_PKCS1_PADDING },
+          Buffer.concat([SHA256_DIGEST_INFO, recorded]),
+        )
+      },
+    }
+    const signed = await signPdf(await samplePdf({ objectStreams: false }), {
+      external: { signer, loaded: { certificate: cert, chain: [cert] } },
+      reason: 'OS key store',
+    })
+    expect(recorded).toHaveLength(32)
+    const [sig] = await readPdfSignatures(signed)
+    expect(sig!.signer?.commonName).toBe('OS Key Holder')
+    expect(sig!.reason).toBe('OS key store')
+    expect(sig!.coversWholeDocument).toBe(true)
+    expect(sig!.signingTimeSigned).toBe(true)
+    expect(sig!.problems).not.toContain('digest-mismatch')
+    expect(sig!.problems).not.toContain('signature-invalid')
   })
 })
 
@@ -224,6 +287,53 @@ describe('visible signatures', () => {
       expect(sig!.problems).toEqual(['self-signed'])
     })
   }
+
+  it('keeps the image behind a nested form: Acrobat rejects an appearance that paints it directly', async () => {
+    const signed = await signPdf(await samplePdf({ pages: 1 }), {
+      p12,
+      password: PASSWORD,
+      visible: {
+        pageIndex: 0,
+        position: 'bottom-right',
+        width: 160,
+        height: 60,
+        png: pngBox(32, 12),
+      },
+    })
+    const doc = await PDFDocument.load(signed, { updateMetadata: false })
+    const { context } = doc
+    const annots = context.lookup(doc.getPages()[0]!.node.get(PDFName.of('Annots')), PDFArray)
+    const widget = context.lookup(annots.get(0), PDFDict)
+    const ap = context.lookup(widget.get(PDFName.of('AP')), PDFDict)
+    const xobjectsOf = (stream: PDFObject): [string, PDFObject][] => {
+      const dict = (stream as PDFRawStream).dict
+      const resources = context.lookup(dict.get(PDFName.of('Resources')), PDFDict)
+      const xobject = context.lookupMaybe(resources.get(PDFName.of('XObject')), PDFDict)
+      return (xobject?.entries() ?? []).map(([name, ref]) => [
+        name.decodeText(),
+        context.lookup(ref),
+      ])
+    }
+    const subtype = (object: PDFObject) =>
+      (object as PDFRawStream).dict.get(PDFName.of('Subtype'))?.toString()
+    let level: PDFObject[] = [context.lookup(ap.get(PDFName.of('N')))]
+    const seen: string[] = []
+    while (level.length > 0) {
+      const next: PDFObject[] = []
+      for (const form of level) {
+        expect(subtype(form)).toBe('/Form')
+        for (const [, child] of xobjectsOf(form)) {
+          seen.push(subtype(child)!)
+          // A form that references an image is only fine when it is not the field's own N stream
+          if (subtype(child) === '/Image')
+            expect(form).not.toBe(context.lookup(ap.get(PDFName.of('N'))))
+          if (subtype(child) === '/Form') next.push(child)
+        }
+      }
+      level = next
+    }
+    expect(seen).toContain('/Image')
+  })
 })
 
 describe('certificate files', () => {

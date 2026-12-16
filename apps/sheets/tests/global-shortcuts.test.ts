@@ -71,6 +71,7 @@ describe('resolveGlobalShortcut routing', () => {
       [keyEvent('Digit1', meta), MAC, FORMAT_CELLS],
       [keyEvent('KeyG', ctrl), GRID, GO_TO],
       [keyEvent('F5'), GRID, GO_TO],
+      [keyEvent('F7'), GRID, cmd('spell-check')],
       [keyEvent('Backquote', ctrl), GRID, cmd('toggle-show-formulas')],
       [keyEvent('KeyK', meta), MAC, cmd('link-open')],
       [keyEvent('KeyM', metaShift), MAC, cmd('comment-new')],
@@ -100,6 +101,14 @@ describe('resolveGlobalShortcut routing', () => {
       [keyEvent('PageDown'), GRID, cmd('page-row:1')],
       [keyEvent('PageUp'), GRID, cmd('page-row:-1')],
       [keyEvent('PageDown', alt), GRID, cmd('page-col:1')],
+      [keyEvent('KeyY', ctrl), GRID, cmd('redo-or-repeat')],
+      [keyEvent('KeyZ', ctrlShift), GRID, cmd('redo')],
+      [keyEvent('KeyZ', metaShift), MAC, cmd('redo')],
+      [keyEvent('Quote', ctrl), GRID, cmd('copy-above:formula')],
+      [keyEvent('Quote', metaShift), MAC, cmd('copy-above:value')],
+      [keyEvent('ArrowDown', alt), GRID, cmd('dv-dropdown-open')],
+      [keyEvent('Backspace', ctrl), GRID, cmd('scroll-to-active')],
+      [keyEvent('Backspace', ctrl), MAC, cmd('scroll-to-active')],
     ]
     for (const [event, guards, action] of cases) {
       expect(resolveGlobalShortcut(event, guards), event.code).toEqual(action)
@@ -116,15 +125,26 @@ describe('resolveGlobalShortcut routing', () => {
     ).toBeNull()
     expect(resolveGlobalShortcut(keyEvent('F11'), GRID)).toBeNull()
     expect(resolveGlobalShortcut(keyEvent('ArrowRight', alt), GRID)).toBeNull()
+    // F7 is the plain Excel Spelling key; Shift+F7 must stay unbound
+    expect(resolveGlobalShortcut(keyEvent('F7', shift), GRID)).toBeNull()
     expect(
       resolveGlobalShortcut(keyEvent('Equal', { altKey: true, metaKey: true }), MAC),
     ).toBeNull()
+  })
+
+  it('keeps Cmd+Backspace (mac clear) away from scroll-to-active', () => {
+    expect(resolveGlobalShortcut(keyEvent('Backspace', meta), MAC)).toBeNull()
   })
 
   it('binds the Excel-for-Mac Cmd variant of the filter on mac only', () => {
     expect(resolveGlobalShortcut(keyEvent('KeyF', metaShift), MAC)).toEqual(cmd('filter-toggle'))
     expect(resolveGlobalShortcut(keyEvent('KeyF', ctrlShift), GRID)).toBeNull()
     expect(resolveGlobalShortcut(keyEvent('KeyF', ctrlShift), MAC)).toBeNull()
+  })
+
+  it("binds Excel for Mac's ⇧⌘H Replace on mac only (⌃H / Ctrl+H stay Univer's)", () => {
+    expect(resolveGlobalShortcut(keyEvent('KeyH', metaShift), MAC)).toEqual(cmd('replace'))
+    expect(resolveGlobalShortcut(keyEvent('KeyH', ctrlShift), GRID)).toBeNull()
   })
 
   it('binds AutoSum cross-platform; the filter Ctrl/⌘+Shift+L chord belongs to Univer', () => {
@@ -146,6 +166,7 @@ describe('guards', () => {
     ['Ctrl+1 (Format Cells)', keyEvent('Digit1', ctrl)],
     ['Ctrl+G (Go To)', keyEvent('KeyG', ctrl)],
     ['F5 (Go To)', keyEvent('F5')],
+    ['F7 (Spelling)', keyEvent('F7')],
     ['Ctrl+K (Link)', keyEvent('KeyK', ctrl)],
     ['Ctrl+` (Show Formulas)', keyEvent('Backquote', ctrl)],
     ['F9 (recalculate)', keyEvent('F9')],

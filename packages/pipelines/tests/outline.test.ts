@@ -34,7 +34,7 @@ describe('parseOutline', () => {
     expect(r.outline.core_hook).toBe('Margins fell 40% while volume grew')
   })
 
-  it('flags unknown layouts, placeholders, repeats and a missing core hook', () => {
+  it('refuses placeholders and a missing core hook, and only warns about layouts and types', () => {
     const r = parseOutline(
       JSON.stringify({
         pages: [
@@ -45,23 +45,28 @@ describe('parseOutline', () => {
           }),
           page({ layout: 'hero_big_number' }),
           page({ type: 'data', layout: 'three_column_cards' }),
-          page({ type: 'closing', layout: 'closing_cta' }),
+          page({ type: 'agenda', layout: 'numbered_sections' }),
+          page({ type: 'closing', layout: '' }),
         ],
       }),
     )
     expect(r.ok).toBe(true)
     if (!r.ok) return
-    const errors = r.issues
-      .filter((i) => i.level === 'error')
-      .map((i) => `${i.page ?? '-'}: ${i.message}`)
-    expect(errors).toEqual(
+    const of = (level: string) =>
+      r.issues.filter((i) => i.level === level).map((i) => `${i.page ?? '-'}: ${i.message}`)
+    expect(of('error')).toEqual([
+      expect.stringContaining('1: placeholder "XX%"'),
+      expect.stringContaining('5: "layout" is missing'),
+      expect.stringContaining('-: "core_hook" is missing'),
+    ])
+    expect(of('warning')).toEqual(
       expect.arrayContaining([
-        expect.stringContaining('1: placeholder "XX%"'),
         expect.stringContaining('2: layout hero_big_number repeats'),
-        expect.stringContaining('3: "layout" three_column_cards is not a data variant'),
-        expect.stringContaining('-: "core_hook" is missing'),
+        expect.stringContaining('3: "layout" three_column_cards is not in the data library'),
       ]),
     )
+    expect(of('warning').filter((w) => w.includes('"type"'))).toEqual([])
+    expect(r.outline.pages[4]).toMatchObject({ type: 'agenda', layout: 'numbered_sections' })
   })
 
   it('accepts apparel sizes such as XXL while still catching XX%', () => {
@@ -127,5 +132,35 @@ describe('parseOutline', () => {
       expect(r.outline.pages[0]!.image_queries).toHaveLength(8)
       expect(r.issues.some((i) => i.message.includes('capped at 8'))).toBe(true)
     }
+  })
+
+  it('keeps at most two pictures to generate a page, and no field when none is planned', () => {
+    const r = parseOutline(
+      deck([
+        {
+          ...page(),
+          image_prompts: [' paper boats on ink ', '', 'a tide chart as a woodcut', 'x'],
+        },
+        page(),
+        { ...page(), image_prompts: 'a harbor' },
+      ]),
+    )
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.outline.pages[0]!.image_prompts).toEqual([
+      'paper boats on ink',
+      'a tide chart as a woodcut',
+    ])
+    expect(r.outline.pages[1]).not.toHaveProperty('image_prompts')
+    expect(r.issues).toContainEqual({
+      page: 0,
+      level: 'warning',
+      message: expect.stringContaining('at most 2'),
+    })
+    expect(r.issues).toContainEqual({
+      page: 2,
+      level: 'error',
+      message: expect.stringContaining('"image_prompts" must be an array'),
+    })
   })
 })

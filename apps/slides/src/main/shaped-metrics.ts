@@ -150,6 +150,33 @@ function loadPrefFont(script: Script, pref: ShapedPrefFace, styleKey: string): L
   return loaded
 }
 
+/** `${family}|${style}|${script chars}` -> the face has a glyph for each of them */
+const coverCache = new Map<string, boolean>()
+
+/**
+ * The requested face when it can draw this text. One sample character is not
+ * enough to know: a macOS stub subset (Sarabun's carries nine Thai consonants)
+ * or an embedded subset passes it and then leaves the rest of the word blank.
+ */
+function prefFontFor(
+  script: Script,
+  pref: ShapedPrefFace,
+  styleKey: string,
+  text: string,
+): LoadedFont | null {
+  const font = loadPrefFont(script, pref, styleKey)
+  if (!font) return null
+  const re = SCRIPT_RES.find(([s]) => s === script)![1]
+  const probe = [...text].filter((c) => re.test(c)).join('')
+  const key = `${font.family}|${styleKey}|${probe}`
+  let covered = coverCache.get(key)
+  if (covered === undefined) {
+    covered = shapeUnits(font, probe, true) != null
+    coverCache.set(key, covered)
+  }
+  return covered ? font : null
+}
+
 /** `${family}|${style}|${text}` -> advance width (font units), process-level cache */
 const unitsCache = new Map<string, number>()
 /**
@@ -255,7 +282,7 @@ export function shapedMeasure(
   const script = complexScriptOf(text)
   if (!script) return null
   const styleKey = `${bold ? 'b' : ''}${italic ? 'i' : ''}`
-  const font = (pref ? loadPrefFont(script, pref, styleKey) : null) ?? fonts.get(script)
+  const font = (pref ? prefFontFor(script, pref, styleKey, text) : null) ?? fonts.get(script)
   if (!font) return null
   const key = gtKey(text, font.family, bold, italic)
   const gt = gtCache.get(key)
@@ -332,15 +359,21 @@ export async function refineComplexWidths(wc: {
       const registered = new Set()
       document.fonts.forEach((x) => registered.add(x.family))
       const ctx = document.createElement('canvas').getContext('2d')
+      ctx.fontKerning = 'normal'
+      // The renderer's own drawing stack (konva-adapter displayFontFamily): glyphs the face
+      // lacks fall back per family (Korean-named faces to Malgun/Apple SD Gothic Neo, …), and
+      // measuring them in any other fallback font would shift every following glyph
+      const stackOf = typeof window.__genofficeDisplayFontFamily === 'function'
+        ? window.__genofficeDisplayFontFamily
+        : (f) => '"' + f + '", \\'PingFang SC\\', \\'Microsoft YaHei\\', \\'Yu Gothic\\', \\'Malgun Gothic\\', sans-serif'
       const out = {}
       for (const it of items) {
         if (privateFams.has(it.family) && !registered.has(it.family)) {
           out[it.key] = null // family not available yet — stays pending
           continue
         }
-        // Same font stack as the Konva renderer (generic fallback of konva-adapter displayFontFamily)
         ctx.font = (it.italic ? 'italic ' : '') + (it.bold ? 'bold ' : '') +
-          '100px "' + it.family + '", \\'PingFang SC\\', \\'Microsoft YaHei\\', \\'Yu Gothic\\', \\'Malgun Gothic\\', sans-serif'
+          '100px ' + stackOf(it.family)
         out[it.key] = ctx.measureText(it.text).width
       }
       return out
@@ -392,7 +425,7 @@ export function shapedFamily(
   const script = complexScriptOf(text)
   if (!script) return null
   if (pref) {
-    const f = loadPrefFont(script, pref, `${bold ? 'b' : ''}${italic ? 'i' : ''}`)
+    const f = prefFontFor(script, pref, `${bold ? 'b' : ''}${italic ? 'i' : ''}`, text)
     if (f) return f.family
   }
   return fonts.get(script)?.family ?? null

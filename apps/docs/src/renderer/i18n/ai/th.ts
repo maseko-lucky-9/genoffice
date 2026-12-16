@@ -9,6 +9,7 @@ export const th = {
   aiStarterContinue: 'เขียนต่อจากเนื้อหาที่มีอยู่',
   aiStarterFillTemplate: 'ค้นหาและกรอกตัวยึดตำแหน่งในเอกสาร',
   aiGskLoginBtn: 'ลงชื่อเข้าใช้ Genspark',
+  aiGskLoginOk: 'ลงชื่อเข้าใช้ Genspark แล้ว',
   aiPanelTitle: 'Genspark',
   aiOpenAssistant: 'เปิดผู้ช่วย AI',
   aiSummarizeBtn: 'สรุปด้วย AI',
@@ -19,6 +20,12 @@ export const th = {
   aiScopeSelection: 'เลือกแล้ว {words} คำ',
   aiScopeSelectionTip: 'คำสั่งเขียนใหม่จะมีผลกับส่วนที่เลือกโดยค่าเริ่มต้น คลิกเพื่อดูตัวอย่าง',
   aiScopeClearTitle: 'ยกเลิกขอบเขตที่เลือก',
+  aiScopeOnly: 'เฉพาะส่วนที่เลือก',
+  aiScopeOnlyOnTitle:
+    'เปิดเฉพาะส่วนที่เลือกอยู่: ส่งเฉพาะส่วนที่เลือก โดยไม่มีส่วนอื่นของเอกสารหรือข้อความก่อนหน้า และแก้ไขได้เฉพาะส่วนนั้น',
+  aiScopeOnlyOffTitle:
+    'ส่งเฉพาะส่วนที่เลือก: ไม่มีส่วนอื่นของเอกสารหรือข้อความก่อนหน้า และการแก้ไขอยู่ภายในส่วนที่เลือก',
+  aiScopeOnlyQuote: 'เฉพาะส่วนที่เลือก: {words} คำ',
   aiAskBtn: 'ถาม AI',
   aiAskTitle: 'ขอแก้ไขส่วนที่เลือก',
   aiAskEditTitle: 'แก้ไขคำสั่งที่อยู่ในคิว',
@@ -98,6 +105,11 @@ export const th = {
     'เปิดการติดตามการเปลี่ยนแปลง: การแก้ไขเนื้อหาของ AI จะถูกทำเครื่องหมายเป็นการเปลี่ยนแปลง (แทรกขีดเส้นใต้ ลบขีดทับ) ยอมรับหรือปฏิเสธได้ในรีวิว',
   aiTrackOffTitle:
     'ปิดการติดตามการเปลี่ยนแปลง: การแก้ไขของ AI มีผลทันที (ยังย้อนกลับได้ผ่านสแนปช็อตของเวอร์ชัน)',
+  aiRevisionBarTitle: 'การแก้ไข',
+  aiRevisionCount: 'การเปลี่ยนแปลง {count} รายการ',
+  aiRevisionRejectAll: 'ปฏิเสธทั้งหมด',
+  aiRevisionAcceptAll: 'ยอมรับทั้งหมด',
+  aiRevisionPara: 'ย่อหน้า {n}',
   aiTurnLimit:
     '(ถึงขีดจำกัดรอบการเรียกเครื่องมือของคำขอนี้แล้ว คำตอบด้านบนอิงจากขั้นตอนที่เสร็จสิ้นแล้ว อาจไม่สมบูรณ์)',
   aiStopped: '(หยุดแล้ว)',
@@ -109,6 +121,8 @@ export const th = {
   aiUnknownError: 'ข้อผิดพลาดที่ไม่รู้จัก',
   aiTimeoutError:
     'คำขอ AI หมดเวลา: เครือข่ายไม่ตอบสนอง จึงหยุดการทำงาน โปรดตรวจสอบการเชื่อมต่อแล้วลองใหม่',
+  aiRegionError:
+    'ผู้ให้บริการของโมเดลนี้ไม่ให้บริการในภูมิภาคปัจจุบันของคุณ — โปรดเลือกโมเดลอื่นหรือเปลี่ยนเครือข่าย',
   aiOverloadedError: 'บริการ AI มีผู้ใช้งานจำนวนมากในขณะนี้ โปรดลองอีกครั้งในอีกสักครู่',
   aiNetworkError:
     'เครือข่ายมีปัญหา ไม่สามารถเชื่อมต่อบริการ AI ได้ โปรดตรวจสอบการเชื่อมต่อแล้วลองใหม่',
@@ -118,6 +132,9 @@ export const th = {
   aiSumImageAttachment: 'รูปภาพแนบ {name}',
   aiSumRead: 'อ่าน {name}',
   aiSumReadAttachmentName: 'อ่านสิ่งที่แนบ {name}',
+  aiSumSkillsList: 'รายการสกิลที่ติดตั้ง',
+  aiSumSkillRead: 'อ่านสกิล {name}',
+  aiSumRunCli: 'รัน {args} แล้ว',
   aiSumWebSearch: 'ค้นหาเว็บ',
   aiSumWebSearchDone: 'ค้นหา "{query}" ({count} รายการ)',
   aiSumImageSearch: 'ค้นหารูปภาพ',
@@ -141,6 +158,8 @@ export const th = {
   aiPartialBody: 'ได้รับ {blocks} บล็อกก่อนที่การเขียนจะหยุดลง ต้องการเก็บส่วนนี้ไว้หรือทิ้ง?',
   aiPartialAdopt: 'เก็บไว้',
   aiPartialDiscard: 'ทิ้ง',
+  aiSumProtectedBlocked: 'ไม่ได้นำไปใช้: เอกสารได้รับการป้องกันนอกพื้นที่ที่แก้ไขได้',
+  aiSumScopeBlocked: 'ไม่ได้ใช้: อยู่นอกส่วนที่เลือก',
   aiSumInsertedBlocks: 'แทรก {count} บล็อก',
   aiSumCreateDocument: 'สร้างเอกสารใหม่',
   aiSumCreatedDocument: 'สร้าง {name} แล้ว',
@@ -189,7 +208,12 @@ export const th = {
   aiMindMapAskPrompt: 'บอกฉันเกี่ยวกับ「{label}」ในเอกสารนี้',
   aiMindMapJump: 'ไปยังย่อหน้าที่อ้างอิง',
   aiMindMapExport: 'ส่งออก PNG',
+  aiMindMapExportSvg: 'ส่งออก SVG',
+  aiMindMapInsert: 'แทรกลงในเอกสาร',
   aiMindMapReset: 'รีเซ็ตมุมมอง',
   aiMindMapExpand: 'ขยายสาขา',
   aiMindMapCollapse: 'ย่อสาขา',
+  aiMindMapToggleLayout: 'สลับเลย์เอาต์',
+  aiMindMapLayoutTopDown: 'สลับเป็นเลย์เอาต์แบบบนลงล่าง',
+  aiMindMapLayoutLeftRight: 'สลับเป็นเลย์เอาต์แบบซ้ายไปขวา',
 } satisfies Record<keyof typeof zh, string>

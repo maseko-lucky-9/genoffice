@@ -210,6 +210,7 @@ describe('mcp server', () => {
     docs_apply: 'docs',
     sheet_apply: 'sheets',
     slides_apply: 'slides',
+    whiteboard_apply: 'whiteboard',
   }
   const opsParam = async (tool: string): Promise<Schema> => {
     const { tools } = await client.listTools()
@@ -273,8 +274,47 @@ describe('mcp server', () => {
       expect(forbiddenConstructs(schema), tool.name).toEqual([])
     }
     const bytes = JSON.stringify(list).length
-    expect(bytes).toBeLessThanOrEqual(90 * 1024)
+    // 106 KB: the slides catalog grew with the chart, show, table, format and diagram ops,
+    // then the three whiteboard tools came in, then their look and arrangement ops
+    expect(bytes).toBeLessThanOrEqual(106 * 1024)
     expect(bytes).toBeGreaterThan(60 * 1024)
+  })
+
+  it('creates, reads and edits a whiteboard through the tools', async () => {
+    const file = join(dir, 'board.whiteboard')
+    const created = await call('create_whiteboard', {
+      title: 'Plan',
+      ops: [
+        { op: 'add', shape: 'note', x: 0, y: 0, text: 'A', id: 'a' },
+        { op: 'add', shape: 'note', x: 300, y: 0, text: 'B', id: 'b' },
+        { op: 'connect', from: 'a', to: 'b' },
+      ],
+      out: file,
+    })
+    expect(created.isError).toBe(false)
+    const read = await call('whiteboard_read', { file })
+    const objects = read.json().detail.objects as { id: string; type: string; from?: string }[]
+    expect(read.json().detail.title).toBe('Plan')
+    expect(objects.map((o) => o.type)).toEqual(['note', 'note', 'arrow'])
+    expect(objects[2]!.from).toBe(objects[0]!.id)
+
+    const edited = await call('whiteboard_apply', {
+      file,
+      ops: [
+        { op: 'update', id: objects[0]!.id, color: '#bfdbfe' },
+        { op: 'delete', id: objects[1]!.id },
+      ],
+    })
+    expect(edited.isError).toBe(false)
+    const after = (await call('whiteboard_read', { file })).json().detail
+    // the connector that ended at the deleted note stays, as it does in the editor
+    expect(after.objects.map((o: { id: string }) => o.id)).not.toContain(objects[1]!.id)
+    expect(after.objects[0]).toMatchObject({ id: objects[0]!.id, color: '#bfdbfe' })
+
+    const typo = await call('whiteboard_apply', { file, ops: [{ op: 'remove', id: 'x' }] })
+    expect(typo.isError).toBe(true)
+    expect(typo.json().detail.failures[0]).toMatchObject({ index: 0, reason: 'unknown_op' })
+    expect((await call('guide', { domain: 'whiteboard' })).text).toContain('connect {from, to')
   })
 
   it('leaves op validation to the CLI: a typo or a wrong field type gets the structured op error', async () => {
@@ -397,6 +437,24 @@ describe('mcp server', () => {
     expect(after.json().detail.items[0].text).toContain('GENOFFICE')
   })
 
+  it('keeps a tracked-change author whose name starts with dashes', async () => {
+    const file = join(dir, 'tracked-author.docx')
+    copyFileSync(DOCX, file)
+    const before = await call('docs_read', { file, range: '0', full: true })
+    const first = (before.json().detail.items[0].text as string).split(' ')[0]!
+    const applied = await call('docs_apply', {
+      file,
+      ops: [{ op: 'findReplace', find: first, replace: 'Revised' }],
+      track: true,
+      author: '--review-team',
+    })
+    expect(applied.isError, applied.text).toBe(false)
+    const read = await call('docs_read', { file, revisions: true })
+    expect(read.json().detail.revisions).toEqual(
+      expect.arrayContaining([expect.objectContaining({ author: '--review-team' })]),
+    )
+  })
+
   it('spells out the lost ops ahead of a partial batch envelope, without isError', async () => {
     const textbox = (slide: number, text: string) => ({
       op: 'addElement',
@@ -485,7 +543,32 @@ describe('mcp server', () => {
     const started = start.json()
     expect(started.detail.pages.map((p: { title: string }) => p.title)).toEqual(['Cover', 'Close'])
     expect(started.detail.guides.design).toContain('style')
+    // Prose is the style sheet earlier clients send; the deck style itself is an object
     expect(existsSync(join(deck, 'style.md'))).toBe(true)
+    expect(started.detail.next).toContain('re-reading style.md')
+    expect(existsSync(join(deck, 'style.json'))).toBe(false)
+    const styled = join(dir, 'styled-deck')
+    const outline = {
+      core_hook: 'One page',
+      pages: [outlinePage('Cover', 'cover', 'cover_typography_hero')],
+    }
+    const asObject = await call('deck_start', {
+      dir: styled,
+      style: {
+        colors: { background: '#FFFFFF', text: '#112233' },
+        fonts: { body: 'Arial' },
+        text: { title: { sizePt: 36, bold: true } },
+      },
+      outline,
+    })
+    expect(asObject.isError).toBe(false)
+    expect(asObject.json().detail.next).toContain('re-reading style.json')
+    expect(JSON.parse(readFileSync(join(styled, 'style.json'), 'utf-8')).colors.text).toBe(
+      '#112233',
+    )
+    const noStyle = await call('deck_start', { dir: styled, style: { colors: {} }, outline })
+    expect(noStyle.isError).toBe(true)
+    expect(noStyle.json().message).toContain('style:')
 
     const blocked = await call('deck_build', { dir: deck })
     expect(blocked.isError).toBe(true)

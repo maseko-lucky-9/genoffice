@@ -6,12 +6,13 @@ Jeder Editor hat eigene Tastenbelegungen, und nur wenige davon funktionieren üb
 
 **Fast nichts hier ist global.** Die drei Zugriffstasten unten sind es; alles danach gehört zu der Anwendung, die gerade vorne liegt, und ändert sich, wenn Sie den Tab wechseln.
 
-| Aktion                                                    | macOS | Windows / Linux |
-| --------------------------------------------------------- | ----- | --------------- |
-| Benutzerhandbuch öffnen — funktioniert überall in der App | F1    | F1              |
-| Menüband einklappen / ausklappen — jeder Editor           | ⌥⌘R   | Ctrl+F1         |
-| Menüband kompakt — nur Docs                               | ⌥⌘K   | Ctrl+Alt+K      |
-| Tastenkürzel-Tabelle öffnen — nur Word                    | ⌘/    | Ctrl+/          |
+| Aktion                                                    | macOS     | Windows / Linux           |
+| --------------------------------------------------------- | --------- | ------------------------- |
+| Benutzerhandbuch öffnen — funktioniert überall in der App | F1        | F1                        |
+| Menüband einklappen / ausklappen — jeder Editor           | ⌥⌘R       | Ctrl+F1                   |
+| Menüband kompakt — nur Docs                               | ⌥⌘K       | Ctrl+Alt+K                |
+| Tastenkürzel-Tabelle öffnen — nur Word                    | ⌘/        | Ctrl+/                    |
+| Nächster / vorheriger Tab — überall in der App            | ⇧⌘] / ⇧⌘[ | Ctrl+Tab / Ctrl+Shift+Tab |
 
 - **F1 öffnet dieses Handbuch**, nicht die Kürzel-Tabelle. Die Taste gehört zum Anwendungsmenü und funktioniert daher aus Word, Sheets, Slides, PDF oder dem Tab Home gleichermaßen.
 - **Der Umschalter für das Menüband ist `Ctrl+F1`, auf macOS `⌥⌘R`.** Ein bloßer Druck auf `F1` bewirkt nichts — F1 ist das Handbuch, und die Menüband-Taste teilt sich diese Belegung bewusst nicht. `Ctrl+F1` wird auch auf macOS akzeptiert, aber `⌥⌘R` ist die Taste, die Office für Mac verwendet.
@@ -26,7 +27,7 @@ Jeder Editor hat eigene Tastenbelegungen, und nur wenige davon funktionieren üb
 
 - Die macOS-Spalte verwendet die gewohnten Symbole: `⌘` Command, `⌥` Option, `⇧` Shift, `⌃` Control.
 - Die Spalte Windows / Linux schreibt sie aus: `Ctrl`, `Alt`, `Shift`.
-- Wo GenOffice auf den beiden Plattformen tatsächlich andere Tasten braucht, zeigt die Tabelle das. Die häufigsten Fälle sind `⌃H` für Suchen und Ersetzen (auf macOS gehört `⌘H` zu Ausblenden), `⌥⌘G` für Gehe zu und die Schließen-Taste von Slides.
+- Wo GenOffice auf den beiden Plattformen tatsächlich andere Tasten braucht, zeigt die Tabelle das. Die häufigsten Fälle sind `⌃H` für Suchen und Ersetzen (auf macOS gehört `⌘H` zu Ausblenden) und `⌥⌘G` für Gehe zu.
 - Eine Tastenkombination, die nur mit einer Auswahl funktioniert, steht in der Spalte Aktion, statt eine eigene Spalte zu bekommen, damit jede Tabelle drei Spalten breit bleibt.
 
 ## Word
@@ -35,123 +36,235 @@ Word hat eine vollständige Menüleiste, daher funktionieren die Datei- und Form
 
 ### Datei
 
-| Aktion           | macOS | Windows / Linux |
-| ---------------- | ----- | --------------- |
-| Neu              | ⌘N    | Ctrl+N          |
-| Neues Fenster    | ⇧⌘N   | Ctrl+Shift+N    |
-| Öffnen…          | ⌘O    | Ctrl+O          |
-| Speichern        | ⌘S    | Ctrl+S          |
-| Speichern unter… | ⇧⌘S   | Ctrl+Shift+S    |
-| Drucken          | ⌘P    | Ctrl+P          |
-| Schließen (Tab)  | ⌘W    | Ctrl+W          |
+| Aktion           | macOS   | Windows / Linux |
+| ---------------- | ------- | --------------- |
+| Neu              | ⌘N / ⌃N | Ctrl+N          |
+| Neues Fenster    | —       | Ctrl+Shift+N    |
+| Öffnen…          | ⌘O      | Ctrl+O          |
+| Speichern        | ⌘S / ⌃S | Ctrl+S          |
+| Speichern unter… | ⇧⌘S     | Ctrl+Shift+S    |
+| Drucken          | ⌘P / ⌃P | Ctrl+P          |
+| Schließen (Tab)  | ⌘W      | Ctrl+W          |
+| Neu aus Vorlage  | ⇧⌘P     | —               |
 
 `⌘P` ist nicht das Drucken des Browsers. Word erzeugt zuerst eine Druckvorschau, sodass ein bedrucktes Blatt genau einer Bildschirmseite entspricht, und öffnet dann seinen eigenen Druckdialog.
 
 ### Bearbeiten
 
-| Aktion                   | macOS | Windows / Linux |
-| ------------------------ | ----- | --------------- |
-| Rückgängig               | ⌘Z    | Ctrl+Z          |
-| Wiederholen              | ⇧⌘Z   | Ctrl+Shift+Z    |
-| Ausschneiden             | ⌘X    | Ctrl+X          |
-| Kopieren                 | ⌘C    | Ctrl+C          |
-| Einfügen                 | ⌘V    | Ctrl+V          |
-| Als reinen Text einfügen | ⌥⇧⌘V  | Ctrl+Shift+V    |
-| Alles auswählen          | ⌘A    | Ctrl+A          |
-| Suchen                   | ⌘F    | Ctrl+F          |
-| Ersetzen                 | ⌃H    | Ctrl+H          |
-| Gehe zu                  | ⌥⌘G   | Ctrl+G          |
-| Tastaturkürzel           | ⌘/    | Ctrl+/          |
+| Aktion                            | macOS           | Windows / Linux |
+| --------------------------------- | --------------- | --------------- |
+| Rückgängig                        | ⌘Z / ⌃Z         | Ctrl+Z          |
+| Wiederholen                       | ⇧⌘Z             | Ctrl+Shift+Z    |
+| Ausschneiden                      | ⌘X / ⌃X / F2    | Ctrl+X          |
+| Kopieren                          | ⌘C / ⌃C / F3    | Ctrl+C          |
+| Einfügen                          | ⌘V / ⌃V / F4    | Ctrl+V          |
+| Als reinen Text einfügen          | ⌥⇧⌘V            | Ctrl+Shift+V    |
+| Alles auswählen                   | ⌘A / ⌃A         | Ctrl+A          |
+| Suchen                            | ⌘F / ⌃F         | Ctrl+F          |
+| Ersetzen                          | ⇧⌘H / ⌃H        | Ctrl+H          |
+| Gehe zu                           | ⌥⌘G / F5        | Ctrl+G          |
+| Tastaturkürzel                    | ⌘/              | Ctrl+/          |
+| Wiederherstellen oder Wiederholen | ⌘Y / ⌃Y / ⌥⏎    | Ctrl+Y          |
+| Nur den Text übernehmen           | ⇧⌘V             | —               |
+| Inhalte einfügen                  | ⌃⌘V             | —               |
+| Weitersuchen                      | ⌘G / ⇧F4 / ⇧⌘F4 | —               |
+| Vorheriges suchen                 | ⇧⌘G             | —               |
+| Zeichnung umschalten              | ⌃⌘Z             | —               |
+| Zeile löschen                     | ⌃⌘X             | —               |
+| Darüber einfügen                  | ⌃⌘I             | —               |
+| Vorheriges Wort löschen           | ⌥⌫ / ⌘⌫         | —               |
+| Nächstes Wort löschen             | ⌥⌦ / ⌘⌦         | —               |
+| In Sammlung ausschneiden          | ⌘F3             | —               |
+| Inhalt der Sammlung einfügen      | ⇧⌘F3            | —               |
+| Inhalte löschen                   | Clear           | —               |
+| Text kopieren                     | ⇧F2             | —               |
 
-Ersetzen ist auf beiden Plattformen Ctrl+H, weil `⌘H` auf macOS das Fenster ausblendet und Word nie erreicht. Gehe zu folgt der eigenen Aufteilung von Word: `⌥⌘G` am Mac, damit `⇧⌘G` für die Wörterzählung frei bleibt.
+Ersetzen ist auf beiden Plattformen Ctrl+H, weil `⌘H` auf macOS das Fenster ausblendet und Word nie erreicht. Gehe zu folgt der eigenen Aufteilung von Word: `⌥⌘G` am Mac, wo `⌘G` und `⇧⌘G` Weitersuchen und Vorheriges suchen sind.
+
+### Navigation und Auswahl
+
+| Aktion                                              | macOS                  | Windows / Linux |
+| --------------------------------------------------- | ---------------------- | --------------- |
+| Zeilenanfang                                        | ⌘← / Home / ⌃↑         | —               |
+| Zeilenende                                          | ⌘→ / End / ⌃↓          | —               |
+| Vorheriger Absatz                                   | ⌘↑ / ⌥↑                | —               |
+| Nächster Absatz                                     | ⌘↓ / ⌥↓                | —               |
+| Dokumentanfang                                      | ⌘Home / ⌥Home          | —               |
+| Dokumentende                                        | ⌘End / ⌥End            | —               |
+| Bis zum Zeilenanfang markieren                      | ⇧⌘← / ⇧Home            | —               |
+| Bis zum Zeilenende markieren                        | ⇧⌘→ / ⇧End             | —               |
+| Bis zum vorherigen Absatz markieren                 | ⇧⌘↑ / ⌥⇧↑              | —               |
+| Bis zum nächsten Absatz markieren                   | ⇧⌘↓ / ⌥⇧↓              | —               |
+| Bis zum Dokumentanfang markieren                    | ⇧⌘Home                 | —               |
+| Bis zum Dokumentende markieren                      | ⇧⌘End                  | —               |
+| Eine Bildschirmseite nach oben                      | PageUp                 | —               |
+| Eine Bildschirmseite nach unten                     | PageDown               | —               |
+| Eine Bildschirmseite nach oben markieren            | ⇧PageUp                | —               |
+| Eine Bildschirmseite nach unten markieren           | ⇧PageDown              | —               |
+| Fensteranfang                                       | ⌥⌘PageUp               | —               |
+| Fensterende                                         | ⌥⌘PageDown             | —               |
+| Bis zum Fensteranfang markieren                     | ⌥⇧⌘PageUp              | —               |
+| Bis zum Fensterende markieren                       | ⌥⇧⌘PageDown            | —               |
+| Vorheriges durchsuchen (Seite, Suchen oder Gehe zu) | ⌘PageUp                | —               |
+| Nächstes durchsuchen (Seite, Suchen oder Gehe zu)   | ⌘PageDown              | —               |
+| Vorheriger Abschnitt                                | ⌥PageUp                | —               |
+| Nächster Abschnitt                                  | ⌥PageDown              | —               |
+| Markierung erweitern                                | F8                     | —               |
+| Markierung verkleinern                              | ⇧F8                    | —               |
+| Zurück zur letzten Bearbeitung                      | ⇧F5 / ⌥⌘Z              | —               |
+| Erste Zelle der Zeile                               | ⌃Home / ⌥⇧Home         | —               |
+| Letzte Zelle der Zeile                              | ⌃End / ⌥⇧End           | —               |
+| Erste Zelle der Spalte                              | ⌃PageUp / ⌥⇧PageUp     | —               |
+| Letzte Zelle der Spalte                             | ⌃PageDown / ⌥⇧PageDown | —               |
+| Tabelle auswählen                                   | ⌥Clear                 | —               |
 
 ### Textformatierung
 
-| Aktion                                                       | macOS    | Windows / Linux       |
-| ------------------------------------------------------------ | -------- | --------------------- |
-| Fett                                                         | ⌘B       | Ctrl+B                |
-| Kursiv                                                       | ⌘I       | Ctrl+I                |
-| Unterstrichen                                                | ⌘U       | Ctrl+U                |
-| Schriftart… (Dialog)                                         | ⌘D       | Ctrl+D                |
-| Schriftgröße erhöhen                                         | ⇧⌘.      | Ctrl+Shift+.          |
-| Schriftgröße verringern                                      | ⇧⌘,      | Ctrl+Shift+,          |
-| Schriftgröße um 1 pt erhöhen                                 | ⌘]       | Ctrl+]                |
-| Schriftgröße um 1 pt verringern                              | ⌘[       | Ctrl+[                |
-| Hochgestellt                                                 | ⇧⌘= / ⌘. | Ctrl+Shift+= / Ctrl+. |
-| Tiefgestellt                                                 | ⌘,       | Ctrl+,                |
-| Groß-/Kleinschreibung ändern                                 | ⇧F3      | Shift+F3              |
-| Formatierung kopieren (mit ausgewähltem Text)                | ⇧⌘C      | Ctrl+Shift+C          |
-| Formatierung einfügen (nach einem Kopieren der Formatierung) | ⇧⌘V      | Ctrl+Alt+Shift+V      |
-| gesamte Formatierung entfernen                               | ⌃␣       | Ctrl+Space            |
+| Aktion                                                       | macOS               | Windows / Linux       |
+| ------------------------------------------------------------ | ------------------- | --------------------- |
+| Fett                                                         | ⌘B / ⇧⌘B / ⌃B / ⌃⇧B | Ctrl+B                |
+| Kursiv                                                       | ⌘I / ⇧⌘I / ⌃I / ⌃⇧I | Ctrl+I                |
+| Unterstrichen                                                | ⌘U / ⇧⌘U / ⌃U / ⌃⇧U | Ctrl+U                |
+| Schriftart… (Dialog)                                         | ⌘D                  | Ctrl+D                |
+| Schriftgröße erhöhen                                         | ⇧⌘.                 | Ctrl+Shift+.          |
+| Schriftgröße verringern                                      | ⇧⌘,                 | Ctrl+Shift+,          |
+| Schriftgröße um 1 pt erhöhen                                 | ⌘]                  | Ctrl+]                |
+| Schriftgröße um 1 pt verringern                              | ⌘[                  | Ctrl+[                |
+| Hochgestellt                                                 | ⇧⌘=                 | Ctrl+Shift+= / Ctrl+. |
+| Tiefgestellt                                                 | ⇧⌘-                 | Ctrl+,                |
+| Groß-/Kleinschreibung ändern                                 | ⇧F3                 | Shift+F3              |
+| Formatierung kopieren (mit ausgewähltem Text)                | ⌥⌘C / ⇧⌘C           | Ctrl+Shift+C          |
+| Formatierung einfügen (nach einem Kopieren der Formatierung) | ⌥⌘V                 | Ctrl+Alt+Shift+V      |
+| gesamte Formatierung entfernen                               | ⌃␣                  | Ctrl+Space            |
+| Doppelt unterstrichen                                        | ⇧⌘D                 | —                     |
+| Nur Wörter unterstreichen                                    | ⇧⌘W                 | —                     |
+| Durchgestrichen                                              | ⇧⌘X                 | —                     |
+| Großbuchstaben                                               | ⇧⌘A                 | —                     |
+| Kapitälchen                                                  | ⇧⌘K                 | —                     |
+| Ausgeblendet                                                 | ⌃⇧H                 | —                     |
 
-Die beiden Tasten des Formatierungspinsels sind die einzige Stelle, an der die Windows-Taste keine bloße Umbenennung ist: Formatierung einfügen trägt Alt, weil Ctrl+Shift+V dort bereits einfügt und den Formatvorlagenstil angleicht.
+Format kopieren und Format einfügen folgen auf jeder Plattform Word: `⌥⌘C` / `⌥⌘V` auf dem Mac, wo `⇧⌘V` nur den Text einfügt; unter Windows und Linux trägt Format einfügen Alt, weil Ctrl+Shift+V dort bereits einfügt und die Formatierung anpasst.
 
 ### Absatzformatierung
 
-| Aktion                                                | macOS | Windows / Linux |
-| ----------------------------------------------------- | ----- | --------------- |
-| Linksbündig                                           | ⌘L    | Ctrl+L          |
-| Zentriert                                             | ⌘E    | Ctrl+E          |
-| Rechtsbündig                                          | ⌘R    | Ctrl+R          |
-| Blocksatz                                             | ⌘J    | Ctrl+J          |
-| Zeilenabstand 1,0                                     | ⌘1    | Ctrl+1          |
-| Zeilenabstand 1,5                                     | ⌘5    | Ctrl+5          |
-| Zeilenabstand 2,0                                     | ⌘2    | Ctrl+2          |
-| Einzug vergrößern                                     | ⌃M    | Ctrl+M          |
-| Einzug verkleinern                                    | ⌃⇧M   | Ctrl+Shift+M    |
-| Hängender Einzug                                      | ⌘T    | Ctrl+T          |
-| Hängenden Einzug entfernen                            | ⇧⌘T   | Ctrl+Shift+T    |
-| Absatzformatierung entfernen                          | ⌃Q    | Ctrl+Q          |
-| Standard (Formatvorlage)                              | ⌥⌘0   | Ctrl+Alt+0      |
-| Überschrift 1 (Formatvorlage)                         | ⌥⌘1   | Ctrl+Alt+1      |
-| Überschrift 2 (Formatvorlage)                         | ⌥⌘2   | Ctrl+Alt+2      |
-| Überschrift 3 (Formatvorlage)                         | ⌥⌘3   | Ctrl+Alt+3      |
-| Absatz… (Dialog)                                      | ⌥⌘M   | Ctrl+Alt+M      |
-| Absatz nach oben verschieben                          | ⌥⇧↑   | Alt+Shift+↑     |
-| Absatz nach unten verschieben                         | ⌥⇧↓   | Alt+Shift+↓     |
-| Listeneintrag zurückstufen (am Anfang eines Eintrags) | Tab   | Tab             |
-| Listeneintrag hochstufen (am Anfang eines Eintrags)   | ⇧Tab  | Shift+Tab       |
+| Aktion                                                | macOS               | Windows / Linux |
+| ----------------------------------------------------- | ------------------- | --------------- |
+| Linksbündig                                           | ⌘L                  | Ctrl+L          |
+| Zentriert                                             | ⌘E                  | Ctrl+E          |
+| Rechtsbündig                                          | ⌘R                  | Ctrl+R          |
+| Blocksatz                                             | ⌘J                  | Ctrl+J          |
+| Zeilenabstand 1,0                                     | ⌘1                  | Ctrl+1          |
+| Zeilenabstand 1,5                                     | ⌘5                  | Ctrl+5          |
+| Zeilenabstand 2,0                                     | ⌘2                  | Ctrl+2          |
+| Einzug vergrößern                                     | ⌃⇧M / ⌃M            | Ctrl+M          |
+| Einzug verkleinern                                    | ⇧⌘M                 | Ctrl+Shift+M    |
+| Hängender Einzug                                      | ⌘T                  | Ctrl+T          |
+| Hängenden Einzug entfernen                            | ⇧⌘T                 | Ctrl+Shift+T    |
+| Absatzformatierung entfernen                          | ⌥⌘Q / ⌃Q            | Ctrl+Q          |
+| Standard (Formatvorlage)                              | ⇧⌘N / ⌥⌘0 / ⌥⇧Clear | Ctrl+Alt+0      |
+| Überschrift 1 (Formatvorlage)                         | ⌥⌘1                 | Ctrl+Alt+1      |
+| Überschrift 2 (Formatvorlage)                         | ⌥⌘2                 | Ctrl+Alt+2      |
+| Überschrift 3 (Formatvorlage)                         | ⌥⌘3                 | Ctrl+Alt+3      |
+| Absatz… (Dialog)                                      | ⌥⌘M                 | Ctrl+Alt+M      |
+| Absatz nach oben verschieben                          | ⌃⇧↑                 | Alt+Shift+↑     |
+| Absatz nach unten verschieben                         | ⌃⇧↓                 | Alt+Shift+↓     |
+| Überschrift höherstufen                               | ⌃⇧←                 | —               |
+| Überschrift tieferstufen                              | ⌃⇧→                 | —               |
+| Überschrift erweitern (Gliederungsansicht)            | ⌃⇧= / ⌃⇧Num+        | —               |
+| Überschrift reduzieren (Gliederungsansicht)           | ⌃⇧- / ⌃⇧Num-        | —               |
+| Gliederung anzeigen bis Ebene 1                       | ⌃⇧1                 | —               |
+| Gliederung anzeigen bis Ebene 2                       | ⌃⇧2                 | —               |
+| Gliederung anzeigen bis Ebene 3                       | ⌃⇧3                 | —               |
+| Gliederung anzeigen bis Ebene 4                       | ⌃⇧4                 | —               |
+| Gliederung anzeigen bis Ebene 5                       | ⌃⇧5                 | —               |
+| Gliederung anzeigen bis Ebene 6                       | ⌃⇧6                 | —               |
+| Gliederung anzeigen bis Ebene 7                       | ⌃⇧7                 | —               |
+| Gliederung anzeigen bis Ebene 8                       | ⌃⇧8                 | —               |
+| Gliederung anzeigen bis Ebene 9                       | ⌃⇧9                 | —               |
+| Alle Überschriften anzeigen (Gliederungsansicht)      | ⌃⇧A                 | —               |
+| Listeneintrag zurückstufen (am Anfang eines Eintrags) | Tab                 | Tab             |
+| Listeneintrag hochstufen (am Anfang eines Eintrags)   | ⇧Tab                | Shift+Tab       |
+| Aufzählungszeichen                                    | ⇧⌘L                 | —               |
 
-Einzug, hängender Einzug und das Entfernen der Absatzformatierung funktionieren auf beiden Plattformen nur mit Strg: `⌘M` minimiert das Fenster und `⌘Q` beendet die Anwendung, eine Command-Kombination wäre also eine stillschweigende Änderung kurz vor dem Beenden. Tab ändert die Listenebene nur, wenn der Cursor am Anfang eines Eintrags steht oder mehrere Einträge umspannt; im Text fügt es ein Tabulatorzeichen ein, und `⇧Tab` stuft immer hoch.
+Einzug vergrößern und verkleinern folgen auf jeder Plattform Word: `⌃⇧M` / `⇧⌘M` auf dem Mac, Ctrl+M / Ctrl+Shift+M unter Windows und Linux; `⌘M` allein minimiert das Fenster und `⌘Q` beendet die Anwendung. Tab ändert die Listenebene nur, wenn der Cursor am Anfang eines Eintrags steht oder mehrere Einträge umspannt; im Text fügt es ein Tabulatorzeichen ein, und `⇧Tab` stuft immer hoch.
 
 ### Einfügen
 
-| Aktion                  | macOS | Windows / Linux  |
-| ----------------------- | ----- | ---------------- |
-| Seitenumbruch           | ⌘⏎    | Ctrl+Enter       |
-| Spaltenumbruch          | ⇧⌘⏎   | Ctrl+Shift+Enter |
-| Zeilenumbruch           | ⇧⏎    | Shift+Enter      |
-| Link…                   | ⌘K    | Ctrl+K           |
-| Neuer Kommentar         | ⌥⌘A   | Ctrl+Alt+A       |
-| Fußnote einfügen        | ⌥⌘F   | Ctrl+Alt+F       |
-| Endnote einfügen        | ⌥⌘E   | Ctrl+Alt+D       |
-| Datum (Feld)            | ⌥⇧D   | Alt+Shift+D      |
-| Uhrzeit (Feld)          | ⌥⇧T   | Alt+Shift+T      |
-| Geschütztes Leerzeichen | ⇧⌘␣   | Ctrl+Shift+Space |
-| Geschützter Bindestrich | ⇧⌘-   | Ctrl+Shift+-     |
+| Aktion                                   | macOS       | Windows / Linux  |
+| ---------------------------------------- | ----------- | ---------------- |
+| Seitenumbruch                            | ⌘⏎          | Ctrl+Enter       |
+| Spaltenumbruch                           | ⇧⌘⏎         | Ctrl+Shift+Enter |
+| Zeilenumbruch                            | ⇧⏎          | Shift+Enter      |
+| Link…                                    | ⌘K          | Ctrl+K           |
+| Neuer Kommentar                          | ⌥⌘A         | Ctrl+Alt+A       |
+| Fußnote einfügen                         | ⌥⌘F         | Ctrl+Alt+F       |
+| Endnote einfügen                         | ⌥⌘E         | Ctrl+Alt+D       |
+| Datum (Feld)                             | ⌃⇧D / ⌥⇧D   | Alt+Shift+D      |
+| Uhrzeit (Feld)                           | ⌃⇧T / ⌥⇧T   | Alt+Shift+T      |
+| Geschütztes Leerzeichen                  | ⌃⇧␣ / ⇧⌘␣   | Ctrl+Shift+Space |
+| Geschützter Bindestrich                  | ⌥⇧⌘-        | Ctrl+Shift+-     |
+| Seitenzahl (aktuelle Seite)              | ⌃⇧P         | —                |
+| Feldklammern einfügen                    | ⌘F9         | —                |
+| Mit vorheriger verknüpfen                | ⌃⇧R         | —                |
+| Seriendruckfeld einfügen                 | ⌃⇧F         | —                |
+| Eintrag für Inhaltsverzeichnis festlegen | ⌥⇧⌘O        | —                |
+| Abschnittsumbruch (Nächste Seite)        | ⌘⌤          | —                |
+| Halbgeviertstrich                        | ⌘Num-       | —                |
+| Geviertstrich                            | ⌥⌘Num-      | —                |
+| Formel                                   | ⌃=          | —                |
+| Textmarke                                | ⇧⌘F5        | —                |
+| Neuen AutoText erstellen                 | ⌥F3         | —                |
+| Indexeintrag festlegen                   | ⌥⇧⌘X        | —                |
+| Zitat markieren                          | ⌥⇧⌘I        | —                |
+| Bedingter Trennstrich                    | ⌥⌘-         | —                |
+| Tabstoppzeichen in einer Tabellenzelle   | ⌃Tab / ⌥Tab | —                |
 
 Endnote einfügen ist eine echte Plattformtrennung, keine Umbenennung: Word verwendet am Mac `⌥⌘E`, weil `⌥⌘D` dort zum Dock gehört.
 
 ### Überprüfen und Werkzeuge
 
-| Aktion                         | macOS | Windows / Linux |
-| ------------------------------ | ----- | --------------- |
-| Änderungen verfolgen           | ⇧⌘E   | Ctrl+Shift+E    |
-| Wörterzählung                  | ⇧⌘G   | Ctrl+Shift+G    |
-| Korrekturlesen                 | F7    | F7              |
-| Feld aktualisieren             | F9    | F9              |
-| Feldfunktionen ein-/ausblenden | ⌥F9   | Alt+F9          |
+| Aktion                                 | macOS      | Windows / Linux |
+| -------------------------------------- | ---------- | --------------- |
+| Änderungen verfolgen                   | ⇧⌘E        | Ctrl+Shift+E    |
+| Wörterzählung                          | —          | Ctrl+Shift+G    |
+| Korrekturlesen                         | —          | F7              |
+| Feld aktualisieren                     | F9 / ⌥⇧⌘U  | F9              |
+| Feldfunktionen ein-/ausblenden         | ⌥F9        | Alt+F9          |
+| Thesaurus                              | ⌃⌥⌘R / ⇧F7 | —               |
+| Rechtschreibung und Grammatik          | ⌥⌘L / F7   | Ctrl+Alt+L      |
+| Nächster Rechtschreibfehler            | ⌥F7        | —               |
+| Übersetzen                             | ⌃⌥⌘T       | —               |
+| Feldfunktion an der Auswahl umschalten | ⇧F9        | —               |
+| Felder sperren                         | ⌘F11 / ⌘3  | —               |
+| Feldsperre aufheben                    | ⇧⌘F11 / ⌘4 | —               |
+| Feldverknüpfung aufheben               | ⇧⌘F9 / ⌘6  | —               |
+| Nächstes Feld                          | F11        | —               |
+| Vorheriges Feld                        | ⇧F11       | —               |
+| Empfängerliste bearbeiten              | ⌃⇧E        | —               |
+| Fertig stellen und zusammenführen      | ⌃⇧N        | —               |
 
-F7 startet das KI-Korrekturlesen und F9 aktualisiert die Felder; beide brauchen ein geladenes Dokument. Sobald eine Bearbeitungseinschränkung die Änderungsverfolgung einschaltet, lässt sie sich nicht wieder abschalten.
+F7 öffnet auf dem Mac wie in Word Rechtschreibung und Grammatik und startet unter Windows und Linux das KI-Korrekturlesen; F9 aktualisiert die Felder. Sobald eine Bearbeitungseinschränkung die Änderungsverfolgung einschaltet, lässt sie sich nicht wieder abschalten.
 
 ### Ansicht
 
-| Aktion                               | macOS | Windows / Linux |
-| ------------------------------------ | ----- | --------------- |
-| Vergrößern                           | ⌘=    | Ctrl+=          |
-| Verkleinern                          | ⌘-    | Ctrl+-          |
-| Auf 100 % zoomen                     | ⌘0    | Ctrl+0          |
-| Formatierungszeichen ein-/ausblenden | ⌘8    | Ctrl+Shift+8    |
+| Aktion                               | macOS       | Windows / Linux |
+| ------------------------------------ | ----------- | --------------- |
+| Vergrößern                           | ⌘=          | Ctrl+=          |
+| Verkleinern                          | ⌘-          | Ctrl+-          |
+| Auf 100 % zoomen                     | ⌘0          | Ctrl+0          |
+| Formatierungszeichen ein-/ausblenden | ⌘8          | Ctrl+Shift+8    |
+| Drucklayout                          | ⌥⌘P         | —               |
+| Gliederung                           | ⌥⌘O         | —               |
+| Entwurf                              | ⌥⌘N         | —               |
+| Teilen                               | ⌥⌘S         | —               |
+| Teilung aufheben                     | ⌃⇧C         | —               |
+| Nächstes Fenster                     | ⌘F6 / ⌥F6   | —               |
+| Vorheriges Fenster                   | ⇧⌘F6 / ⌥⇧F6 | —               |
+| Formatvorlagenbereich                | ⌥⇧⌘S        | —               |
+| Fokus                                | ⌃⇧⌘F        | —               |
+| Menüband                             | ⌥⌘R         | —               |
+| Objekt formatieren                   | ⇧⌘1         | —               |
+| Auswahlbereich                       | ⌥⌘U         | —               |
 
 Die Tastenkombination für Formatierungszeichen folgt der eigenen Aufteilung von Word, `⌘8` gegen Ctrl+Shift+8. Word bietet Zoom nur über die drei Menütasten oben an — `⌘+` bewirkt hier nichts.
 
@@ -272,18 +385,18 @@ Excels Kürzel für den Filter, Ctrl+Shift+L, bewirkt unter Windows und Linux ni
 
 ### Fenster
 
-| Aktion                                                           | macOS      | Windows / Linux |
-| ---------------------------------------------------------------- | ---------- | --------------- |
-| Arbeitsmappe speichern                                           | ⌘S         | Ctrl+S          |
-| Speichern unter                                                  | ⇧⌘S        | Ctrl+Shift+S    |
-| Arbeitsmappe öffnen                                              | ⌘O         | Ctrl+O          |
-| Drucken                                                          | ⌘P         | Ctrl+P          |
-| Arbeitsmappe schließen (macOS) / App beenden (Windows und Linux) | ⌘W         | Ctrl+Q          |
-| Benutzerhandbuch öffnen                                          | F1         | F1              |
-| Vergrößern                                                       | ⌘=         | Ctrl+=          |
-| Mit dem Mausrad zoomen                                           | ⌘ + rollen | Ctrl + rollen   |
-| Formeln in den Zellen ein- oder ausblenden                       | ⌘`         | Ctrl+`          |
-| Formelleiste ausklappen oder einklappen                          | ⌘⇧U        | Ctrl+Shift+U    |
+| Aktion                                     | macOS      | Windows / Linux  |
+| ------------------------------------------ | ---------- | ---------------- |
+| Arbeitsmappe speichern                     | ⌘S         | Ctrl+S           |
+| Speichern unter                            | ⇧⌘S        | Ctrl+Shift+S     |
+| Arbeitsmappe öffnen                        | ⌘O         | Ctrl+O           |
+| Drucken                                    | ⌘P         | Ctrl+P           |
+| Arbeitsmappe schließen                     | ⌘W         | Ctrl+W / Ctrl+F4 |
+| Benutzerhandbuch öffnen                    | F1         | F1               |
+| Vergrößern                                 | ⌘=         | Ctrl+=           |
+| Mit dem Mausrad zoomen                     | ⌘ + rollen | Ctrl + rollen    |
+| Formeln in den Zellen ein- oder ausblenden | ⌘`         | Ctrl+`           |
+| Formelleiste ausklappen oder einklappen    | ⌘⇧U        | Ctrl+Shift+U     |
 
 ## Slides
 
@@ -291,18 +404,18 @@ GenOffice Slides ist ein Präsentationseditor im Stil von PowerPoint. Die meiste
 
 ### Datei und App
 
-| Aktion                                      | macOS | Windows / Linux |
-| ------------------------------------------- | ----- | --------------- |
-| Speichern                                   | ⌘S    | Ctrl+S          |
-| Speichern unter                             | ⇧⌘S   | Ctrl+Shift+S    |
-| Öffnen                                      | ⌘O    | Ctrl+O          |
-| Aktuellen Tab schließen                     | ⌘W    | Ctrl+Q          |
-| Drucken                                     | ⌘P    | Ctrl+P          |
-| Rückgängig                                  | ⌘Z    | Ctrl+Z          |
-| Wiederholen                                 | ⇧⌘Z   | Ctrl+Shift+Z    |
-| Wiederholen (alternative Tastenkombination) | ⌘Y    | Ctrl+Y          |
+| Aktion                                      | macOS | Windows / Linux  |
+| ------------------------------------------- | ----- | ---------------- |
+| Speichern                                   | ⌘S    | Ctrl+S           |
+| Speichern unter                             | ⇧⌘S   | Ctrl+Shift+S     |
+| Öffnen                                      | ⌘O    | Ctrl+O           |
+| Aktuellen Tab schließen                     | ⌘W    | Ctrl+W / Ctrl+F4 |
+| Drucken                                     | ⌘P    | Ctrl+P           |
+| Rückgängig                                  | ⌘Z    | Ctrl+Z           |
+| Wiederholen                                 | ⇧⌘Z   | Ctrl+Shift+Z     |
+| Wiederholen (alternative Tastenkombination) | ⌘Y    | Ctrl+Y           |
 
-Einen Tab zu schließen ist die eine Stelle, an der sich die beiden Plattformen vollständig trennen: `⌘W` auf macOS und unter Windows und Linux Ctrl+Q, das die ganze App beendet statt nur des Tabs.
+⌘W auf macOS und Ctrl+W (oder Ctrl+F4) unter Windows und Linux schließen den Tab, wie in PowerPoint; die App bleibt geöffnet.
 
 ### Bearbeiten
 
