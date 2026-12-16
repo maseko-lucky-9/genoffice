@@ -16,7 +16,7 @@ import {
   type AiTokenUsageView,
   useChatRunQueue,
 } from '@genoffice/ui'
-import { AiMark } from '../ribbon-icons'
+import { GensparkMark } from '../ribbon-icons'
 import type { ChangePlan } from '@genoffice/xlsx-gateway/domain/workbook.types'
 import { ATTACHMENT_IMAGE_EXTS, type AttachmentMeta } from '../../shared/desktop-api'
 import { useI18n, type TFunc } from '../i18n/locale'
@@ -45,7 +45,7 @@ const PASTE_MIME_EXT: Record<string, string> = {
   'image/webp': 'webp',
 }
 
-/** File-type icons for attachment cards; exts the
+/** File-type icons for attachment cards (Genspark attachment icon set); exts the
  *  attachment allowlist doesn't accept yet are mapped ahead so they light up when added */
 const ATTACHMENT_CARD_ICON_GROUPS: [icon: string, exts: string[]][] = [
   [fileWordIcon, ['doc', 'docx']],
@@ -214,6 +214,8 @@ export interface AiChatMessage {
   readonly undelivered?: boolean | undefined
   /** this user message was written to the project-store chat log (Retry re-persists when it wasn't) */
   readonly persisted?: boolean | undefined
+  /** the run failed because Genspark is signed out — render an inline sign-in button */
+  readonly loginRequired?: boolean | undefined
   /** Set when this message reflects an auto-applied plan; renders an inline [Undo] button. */
   readonly autoApplied?: { readonly opCount: number; readonly undoSteps: number } | undefined
   /** attachments consumed from the composer by this user message (read-only echo chips) */
@@ -228,6 +230,7 @@ const MODEL_BRIDGE: AiModelPickerBridge = {
   getSettings: () => window.desktopApi.getAiSettings(),
   setSettings: (settings) => window.desktopApi.setAiSettings(settings),
   onSettingsChanged: (handler) => window.desktopApi.onAiSettingsChanged(handler),
+  gskLoggedIn: () => window.desktopApi.aiGskStatus().then((s) => !!s?.loggedIn),
   openModelSettings: () => window.desktopApi.openAiModelSettings().catch(() => {}),
 }
 
@@ -327,7 +330,7 @@ export function AiChatPanel({
   const [dragOver, setDragOver] = useState(false)
   const asideRef = useRef<HTMLElement | null>(null)
   const [resizing, setResizing] = useState(false)
-  /** data-URL previews for image attachments, keyed by path (composer thumbnails) */
+  /** data-URL previews for image attachments, keyed by path (Genspark composer thumbnails) */
   const [attachmentPreviews, setAttachmentPreviews] = useState<Record<string, string>>({})
   /** image paths with a read already issued — one readAttachmentImage per attach, even while pending */
   const previewRequestedRef = useRef(new Set<string>())
@@ -483,7 +486,7 @@ export function AiChatPanel({
           data-tip={t('aiOpenAssistant')}
           aria-label={t('aiOpenAssistant')}
         >
-          <AiMark size={22} />
+          <GensparkMark size={22} />
         </button>
       </aside>
     )
@@ -563,12 +566,12 @@ export function AiChatPanel({
         onPointerDown={startResize}
         role="separator"
         aria-orientation="vertical"
-        aria-label={t('aiOpenAssistant')}
+        aria-label={t('aiGensparkAccount')}
       />
       <header className="ai-panel-header">
         <span className="ai-panel-title">
-          <AiMark size={22} />
-          GenOffice AI
+          <GensparkMark size={22} />
+          Genspark
         </span>
         <div className="ai-panel-header-actions">
           <AiPanelSideButton
@@ -695,6 +698,14 @@ export function AiChatPanel({
                       </button>
                     )}
                   </div>
+                )}
+                {entry.loginRequired && (
+                  <button
+                    className="ai-login-btn"
+                    onClick={() => void window.desktopApi.aiGskLogin()}
+                  >
+                    {t('aiGskLoginBtn')}
+                  </button>
                 )}
               </>
             )}

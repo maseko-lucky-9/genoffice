@@ -161,7 +161,7 @@ import {
 import { WRAP_OPTIONS } from './ContextMenu'
 import { CropDialog, CutoutDialog } from './PictureDialogs'
 import {
-  AiMark,
+  GensparkMark,
   IconAlignCenter,
   IconAlignJustify,
   IconAlignLeft,
@@ -3064,7 +3064,7 @@ function RibbonInner({
           </div>
         ) : tab === 'home' ? (
           <>
-            {/* ---- GenOffice AI (first slot: entry + one-click AI actions) ---- */}
+            {/* ---- Genspark AI (first slot: entry + one-click AI actions) ---- */}
             <div className="ribbon-group">
               <div className="ribbon-group-items">
                 <button
@@ -3073,9 +3073,9 @@ function RibbonInner({
                   onClick={onToggleAi}
                 >
                   <span className="rb-big-icon">
-                    <AiMark size={26} />
+                    <GensparkMark size={26} />
                   </span>
-                  <span>GenOffice AI</span>
+                  <span>Genspark AI</span>
                 </button>
                 <button
                   className="rb-big ai-entry"
@@ -3200,7 +3200,7 @@ function RibbonInner({
                   <span>{t('aiMindMapBtn')}</span>
                 </button>
               </div>
-              <div className="ribbon-group-label">GenOffice AI</div>
+              <div className="ribbon-group-label">Genspark AI</div>
             </div>
 
             <div className="ribbon-sep" />

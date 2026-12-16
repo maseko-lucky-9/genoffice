@@ -4,8 +4,7 @@ export const he = {
   aiCollapsePanel: 'כווצו את החלונית',
   aiComposerPlaceholder: 'בקשו מה-AI לכתוב או לערוך…',
   aiCopyReplyTitle: 'העתקת התשובה',
-  aiCreditsExhausted:
-    'מגבלת השימוש או הקרדיטים של ספק ה-AI נוצלו. בדוק את התוכנית או את מפתח ה-API ונסה שוב',
+  aiCreditsExhausted: 'נגמרו הקרדיטים — טענו ב-genspark.ai',
   aiEmptyTitle: 'עצבו עמוד עם AI',
   aiEmptyBody: 'דף נחיתה, דוח, פוסטר: אמרו למה ולמי, ה-AI יציע קודם בריף ואחר כך יבנה את העמוד',
   aiEmptyDocTitle: 'תנו ל-AI לשפר את העמוד הזה',

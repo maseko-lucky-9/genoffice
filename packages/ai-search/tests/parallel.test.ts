@@ -15,6 +15,7 @@ const fallback = () =>
 let dir: string
 
 beforeEach(() => {
+  vi.stubEnv('AI_SEARCH_DISABLE_GSK', '1')
   for (const key of ['SERPER_API_KEY', 'SERPLY_API_KEY', 'TAVILY_API_KEY', 'PARALLEL_API_KEY'])
     vi.stubEnv(key, '')
   dir = mkdtempSync(join(tmpdir(), 'genoffice-parallel-'))
@@ -38,6 +39,7 @@ describe('Parallel search', () => {
     vi.stubGlobal('fetch', fetch)
     expect(
       await webSearch('office tools', 1, {
+        useGsk: false,
         parallelKey: 'saved-key',
         prefer: 'parallel',
       }),
@@ -90,6 +92,7 @@ describe('Parallel search', () => {
         }),
       )
       const r = await webSearch('office', 1, {
+        useGsk: false,
         parallelKey: 'key',
         prefer: 'parallel',
       })

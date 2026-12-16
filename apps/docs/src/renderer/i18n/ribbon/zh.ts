@@ -194,7 +194,7 @@ export const zh = {
   ribbonSelectAll: '全选',
   ribbonSelectAllTip: '选择整个文档',
   // Home · AI
-  ribbonAiAssistant: 'GenOffice AI',
+  ribbonAiAssistant: 'Genspark',
   ribbonAiAssistantTip: '打开 AI 助手',
   // Table Design
   ribbonRemoveTableStyleTip: '移除表格样式',

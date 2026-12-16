@@ -8,7 +8,8 @@ export const pt = {
   aiStarterPolishAll: 'Aprimore o documento inteiro com um tom mais profissional',
   aiStarterContinue: 'Continue escrevendo de onde o documento parou',
   aiStarterFillTemplate: 'Encontre e preencha os espaços reservados do documento',
-  aiPanelTitle: 'GenOffice AI',
+  aiGskLoginBtn: 'Entrar no Genspark',
+  aiPanelTitle: 'Genspark',
   aiOpenAssistant: 'Abrir assistente de IA',
   aiSummarizeBtn: 'Resumo IA',
   aiSummarizePrompt: 'Resuma o conteúdo principal e os pontos-chave deste documento',
@@ -117,7 +118,7 @@ export const pt = {
   aiNetworkError:
     'Problema de rede: não foi possível conectar ao serviço de IA. Verifique sua conexão e tente novamente',
   aiCreditsExhausted:
-    'Seu provedor de IA informa que o limite de uso ou os créditos acabaram. Verifique seu plano com o provedor e tente novamente',
+    'Seus créditos Genspark acabaram. Recarregue em genspark.ai/pricing e tente novamente',
   aiSumReadAttachment: 'Ler anexo',
   aiSumImageAttachment: 'Imagem anexada {name}',
   aiSumRead: 'Ler {name}',

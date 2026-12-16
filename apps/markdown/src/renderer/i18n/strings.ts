@@ -197,7 +197,7 @@ export const strings = {
     aiTimeoutError: 'AI 响应超时',
     aiOverloadedError: 'AI 服务当前繁忙，请稍后重试',
     aiNetworkError: '网络有问题，无法连接 AI 服务。请检查网络后重试',
-    aiCreditsExhausted: 'AI 服务的额度或积分已用完，请检查你的套餐或 API 密钥后重试',
+    aiCreditsExhausted: '积分不足，请前往 genspark.ai 充值',
     aiOpenAssistant: '打开 AI 助手',
     aiSummarizeBtn: 'AI 总结',
     aiSummarizePrompt: '总结这篇文档的主要内容和要点',
@@ -461,8 +461,7 @@ export const strings = {
     aiOverloadedError: 'The AI service is busy right now — please try again in a moment',
     aiNetworkError:
       'Network problem: could not reach the AI service. Check your connection and try again',
-    aiCreditsExhausted:
-      "The AI provider's usage limit or credits have run out. Check your plan or API key, then try again",
+    aiCreditsExhausted: 'Out of credits — top up at genspark.ai',
     aiOpenAssistant: 'Open AI assistant',
     aiSummarizeBtn: 'AI Summarize',
     aiSummarizePrompt: 'Summarize the main content and key points of this document',
@@ -728,8 +727,7 @@ export const strings = {
     aiTimeoutError: 'Phản hồi từ AI đã hết thời gian chờ',
     aiOverloadedError: 'Dịch vụ AI hiện đang bận — vui lòng thử lại sau giây lát',
     aiNetworkError: 'Sự cố mạng: không thể kết nối với dịch vụ AI. Kiểm tra kết nối và thử lại',
-    aiCreditsExhausted:
-      'Hạn mức sử dụng hoặc tín dụng của nhà cung cấp AI đã hết. Hãy kiểm tra gói hoặc khóa API rồi thử lại',
+    aiCreditsExhausted: 'Đã hết tín dụng — nạp thêm tại genspark.ai',
     aiOpenAssistant: 'Mở trợ lý AI',
     aiSummarizeBtn: 'AI Tóm tắt',
     aiSummarizePrompt: 'Tóm tắt nội dung chính và các điểm quan trọng của tài liệu này',
@@ -994,8 +992,7 @@ export const strings = {
     aiOverloadedError: 'AI サービスが混み合っています。しばらくしてからもう一度お試しください',
     aiNetworkError:
       'ネットワークに問題があり、AI サービスに接続できません。接続を確認して再試行してください',
-    aiCreditsExhausted:
-      'AI プロバイダーの利用上限またはクレジットに達しました。プランまたは API キーを確認してから再試行してください',
+    aiCreditsExhausted: 'クレジット不足です。genspark.ai でチャージしてください',
     aiOpenAssistant: 'AI アシスタントを開く',
     aiSummarizeBtn: 'AI 要約',
     aiSummarizePrompt: 'この文書の主な内容と要点を要約してください',
@@ -1261,8 +1258,7 @@ export const strings = {
     aiOverloadedError: 'AI 서비스가 혼잡합니다. 잠시 후 다시 시도해 주세요',
     aiNetworkError:
       '네트워크에 문제가 있어 AI 서비스에 연결할 수 없습니다. 연결을 확인한 후 다시 시도해 주세요',
-    aiCreditsExhausted:
-      'AI 제공업체의 사용 한도 또는 크레딧이 소진되었습니다. 요금제나 API 키를 확인한 후 다시 시도해 주세요',
+    aiCreditsExhausted: '크레딧이 부족합니다. genspark.ai에서 충전하세요',
     aiOpenAssistant: 'AI 어시스턴트 열기',
     aiSummarizeBtn: 'AI 요약',
     aiSummarizePrompt: '이 문서의 주요 내용과 핵심 사항을 요약해 주세요',
@@ -1531,8 +1527,7 @@ export const strings = {
     aiOverloadedError: "Le service d'IA est actuellement surchargé — réessayez dans un instant",
     aiNetworkError:
       'Problème réseau : impossible de joindre le service IA. Vérifiez votre connexion et réessayez',
-    aiCreditsExhausted:
-      "La limite d'utilisation ou les crédits du fournisseur d'IA sont épuisés. Vérifiez votre forfait ou votre clé API, puis réessayez",
+    aiCreditsExhausted: 'Crédits épuisés — rechargez sur genspark.ai',
     aiOpenAssistant: "Ouvrir l'assistant IA",
     aiSummarizeBtn: 'Résumé IA',
     aiSummarizePrompt: 'Résumez le contenu principal et les points clés de ce document',
@@ -1804,8 +1799,7 @@ export const strings = {
     aiOverloadedError: 'Der KI-Dienst ist derzeit überlastet — bitte gleich erneut versuchen',
     aiNetworkError:
       'Netzwerkproblem: Der KI-Dienst ist nicht erreichbar. Prüfe deine Verbindung und versuche es erneut',
-    aiCreditsExhausted:
-      'Das Nutzungslimit oder Guthaben des KI-Anbieters ist aufgebraucht. Prüfe deinen Tarif oder API-Schlüssel und versuche es erneut',
+    aiCreditsExhausted: 'Guthaben aufgebraucht — bei genspark.ai aufladen',
     aiOpenAssistant: 'KI-Assistent öffnen',
     aiSummarizeBtn: 'KI-Zusammenfassung',
     aiSummarizePrompt: 'Fasse den Hauptinhalt und die Kernpunkte dieses Dokuments zusammen',
@@ -2075,8 +2069,7 @@ export const strings = {
       'El servicio de IA está saturado en este momento; inténtalo de nuevo en unos instantes',
     aiNetworkError:
       'Problema de red: no se pudo conectar con el servicio de IA. Comprueba tu conexión e inténtalo de nuevo',
-    aiCreditsExhausted:
-      'Se agotó el límite de uso o los créditos del proveedor de IA. Revisa tu plan o tu clave de API e inténtalo de nuevo',
+    aiCreditsExhausted: 'Sin créditos — recarga en genspark.ai',
     aiOpenAssistant: 'Abrir asistente de IA',
     aiSummarizeBtn: 'Resumen IA',
     aiSummarizePrompt: 'Resume el contenido principal y los puntos clave de este documento',
@@ -2341,8 +2334,7 @@ export const strings = {
     aiOverloadedError: 'บริการ AI มีผู้ใช้งานจำนวนมากในขณะนี้ โปรดลองอีกครั้งในอีกสักครู่',
     aiNetworkError:
       'เครือข่ายมีปัญหา ไม่สามารถเชื่อมต่อบริการ AI ได้ โปรดตรวจสอบการเชื่อมต่อแล้วลองใหม่',
-    aiCreditsExhausted:
-      'โควตาการใช้งานหรือเครดิตของผู้ให้บริการ AI หมดแล้ว โปรดตรวจสอบแพ็กเกจหรือคีย์ API แล้วลองใหม่',
+    aiCreditsExhausted: 'เครดิตหมด — เติมได้ที่ genspark.ai',
     aiOpenAssistant: 'เปิดผู้ช่วย AI',
     aiSummarizeBtn: 'สรุปด้วย AI',
     aiSummarizePrompt: 'สรุปเนื้อหาหลักและประเด็นสำคัญของเอกสารนี้',
@@ -2608,8 +2600,7 @@ export const strings = {
     aiOverloadedError: 'Layanan AI sedang sibuk — silakan coba lagi sebentar lagi',
     aiNetworkError:
       'Masalah jaringan: tidak dapat terhubung ke layanan AI. Periksa koneksi Anda lalu coba lagi',
-    aiCreditsExhausted:
-      'Batas penggunaan atau kredit penyedia AI telah habis. Periksa paket atau kunci API Anda, lalu coba lagi',
+    aiCreditsExhausted: 'Kredit habis — isi ulang di genspark.ai',
     aiOpenAssistant: 'Buka asisten AI',
     aiSummarizeBtn: 'Ringkasan AI',
     aiSummarizePrompt: 'Ringkas isi utama dan poin-poin penting dokumen ini',
@@ -2876,8 +2867,7 @@ export const strings = {
     aiOverloadedError: 'Сервис ИИ сейчас перегружен — повторите попытку чуть позже',
     aiNetworkError:
       'Проблема с сетью: не удалось подключиться к сервису ИИ. Проверьте подключение и повторите попытку',
-    aiCreditsExhausted:
-      'Лимит использования или кредиты AI-провайдера исчерпаны. Проверьте тариф или API-ключ и повторите попытку',
+    aiCreditsExhausted: 'Кредиты закончились — пополните на genspark.ai',
     aiOpenAssistant: 'Открыть ИИ-ассистента',
     aiSummarizeBtn: 'ИИ-резюме',
     aiSummarizePrompt: 'Кратко изложите основное содержание и ключевые моменты этого документа',
@@ -3140,8 +3130,7 @@ export const strings = {
     aiOverloadedError: 'خدمة الذكاء الاصطناعي مشغولة حاليًا — يرجى المحاولة مرة أخرى بعد قليل',
     aiNetworkError:
       'مشكلة في الشبكة: تعذّر الوصول إلى خدمة الذكاء الاصطناعي. تحقق من الاتصال وحاول مجددًا',
-    aiCreditsExhausted:
-      'نفد حد الاستخدام أو رصيد مزوّد الذكاء الاصطناعي. تحقّق من خطتك أو مفتاح API ثم أعد المحاولة',
+    aiCreditsExhausted: 'نفدت الأرصدة — أعد الشحن على genspark.ai',
     aiOpenAssistant: 'فتح مساعد الذكاء الاصطناعي',
     aiSummarizeBtn: 'تلخيص AI',
     aiSummarizePrompt: 'لخّص المحتوى الرئيسي والنقاط الأساسية لهذا المستند',
@@ -3410,8 +3399,7 @@ export const strings = {
       'O serviço de IA está sobrecarregado no momento — tente novamente em instantes',
     aiNetworkError:
       'Problema de rede: não foi possível conectar ao serviço de IA. Verifique sua conexão e tente novamente',
-    aiCreditsExhausted:
-      'O limite de uso ou os créditos do provedor de IA acabaram. Verifique seu plano ou chave de API e tente novamente',
+    aiCreditsExhausted: 'Créditos esgotados — recarregue em genspark.ai',
     aiOpenAssistant: 'Abrir assistente de IA',
     aiSummarizeBtn: 'Resumo IA',
     aiSummarizePrompt: 'Resuma o conteúdo principal e os pontos-chave deste documento',
@@ -3679,8 +3667,7 @@ export const strings = {
     aiOverloadedError: 'Il servizio IA è momentaneamente sovraccarico — riprova tra poco',
     aiNetworkError:
       'Problema di rete: impossibile raggiungere il servizio IA. Controlla la connessione e riprova',
-    aiCreditsExhausted:
-      'Il limite di utilizzo o i crediti del provider di IA sono esauriti. Controlla il piano o la chiave API e riprova',
+    aiCreditsExhausted: 'Crediti esauriti — ricarica su genspark.ai',
     aiOpenAssistant: 'Apri assistente IA',
     aiSummarizeBtn: 'Riassunto IA',
     aiSummarizePrompt: 'Riassumi il contenuto principale e i punti chiave di questo documento',
@@ -3948,8 +3935,7 @@ export const strings = {
     aiOverloadedError: 'Usługa AI jest obecnie przeciążona — spróbuj ponownie za chwilę',
     aiNetworkError:
       'Problem z siecią: nie można połączyć się z usługą AI. Sprawdź połączenie i spróbuj ponownie',
-    aiCreditsExhausted:
-      'Limit użycia lub kredyty dostawcy AI wyczerpały się. Sprawdź plan lub klucz API i spróbuj ponownie',
+    aiCreditsExhausted: 'Brak kredytów — doładuj na genspark.ai',
     aiOpenAssistant: 'Otwórz asystenta AI',
     aiSummarizeBtn: 'Podsumowanie AI',
     aiSummarizePrompt: 'Podsumuj główną treść i kluczowe punkty tego dokumentu',
@@ -4201,8 +4187,7 @@ export const strings = {
     aiOverloadedError: 'Služba AI je právě zaneprázdněna – zkuste to za chvíli znovu',
     aiNetworkError:
       'Problém se sítí: službu AI se nepodařilo kontaktovat. Zkontrolujte připojení a zkuste to znovu',
-    aiCreditsExhausted:
-      'Limit využití nebo kredity poskytovatele AI byly vyčerpány. Zkontrolujte svůj tarif nebo klíč API a zkuste to znovu',
+    aiCreditsExhausted: 'Došly kredity – dobijte je na genspark.ai',
     aiOpenAssistant: 'Otevřít asistenta AI',
     aiSummarizeBtn: 'Shrnout pomocí AI',
     aiSummarizePrompt: 'Shrň hlavní obsah a klíčové body tohoto dokumentu',
@@ -4484,8 +4469,7 @@ export const strings = {
     aiOverloadedError: 'De AI-service is momenteel overbelast — probeer het zo opnieuw',
     aiNetworkError:
       'Netwerkprobleem: kan de AI-service niet bereiken. Controleer je verbinding en probeer het opnieuw',
-    aiCreditsExhausted:
-      'De gebruikslimiet of het tegoed van de AI-provider is op. Controleer je abonnement of API-sleutel en probeer het opnieuw',
+    aiCreditsExhausted: 'Credits op — waardeer op via genspark.ai',
     aiOpenAssistant: 'AI-assistent openen',
     aiSummarizeBtn: 'AI-samenvatting',
     aiSummarizePrompt: 'Vat de hoofdinhoud en kernpunten van dit document samen',
@@ -4751,8 +4735,7 @@ export const strings = {
     aiOverloadedError: 'Perkhidmatan AI sedang sibuk — sila cuba lagi sebentar lagi',
     aiNetworkError:
       'Masalah rangkaian: tidak dapat menghubungi perkhidmatan AI. Semak sambungan anda dan cuba lagi',
-    aiCreditsExhausted:
-      'Had penggunaan atau kredit penyedia AI telah habis. Semak pelan atau kunci API anda, kemudian cuba lagi',
+    aiCreditsExhausted: 'Kredit habis — tambah nilai di genspark.ai',
     aiOpenAssistant: 'Buka pembantu AI',
     aiSummarizeBtn: 'Ringkasan AI',
     aiSummarizePrompt: 'Ringkaskan kandungan utama dan perkara penting dokumen ini',
@@ -5013,8 +4996,7 @@ export const strings = {
     aiTimeoutError: 'תגובת ה-AI חרגה מהזמן',
     aiOverloadedError: 'שירות ה-AI עמוס כרגע — נסו שוב בעוד רגע',
     aiNetworkError: 'בעיית רשת: לא ניתן להתחבר לשירות ה-AI. בדוק את החיבור ונסה שוב',
-    aiCreditsExhausted:
-      'מגבלת השימוש או הקרדיטים של ספק ה-AI נוצלו. בדוק את התוכנית או את מפתח ה-API ונסה שוב',
+    aiCreditsExhausted: 'נגמרו הקרדיטים — טענו ב-genspark.ai',
     aiOpenAssistant: 'פתחו את עוזר ה-AI',
     aiSummarizeBtn: 'סיכום AI',
     aiSummarizePrompt: 'סכם את התוכן העיקרי ואת הנקודות המרכזיות של מסמך זה',
@@ -5280,8 +5262,7 @@ export const strings = {
     aiOverloadedError: 'AI सेवा अभी व्यस्त है — कृपया थोड़ी देर बाद फिर से प्रयास करें',
     aiNetworkError:
       'नेटवर्क समस्या: AI सेवा से कनेक्ट नहीं हो सका। कनेक्शन जांचें और फिर से प्रयास करें',
-    aiCreditsExhausted:
-      'AI प्रदाता की उपयोग सीमा या क्रेडिट समाप्त हो गए हैं। अपना प्लान या API कुंजी जाँचें और फिर से प्रयास करें',
+    aiCreditsExhausted: 'क्रेडिट समाप्त — genspark.ai पर रिचार्ज करें',
     aiOpenAssistant: 'AI सहायक खोलें',
     aiSummarizeBtn: 'AI सारांश',
     aiSummarizePrompt: 'इस दस्तावेज़ की मुख्य सामग्री और प्रमुख बिंदुओं का सारांश दें',
@@ -5542,7 +5523,7 @@ export const strings = {
     aiTimeoutError: 'AI 回應逾時',
     aiOverloadedError: 'AI 服務目前繁忙，請稍後重試',
     aiNetworkError: '網路有問題，無法連接 AI 服務。請檢查網路後重試',
-    aiCreditsExhausted: 'AI 服務的額度或點數已用完，請檢查你的方案或 API 金鑰後重試',
+    aiCreditsExhausted: '點數不足，請前往 genspark.ai 儲值',
     aiOpenAssistant: '開啟 AI 助手',
     aiSummarizeBtn: 'AI 總結',
     aiSummarizePrompt: '總結這篇文件的主要內容和要點',

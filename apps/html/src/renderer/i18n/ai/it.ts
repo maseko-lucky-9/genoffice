@@ -4,8 +4,7 @@ export const it = {
   aiCollapsePanel: 'Comprimi pannello',
   aiComposerPlaceholder: "Chiedi all'IA di scrivere o modificare…",
   aiCopyReplyTitle: 'Copia risposta',
-  aiCreditsExhausted:
-    'Il limite di utilizzo o i crediti del provider di IA sono esauriti. Controlla il piano o la chiave API e riprova',
+  aiCreditsExhausted: 'Crediti esauriti — ricarica su genspark.ai',
   aiEmptyTitle: 'Progetta una pagina con l’IA',
   aiEmptyBody:
     'Landing page, report, poster: indica a cosa serve e per chi; l’IA propone prima un brief, poi costruisce la pagina',

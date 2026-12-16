@@ -12,7 +12,7 @@ import {
 import { useI18n } from '../i18n/locale'
 import { MARKDOWN_THEME_IDS, type MarkdownTheme } from '../../shared/markdown-theme'
 import type { StringKey } from '../i18n/locale'
-import { AiMark } from '../ai/AiPanel'
+import { GensparkMark } from '../ai/AiPanel'
 import { uiOp, type BlockType, type ListKind, type StylableMark } from '../editor/ops'
 import {
   IconBullets,
@@ -460,9 +460,9 @@ export function Ribbon({
               onClick={onToggleAi}
             >
               <span className="rb-big-icon">
-                <AiMark size={26} />
+                <GensparkMark size={26} />
               </span>
-              <span>GenOffice AI</span>
+              <span>Genspark AI</span>
             </button>
             {aiPresets.map(({ kind, btn, prompt }) => (
               <button

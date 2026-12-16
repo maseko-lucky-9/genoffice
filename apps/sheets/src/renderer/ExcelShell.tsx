@@ -23,7 +23,7 @@ import {
   BorderThickOuterIcon,
   BorderTopIcon,
   CaretIcon,
-  AiMark,
+  GensparkMark,
   RIBBON_GLYPH_ICONS,
   RedoIcon,
   SaveAsIcon,
@@ -3354,10 +3354,10 @@ function Ribbon({
           onClick={onAiToggle}
         >
           <span className="tool-icon-row">
-            <AiMark size={26} />
+            <GensparkMark size={26} />
           </span>
           <span>
-            <strong>GenOffice AI</strong>
+            <strong>Genspark AI</strong>
           </span>
         </button>
         <button

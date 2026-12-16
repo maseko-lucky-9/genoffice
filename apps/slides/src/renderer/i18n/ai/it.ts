@@ -17,7 +17,8 @@ export const it = {
   aiQcPageSkipped: 'Pagina {n}: controllo automatico del layout saltato',
   aiQcStopped: 'Controllo del layout interrotto',
   aiQcCapped: 'Altre {count} pagina/e non controllate (limite per esecuzione)',
-  aiPanelTitle: 'GenOffice AI',
+  aiGskLoginBtn: 'Accedi a Genspark',
+  aiPanelTitle: 'Genspark',
   aiOpenAssistant: "Apri l'assistente IA",
   aiFactCheckBtn: 'Fact-check IA',
   aiFactCheckPrompt:
@@ -115,7 +116,7 @@ export const it = {
   aiErrNetwork:
     'Problema di rete: impossibile raggiungere il servizio IA. Controlla la connessione e riprova',
   aiCreditsExhausted:
-    'Il limite di utilizzo o i crediti del provider di IA sono esauriti. Controlla il piano o la chiave API e riprova',
+    'I tuoi crediti Genspark sono esauriti. Ricarica su genspark.ai/pricing e riprova',
   aiErrRequestFailed: 'Invio della richiesta non riuscito: {msg}',
   aiErrGenerateFailed: 'Generazione non riuscita',
   aiErrRegenFailed: 'Rigenerazione della diapositiva non riuscita',
@@ -224,4 +225,5 @@ export const it = {
   aiSumSaveTemplate: 'Modello di stile "{name}" salvato',
   aiSumTemplatesEmpty: 'Modelli di stile (vuoto)',
   aiSumListTemplates: '{count} modelli di stile elencati',
+  aiPageCloudToLocal: 'Cloud non disponibile — generato localmente',
 } satisfies Record<keyof typeof zh, string>

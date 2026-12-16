@@ -41,7 +41,7 @@ export const mediaCommand: CommandDef = {
     if (r.text === undefined)
       throw new CliError(EXIT.app, r.error ?? 'media analysis failed', undefined, {
         suggestion:
-          'retry once later; if it persists, configure a BYOK analysis provider under Settings (AI Media) in the GenOffice app',
+          'retry once later; if it persists, check the Genspark login in the GenOffice app or configure a BYOK analysis provider under Settings (AI Media)',
       })
     const failure = providerFailure(r.text)
     if (failure) throw new CliError(EXIT.conversion, `media analysis failed: ${failure}`)
@@ -53,7 +53,7 @@ export const mediaCommand: CommandDef = {
   },
 }
 
-/** A gateway may report a fetch/analysis failure as { status: "error", error|message } per file. */
+/** Genspark reports a fetch/analysis failure as { status: "error", error|message } per file. */
 export function providerFailure(text: string): string | null {
   if (!text.trimStart().startsWith('{')) return null
   try {
@@ -68,7 +68,7 @@ export function providerFailure(text: string): string | null {
   }
 }
 
-/** A gateway may answer with a JSON map of upload → { analysis }; BYOK providers answer with prose. */
+/** Genspark answers with a JSON map of upload → { analysis }; BYOK providers with prose. */
 export function analysisText(text: string): string {
   if (!text.trimStart().startsWith('{')) return text
   try {

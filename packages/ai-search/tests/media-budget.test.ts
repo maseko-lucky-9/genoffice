@@ -1,7 +1,13 @@
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi, beforeEach } from 'vitest'
+
+vi.mock('../src/gsk', () => ({
+  gskGenerateImage: vi.fn(),
+  gskAnalyzeMedia: vi.fn(),
+  hasGskAuth: vi.fn(() => true),
+}))
 
 import {
   MEDIA_BUDGET,
@@ -11,6 +17,10 @@ import {
   generateImageTool,
   loadMediaReferences,
 } from '../src/media-tools'
+import { gskAnalyzeMedia, gskGenerateImage } from '../src/gsk'
+
+const gskGen = vi.mocked(gskGenerateImage)
+const gskAnalyze = vi.mocked(gskAnalyzeMedia)
 
 /** A data URL whose decoded payload is `bytes` long. */
 function dataUrl(bytes: number, mime = 'image/png'): string {
@@ -42,6 +52,11 @@ function writeSettings(mediaProvider: string): string {
   )
   return path
 }
+
+beforeEach(() => {
+  gskGen.mockReset()
+  gskAnalyze.mockReset()
+})
 
 describe('loadMediaReferences budget', () => {
   it('pins the production ceilings', () => {
@@ -106,15 +121,20 @@ describe('media tool aggregate budget', () => {
       requirements: 'describe these',
     })
     expect(result.error).toMatch(/Too many media items/)
+    expect(gskAnalyze).not.toHaveBeenCalled()
   })
 
-  it('analyze_media refuses too many items when only image analysis is configured', async () => {
-    // openai reads images but not video
+  it('analyze_media still hands a budget failure to Genspark when only one provider is configured', async () => {
+    gskAnalyze.mockResolvedValue('from genspark' as never)
+    // openai reads images but not video, so a budget failure still has a
+    // Genspark route to fall back to (the pre-existing size-cap behavior)
     const result = await analyzeMediaTool(writeSettings('openai'), {
       mediaUrls: Array.from({ length: 13 }, () => dataUrl(8)),
       requirements: 'describe these',
     })
+    // the fallback enforces the same item ceiling: the CLI argv stays bounded
     expect(result.error).toMatch(/Too many media items/)
+    expect(gskAnalyze).not.toHaveBeenCalled()
   })
 
   it('generate_image refuses too many references', async () => {

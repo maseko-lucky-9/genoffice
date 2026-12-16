@@ -127,11 +127,12 @@ describe('anti hand-building from scratch', () => {
     expect(r.isError).toBeUndefined()
     expect((window as any).slidesApi.applyTxn).toHaveBeenCalledOnce()
   })
-  it('after page generation has run, allowed even with an empty deck (tweak scenario)', async () => {
+  it('after cloud generation has run, allowed even with an empty deck (tweak scenario)', async () => {
     const access = {
       ...mkAccess([blankDeck]),
       retryBackoffMs: 0,
-      generatePageLocal: async () => ({ ok: true, marker: 'cloudpptx:/tmp/x.pptx' }),
+      isCloudPageGenEnabled: async () => true,
+      generatePageCloud: async () => ({ ok: true, marker: 'cloudpptx:/tmp/x.pptx' }),
     } as unknown as DeckAccess
     const skill = createSlidesSkill(access)
     // First run one generate_deck to set htmlGenerated=true

@@ -8,7 +8,7 @@ import { displayFontFamily } from '../konva-adapter'
 import { useSystemFontFamilies } from '../system-fonts'
 import { useFontCatalog } from '../font-manager'
 import {
-  AiMark,
+  GensparkMark,
   IconAiBeautify,
   IconAiFactCheck,
   IconAiImage,
@@ -229,16 +229,16 @@ export function RibbonHomeTab({ rb }: { rb: RibbonTabCtx }) {
   }
   return (
     <>
-      <Group label="GenOffice AI">
+      <Group label="Genspark AI">
         <button
           className={`rb-big ai-entry${aiOpen ? ' active' : ''}`}
           data-tip={t('aiOpenAssistant')}
           onClick={onToggleAi}
         >
           <span className="rb-big-icon">
-            <AiMark size={26} />
+            <GensparkMark size={26} />
           </span>
-          <span>GenOffice AI</span>
+          <span>Genspark AI</span>
         </button>
         <button
           className="rb-big ai-entry"

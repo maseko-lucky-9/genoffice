@@ -4,8 +4,7 @@ export const pl = {
   aiCollapsePanel: 'Zwiń panel',
   aiComposerPlaceholder: 'Poproś AI o napisanie lub edycję…',
   aiCopyReplyTitle: 'Kopiuj odpowiedź',
-  aiCreditsExhausted:
-    'Limit użycia lub kredyty dostawcy AI wyczerpały się. Sprawdź plan lub klucz API i spróbuj ponownie',
+  aiCreditsExhausted: 'Brak kredytów — doładuj na genspark.ai',
   aiEmptyTitle: 'Zaprojektuj stronę z AI',
   aiEmptyBody:
     'Landing page, raport, plakat: powiedz, po co i dla kogo; AI najpierw zaproponuje brief, a potem zbuduje stronę',

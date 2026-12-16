@@ -158,15 +158,16 @@ describe('edit_chart provenance gate', () => {
 })
 
 describe('brief provenance gate (regenerate_slide / generate_deck)', () => {
-  const pageAccess = () =>
+  const cloudAccess = () =>
     mkAccess({
       regenerateSlide: async () => null,
-      generatePageLocal: async () => ({ ok: false, error: 'generation down' }),
+      generatePageCloud: async () => ({ ok: false, error: 'cloud down' }),
+      isCloudPageGenEnabled: async () => true,
       landGeneratedPages: async () => ({ ok: true, pages: 1 }),
     })
 
   it('regenerate_slide with a figure-dense brief refuses without dataSource', async () => {
-    const r = await createSlidesSkill(pageAccess()).executeTool!({
+    const r = await createSlidesSkill(cloudAccess()).executeTool!({
       id: 't',
       name: 'regenerate_slide',
       input: { slideIndex: 0, brief: '2023 年营收 48 亿，同比增长 12.5%，客单价 ¥21.8' },
@@ -176,17 +177,17 @@ describe('brief provenance gate (regenerate_slide / generate_deck)', () => {
   })
 
   it('regenerate_slide with a figure-free brief is not gated', async () => {
-    const r = await createSlidesSkill(pageAccess()).executeTool!({
+    const r = await createSlidesSkill(cloudAccess()).executeTool!({
       id: 't',
       name: 'regenerate_slide',
       input: { slideIndex: 0, brief: 'Redo this page as a three column card layout' },
     })
-    // Fails later in the page pipeline (mocked down), not at the provenance gate
+    // Fails later in the cloud pipeline (mocked down), not at the provenance gate
     expect(r.output).not.toContain('dataSource')
   })
 
   it('generate_deck with figure-dense briefs refuses without dataSource', async () => {
-    const r = await createSlidesSkill(pageAccess()).executeTool!({
+    const r = await createSlidesSkill(cloudAccess()).executeTool!({
       id: 't',
       name: 'generate_deck',
       input: {

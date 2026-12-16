@@ -4,8 +4,7 @@ export const id = {
   aiCollapsePanel: 'Ciutkan panel',
   aiComposerPlaceholder: 'Minta AI menulis atau mengedit…',
   aiCopyReplyTitle: 'Salin balasan',
-  aiCreditsExhausted:
-    'Batas penggunaan atau kredit penyedia AI telah habis. Periksa paket atau kunci API Anda, lalu coba lagi',
+  aiCreditsExhausted: 'Kredit habis — isi ulang di genspark.ai',
   aiEmptyTitle: 'Rancang halaman dengan AI',
   aiEmptyBody:
     'Landing page, laporan, poster: sebutkan tujuan dan audiensnya; AI mengusulkan brief dulu, lalu membangun halamannya',
